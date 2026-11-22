@@ -97,6 +97,7 @@ export default function OnboardingChat({ onDone }: { onDone: () => Promise<void>
           sink.onRetract();
           handlers?.onRetract();
         },
+        onStatus: sink.onStatus,
       });
       if (turn.progress) setProgress(turn.progress);
       sink.finish(turn.reply);

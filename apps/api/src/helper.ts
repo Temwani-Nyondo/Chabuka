@@ -1060,6 +1060,9 @@ const TOOL_GROUPS: { words: RegExp; tools: string[] }[] = [
   { words: /\b(invite|link|share|friend|bring|recruit|send)\w*/i, tools: ['share_link', 'invite_to_match', 'create_invite_link', 'claim_invite_link', 'get_my_circles'] },
   { words: /\b(record|stats?|form|win|won|lost|draw|goals?|streak|history|rating|profile|sport|level|available|availability|area|name|follow\w*|news)\b/i, tools: ['get_my_record', 'get_my_results', 'team_record', 'head_to_head', 'get_my_profile', 'update_profile', 'set_sports', 'set_availability', 'set_game_types', 'add_discipline', 'add_place', 'remove_place', 'get_following', 'follow', 'unfollow'] },
   { words: /\b(remember|forget|memory|memories)\b/i, tools: ['forget_memory', 'get_my_memories', 'save_memory'] },
+  // "What have I got on this week?": the schedule and brief are core tools, so this group only marks the message as
+  // understood instead of falling back to every tool.
+  { words: /\b(this week|next week|today|tomorrow|tonight|weekend|schedule|calendar|diary|coming up|got on|what'?s on|busy|free)\b/i, tools: ['get_my_results'] },
 ];
 // Small talk ("thanks", "how are you") needs nothing beyond the core tools. Any other message that names no topic
 // ("plan something") gets every tool, so a vague request is never answered with less than before.
@@ -1285,6 +1288,35 @@ export function createReactionGate(recentGafferReplies: string[], playerMessage:
     },
   };
 }
+// Before a lookup the model often writes one short line ("Let me pull up your week.") and then asks for tools. Shown
+// straight away, that line flashed up and was taken back a moment later. So a round's opening sentence is held until
+// the text proves to be an answer (a second sentence starts, or it grows past HOLD_CHARS), or the round ends without
+// tool calls. A round that ends in tool calls never showed its line: it is sent as a status instead.
+const HOLD_CHARS = 120;
+export function createSentenceHold(out: (text: string) => void) {
+  let held = '';
+  let released = false;
+  const release = () => {
+    released = true;
+    const text = held;
+    held = '';
+    if (text) out(text);
+  };
+  return {
+    push(text: string) {
+      if (released) return out(text);
+      held += text;
+      if (held.length > HOLD_CHARS || /[.!?…]["')\]]?\s+\S/.test(held) || held.includes('\n\n')) release();
+    },
+    flush() {
+      if (!released) release();
+    },
+    get released() {
+      return released;
+    },
+  };
+}
+
 type ExecuteFn = (name: string, body: unknown) => Promise<unknown>;
 type ReadToolFn = (name: string, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -1315,6 +1347,43 @@ function truncateResult(value: unknown): string {
     return JSON.stringify({ rows, truncated: true, totalRows: value.length });
   }
   return `${text.slice(0, TOOL_RESULT_LIMIT)}…(truncated)`;
+}
+
+// Chabuka plays in Lusaka (UTC+2 all year, no daylight saving). The database hands out UTC times ("...T16:00:00+00:00")
+// and the model reads the digits as local time, so an 18:00 game was told as "at four". Every UTC timestamp in a tool
+// result is rewritten to Lusaka wall-clock time with its offset before the model sees it. Date-only values are left alone.
+const LUSAKA_OFFSET_MS = 2 * 60 * 60_000;
+const UTC_STAMP = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]00(?::?00)?)$/;
+export function toLusakaIso(value: string): string {
+  if (!UTC_STAMP.test(value)) return value;
+  const ms = Date.parse(value.replace(' ', 'T').replace(/([+-]00)(00)?$/, '+00:00'));
+  if (!Number.isFinite(ms)) return value;
+  return `${new Date(ms + LUSAKA_OFFSET_MS).toISOString().slice(0, 19)}+02:00`;
+}
+// "Mon 23 Nov, 18:00" for a Lusaka ISO time: set beside each timestamp so the model reads the weekday instead of
+// working it out (working it out measured several seconds slower per reply).
+function lusakaLabel(iso: string): string {
+  const d = new Date(Date.parse(iso));
+  return d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Africa/Lusaka' });
+}
+export function localiseTimes(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return toLusakaIso(value);
+  if (depth > 8 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((v) => localiseTimes(v, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const next = localiseTimes(v, depth + 1);
+    out[k] = next;
+    if (typeof v === 'string' && next !== v) out[`${k}_local`] = lusakaLabel(next as string);
+  }
+  return out;
+}
+
+/** The current moment for Gaffer: Lusaka date, weekday and time. */
+export function nowLine(now = new Date()): string {
+  const day = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lusaka' });
+  const time = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Africa/Lusaka' });
+  return `Now: ${day}, ${time} Lusaka time. Times in tool results are Lusaka local; the _local fields give their day and time.`;
 }
 
 // Tool output carries text written by other users. It is wrapped as inert
@@ -1349,6 +1418,8 @@ export async function runHelperTurn(
     // out to be tool calls after text was already pushed is taken back with onRetract.
     onDelta?: (text: string) => void;
     onRetract?: () => void;
+    // The short line the model wrote before a lookup ("Let me check your week."), for a status display while it works.
+    onStatus?: (text: string) => void;
   },
   deps?: {
     chat?: ChatFn;
@@ -1378,8 +1449,8 @@ export async function runHelperTurn(
     mode === 'onboarding' && cardBefore
       ? `${STYLE_PROMPT} ${ONBOARDING_PROMPT} ${cardStateBlock(cardBefore, new Date().getFullYear())}`
       : known
-        ? `${HELPER_SYSTEM_PROMPT} ${known}`
-        : `${HELPER_SYSTEM_PROMPT} Loaded context: not available this turn, so use get_my_profile and get_my_memories if you need them.`;
+        ? `${HELPER_SYSTEM_PROMPT} ${nowLine()} ${known}`
+        : `${HELPER_SYSTEM_PROMPT} ${nowLine()} Loaded context: not available this turn, so use get_my_profile and get_my_memories if you need them.`;
   const toolset = mode === 'onboarding' ? ONBOARDING_TOOLS : routeTools(params.message, params.history ?? []);
   const chat: ChatFn = deps?.chat ?? chatOnce;
   const execute: ExecuteFn = deps?.execute ?? ((name, body) => runAction(params.db, params.userId, name, body));
@@ -1431,10 +1502,17 @@ export async function runHelperTurn(
     let result: ModelResult;
     try {
       if (params.onDelta) {
-        const gate = createReactionGate(recentGaffer, params.message, params.onDelta);
+        const hold = createSentenceHold(params.onDelta);
+        const gate = createReactionGate(recentGaffer, params.message, hold.push);
         result = await (deps?.stream ?? chatStream)({ messages, tools: toolset }, gate.push);
-        if (result.toolCalls.length === 0) gate.flush();
-        else if (gate.emitted) params.onRetract?.();
+        if (result.toolCalls.length === 0) {
+          gate.flush();
+          hold.flush();
+        } else {
+          if (hold.released) params.onRetract?.();
+          const line = (result.content ?? '').replace(/\s+/g, ' ').trim();
+          if (line && line.length <= 160) params.onStatus?.(line);
+        }
       } else {
         result = await chat({ messages, tools: toolset });
       }
@@ -1487,7 +1565,7 @@ export async function runHelperTurn(
         const outcome = isRead
           ? await read(call.name, (args ?? {}) as Record<string, unknown>)
           : await execute(call.name, args);
-        payload = truncateResult(outcome);
+        payload = truncateResult(localiseTimes(outcome));
         if (ok) detail = actionDetail(call.name, outcome, args);
       } catch (err) {
         ok = false;

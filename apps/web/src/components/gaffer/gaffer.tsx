@@ -1,5 +1,5 @@
 import { notifyDataChanged } from '../../lib/dataChanged';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, FormEvent, KeyboardEvent, ReactNode, SetStateAction } from 'react';
 import { Link } from 'react-router-dom';
 import type { LiveState } from '../../lib/liveVoice';
@@ -19,51 +19,92 @@ export interface GafferMessage {
   actionsTaken?: GafferStep[];
   // A reply still being written: it grows as text arrives from the server.
   streaming?: boolean;
+  // While Gaffer looks something up: the line it wrote first ("Let me check your week."), shown as a status.
+  checking?: string;
+  // Written in this session: the text is revealed at a steady reading pace instead of landing all at once.
+  reveal?: boolean;
 }
 
 /**
- * Feeds a streamed reply into the message list: the first text opens a Gaffer
- * bubble, later text extends it, `retract` removes it (the round became actions),
- * `finish` replaces it with the final turn, `abandon` keeps whatever was written.
+ * Feeds a streamed reply into the message list. A `status` shows a "checking" line
+ * while Gaffer looks things up; the first text replaces it (or opens a bubble), later
+ * text extends it; `retract` removes it (the round became actions); `finish` replaces
+ * it with the final turn; `abandon` keeps whatever was written; `discard` drops it.
  */
 export function streamSink(setMessages: Dispatch<SetStateAction<GafferMessage[]>>) {
-  let open = false;
+  const live = (m: GafferMessage | undefined) => m?.from === 'gaffer' && m.streaming === true;
+  const dropLive = () => setMessages((prev) => (live(prev[prev.length - 1]) ? prev.slice(0, -1) : prev));
   return {
-    onDelta(text: string) {
-      const first = !open;
-      open = true;
+    onStatus(text: string) {
       setMessages((prev) => {
-        if (first) return [...prev, { from: 'gaffer', text, streaming: true }];
         const last = prev[prev.length - 1];
-        if (!last?.streaming) return prev;
-        return [...prev.slice(0, -1), { ...last, text: last.text + text }];
+        const row: GafferMessage = { from: 'gaffer', text: '', streaming: true, checking: text, reveal: true };
+        return live(last) ? [...prev.slice(0, -1), row] : [...prev, row];
       });
     },
-    onRetract() {
-      if (!open) return;
-      open = false;
-      setMessages((prev) => (prev[prev.length - 1]?.streaming ? prev.slice(0, -1) : prev));
-    },
-    finish(text: string, actionsTaken?: GafferStep[]) {
-      const had = open;
-      open = false;
-      const final: GafferMessage = { from: 'gaffer', text, ...(actionsTaken ? { actionsTaken } : {}) };
-      // Gaffer changed something (made or joined a game, booked...): screens showing that data reload.
-      if ((actionsTaken ?? []).some((a) => a.ok)) notifyDataChanged();
-      setMessages((prev) =>
-        had && prev[prev.length - 1]?.streaming ? [...prev.slice(0, -1), final] : [...prev, final],
-      );
-    },
-    abandon() {
-      const had = open;
-      open = false;
-      if (!had) return;
+    onDelta(text: string) {
       setMessages((prev) => {
         const last = prev[prev.length - 1];
-        return last?.streaming ? [...prev.slice(0, -1), { ...last, streaming: false }] : prev;
+        if (!live(last)) return [...prev, { from: 'gaffer', text, streaming: true, reveal: true }];
+        // The checking line gives way to the answer.
+        if (last?.checking) return [...prev.slice(0, -1), { from: 'gaffer', text, streaming: true, reveal: true }];
+        return [...prev.slice(0, -1), { ...last!, text: last!.text + text }];
+      });
+    },
+    onRetract: dropLive,
+    discard: dropLive,
+    finish(text: string, actionsTaken?: GafferStep[]) {
+      const final: GafferMessage = { from: 'gaffer', text, reveal: true, ...(actionsTaken ? { actionsTaken } : {}) };
+      // Gaffer changed something (made or joined a game, booked...): screens showing that data reload.
+      if ((actionsTaken ?? []).some((a) => a.ok)) notifyDataChanged();
+      setMessages((prev) => (live(prev[prev.length - 1]) ? [...prev.slice(0, -1), final] : [...prev, final]));
+    },
+    abandon() {
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        if (!live(last)) return prev;
+        if (!last!.text.trim()) return prev.slice(0, -1);
+        return [...prev.slice(0, -1), { from: 'gaffer', text: last!.text, ...(last!.actionsTaken ? { actionsTaken: last!.actionsTaken } : {}) }];
       });
     },
   };
+}
+
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/**
+ * The model thinks first and then sends a whole reply in well under a second, so it landed in one block. This lets
+ * the text out at a reading pace: quick while a lot is waiting (a long reply still finishes in about a second and a
+ * half), easing to a steady 45 characters a second at the end. Off for history and for reduced motion.
+ */
+function useReveal(text: string, on: boolean): string {
+  const [shown, setShown] = useState(() => (on && !prefersReducedMotion() ? 0 : text.length));
+  const shownRef = useRef(shown);
+  useEffect(() => {
+    if (!on || prefersReducedMotion()) {
+      shownRef.current = text.length;
+      setShown(text.length);
+      return;
+    }
+    if (shownRef.current >= text.length) return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const goal = text.length;
+      const s = Math.min(shownRef.current, goal);
+      const rate = Math.max(45, (goal - s) / 1.2);
+      const next = Math.min(goal, s + Math.max(1, Math.round(rate * dt)));
+      shownRef.current = next;
+      setShown(next);
+      if (next < goal) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [text, on]);
+  return on ? text.slice(0, Math.min(shown, text.length)) : text;
 }
 
 // What Gaffer did, in the player's words. Only actions that change something
@@ -180,6 +221,18 @@ export function GafferHeader({
 }
 
 function Bubble({ message }: { message: GafferMessage }) {
+  const shown = useReveal(message.text, message.from === 'gaffer' && message.reveal === true);
+  if (message.from === 'gaffer' && message.checking && !message.text) {
+    return (
+      <div className="msg-row">
+        <GafferAvatar size={28} />
+        <p className="bubble bubble-gaffer gaffer-checking">
+          <TypingDots />
+          <span>{message.checking}</span>
+        </p>
+      </div>
+    );
+  }
   if (message.from === 'user') {
     return (
       <div className="msg-row msg-row-user">
@@ -196,7 +249,7 @@ function Bubble({ message }: { message: GafferMessage }) {
       <GafferAvatar size={28} />
       <div className="msg-col">
         <p className="bubble bubble-gaffer">
-          {message.text}
+          {shown}
         </p>
         {steps.length > 0 ? (
           <div className="step-chips">
@@ -234,9 +287,29 @@ export function ChatThread({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: writing ? 'auto' : 'smooth', block: 'end' });
   }, [messages.length, thinking, writing, last?.text.length]);
+  // A reply being revealed grows the thread without any message changing: follow it down while the reader is at the
+  // bottom, and leave them be if they have scrolled up to read something earlier.
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const threadRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const thread = threadRef.current;
+    if (!scroller || !thread || typeof ResizeObserver === 'undefined') return;
+    let lastHeight = thread.offsetHeight;
+    const ro = new ResizeObserver(() => {
+      const grew = thread.offsetHeight - lastHeight;
+      lastHeight = thread.offsetHeight;
+      if (grew <= 0) return;
+      const fromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      if (fromBottom - grew < 120) bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+    });
+    ro.observe(thread);
+    return () => ro.disconnect();
+  }, []);
   return (
-    <div className="chat-scroll">
+    <div className="chat-scroll" ref={scrollRef}>
       <div
+        ref={threadRef}
         className="chat-thread"
         role="log"
         aria-live="polite"

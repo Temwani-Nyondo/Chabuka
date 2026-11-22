@@ -400,7 +400,8 @@ app.post('/api/helper', async (req, res) => {
 
 // Same turn as /api/helper, delivered as server-sent events so the reply can be
 // shown and spoken while it is still being written. Events: `delta` {text},
-// `retract` (take back the text of this round: it turned into actions), `done`
+// `retract` (take back the text of this round: it turned into actions), `status`
+// {text} (the line Gaffer wrote before a lookup, to show while it works), `done`
 // {the whole turn}, `error` {error}. Validation and sign-in failures happen before
 // the stream opens and are ordinary JSON errors.
 app.post('/api/helper/stream', async (req, res) => {
@@ -454,6 +455,7 @@ app.post('/api/helper/stream', async (req, res) => {
       signupName: signupNameOf(data.user),
       onDelta: (text) => send('delta', { text }),
       onRetract: () => send('retract', {}),
+      onStatus: (text) => send('status', { text }),
     });
     send('done', turn);
     res.end();

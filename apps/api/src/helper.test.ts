@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError } from './actions.js';
-import { createReactionGate, HELPER_TOOLS, routeTools, runHelperTurn, tameReaction } from './helper.js';
+import { createReactionGate, createSentenceHold, HELPER_TOOLS, localiseTimes, nowLine, routeTools, runHelperTurn, tameReaction, toLusakaIso } from './helper.js';
 import type { ModelResult } from './model.js';
 
 const db = {} as SupabaseClient;
@@ -564,14 +564,39 @@ describe('streaming', () => {
     expect(turn.reply).toBe('Which area are you in? Hurry up if you like.');
   });
 
+  it('sends a lone line written before tool calls as a status, never as reply text', async () => {
+    const events: string[] = [];
+    let call = 0;
+    const stream = vi.fn(async (_p: unknown, onDelta: (t: string) => void) => {
+      call += 1;
+      if (call === 1) {
+        onDelta('Let me ');
+        onDelta('pull up your week.');
+        return result({ content: 'Let me pull up your week.', toolCalls: [{ id: 't1', name: 'update_profile', arguments: '{"name":"Sam"}' }] });
+      }
+      onDelta('Saved. Which area are you in?');
+      return result({ content: 'Saved. Which area are you in?' });
+    });
+    const turn = await runHelperTurn(
+      {
+        db, userId: 'u1', message: 'I am Sam', mode: 'onboarding',
+        onDelta: (t) => events.push(`+${t}`), onRetract: () => events.push('RETRACT'), onStatus: (t) => events.push(`STATUS ${t}`),
+      },
+      { stream: stream as never, execute: vi.fn(async () => ({ ok: true })), cardState: async () => emptyCard },
+    );
+    expect(events).toEqual(['STATUS Let me pull up your week.', '+Saved. Which area are you in?']);
+    expect(turn.reply).toBe('Saved. Which area are you in?');
+  });
+
   it('retracts text that came before tool calls, then streams the real reply', async () => {
     const events: string[] = [];
     let call = 0;
     const stream = vi.fn(async (_p: unknown, onDelta: (t: string) => void) => {
       call += 1;
       if (call === 1) {
-        onDelta('Let me save that for you right now.');
-        return result({ content: 'Let me save that for you right now.', toolCalls: [{ id: 't1', name: 'update_profile', arguments: '{"name":"Sam"}' }] });
+        onDelta('Nice to meet you, Sam. ');
+        onDelta('Saving that now.');
+        return result({ content: 'Nice to meet you, Sam. Saving that now.', toolCalls: [{ id: 't1', name: 'update_profile', arguments: '{"name":"Sam"}' }] });
       }
       onDelta('Saved. Which area are you in?');
       return result({ content: 'Saved. Which area are you in?' });
@@ -581,7 +606,11 @@ describe('streaming', () => {
       { db, userId: 'u1', message: 'I am Sam', mode: 'onboarding', onDelta: (t) => events.push(`+${t}`), onRetract: () => events.push('RETRACT') },
       { stream: stream as never, execute, cardState: async () => emptyCard },
     );
-    expect(events).toEqual(['+Let me save that for you right now.', 'RETRACT', '+Saved. Which area are you in?']);
+    // Two sentences prove it was being written as a reply, so it was shown, and is taken back once tools follow.
+    const cut = events.indexOf('RETRACT');
+    expect(cut).toBeGreaterThan(0);
+    expect(events.slice(0, cut).join('')).toContain('Saving that now.');
+    expect(events.slice(cut + 1)).toEqual(['+Saved. Which area are you in?']);
     expect(turn.reply).toBe('Saved. Which area are you in?');
   });
 
@@ -668,5 +697,53 @@ describe('tool router', () => {
   it('a long message that matches no topic gets every tool', () => {
     const msg = 'I was thinking about what I could do differently this year to keep things interesting for everyone';
     expect(routeTools(msg, []).length).toBe(HELPER_TOOLS.length);
+  });
+});
+
+describe('Lusaka time in tool results', () => {
+  it('rewrites UTC timestamps to Lusaka wall-clock time and leaves other values alone', () => {
+    expect(toLusakaIso('2026-11-24T16:00:00+00:00')).toBe('2026-11-24T18:00:00+02:00');
+    expect(toLusakaIso('2026-11-24T23:30:00Z')).toBe('2026-11-25T01:30:00+02:00');
+    expect(toLusakaIso('2026-11-24 16:00:00+00')).toBe('2026-11-24T18:00:00+02:00');
+    expect(toLusakaIso('2026-11-24')).toBe('2026-11-24');
+    expect(toLusakaIso('2026-11-24T18:00:00+02:00')).toBe('2026-11-24T18:00:00+02:00');
+    expect(toLusakaIso('Tuesday 5-a-side')).toBe('Tuesday 5-a-side');
+  });
+
+  it('walks nested results', () => {
+    expect(localiseTimes([{ title: 'x', starts_at: '2026-11-24T16:00:00+00:00', n: 3, more: { at: '2026-11-24T06:10:00Z' } }])).toEqual([
+      { title: 'x', starts_at: '2026-11-24T18:00:00+02:00', starts_at_local: 'Tue 24 Nov, 18:00', n: 3, more: { at: '2026-11-24T08:10:00+02:00', at_local: 'Tue 24 Nov, 08:10' } },
+    ]);
+  });
+
+  it('tells the model the Lusaka date and time', () => {
+    const line = nowLine(new Date('2026-11-21T22:30:00Z'));
+    expect(line).toContain('Sunday, 22 November 2026');
+    expect(line).toContain('00:30');
+  });
+
+  it('routes "what have I got on this week" without falling back to every tool', () => {
+    expect(routeTools('What have I got on this week?', []).length).toBeLessThan(HELPER_TOOLS.length);
+  });
+});
+
+describe('createSentenceHold', () => {
+  it('holds a single opening sentence until the round ends', () => {
+    const out: string[] = [];
+    const hold = createSentenceHold((t) => out.push(t));
+    hold.push('Let me check.');
+    expect(out).toEqual([]);
+    hold.flush();
+    expect(out).toEqual(['Let me check.']);
+  });
+
+  it('lets text flow once a second sentence starts', () => {
+    const out: string[] = [];
+    const hold = createSentenceHold((t) => out.push(t));
+    hold.push('Solid start. ');
+    hold.push('You shot 92');
+    hold.push(' last week.');
+    expect(out).toEqual(['Solid start. You shot 92', ' last week.']);
+    expect(hold.released).toBe(true);
   });
 });

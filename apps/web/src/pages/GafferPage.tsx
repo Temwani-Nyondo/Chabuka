@@ -104,6 +104,7 @@ export default function GafferPage({ onClose }: { onClose?: () => void }) {
             sink.onRetract();
             handlers.onRetract();
           },
+          onStatus: sink.onStatus,
         });
         sink.finish(turn.reply, turn.actionsTaken);
         return turn.reply;
@@ -150,6 +151,8 @@ export default function GafferPage({ onClose }: { onClose?: () => void }) {
         if (typeof item !== 'object' || item === null) continue;
         const row = item as { from?: unknown; text?: unknown; actionsTaken?: unknown };
         if ((row.from !== 'user' && row.from !== 'gaffer') || typeof row.text !== 'string') continue;
+        // A "checking..." line saved mid-reply has no text of its own: nothing to show.
+        if (row.from === 'gaffer' && !row.text.trim()) continue;
         const actions = Array.isArray(row.actionsTaken)
           ? row.actionsTaken.filter(
               (a): a is { name: string; ok: boolean; detail?: string } =>
@@ -199,14 +202,14 @@ export default function GafferPage({ onClose }: { onClose?: () => void }) {
         token,
         attached,
         controller.signal,
-        { onDelta: sink.onDelta, onRetract: sink.onRetract },
+        { onDelta: sink.onDelta, onRetract: sink.onRetract, onStatus: sink.onStatus },
       );
       sink.finish(turn.reply, turn.actionsTaken);
     } catch (err) {
       // Nothing was answered: take the message back out of the thread and put
       // it in the composer so it can be sent again, not retyped. If Gaffer had
       // started writing, that partial reply goes too.
-      sink.onRetract();
+      sink.discard();
       setMessages((prev) => prev.slice(0, -1));
       setDraft(message);
       setPhotos(attached);

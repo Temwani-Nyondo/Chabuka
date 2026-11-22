@@ -187,7 +187,13 @@ export async function askGafferStream(
   accessToken: string,
   images: string[],
   signal: AbortSignal | undefined,
-  opts: { mode?: 'general' | 'onboarding'; onDelta: (text: string) => void; onRetract: () => void },
+  opts: {
+    mode?: 'general' | 'onboarding';
+    onDelta: (text: string) => void;
+    onRetract: () => void;
+    // The line Gaffer wrote before a lookup ("Let me check your week."), to show while it works.
+    onStatus?: (text: string) => void;
+  },
 ): Promise<GafferTurn> {
   const timeout = AbortSignal.timeout(GAFFER_TIMEOUT_MS);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -242,6 +248,7 @@ export async function askGafferStream(
     const body = (payload ?? {}) as { text?: string; error?: string } & Partial<GafferTurn>;
     if (event === 'delta' && typeof body.text === 'string') opts.onDelta(body.text);
     else if (event === 'retract') opts.onRetract();
+    else if (event === 'status' && typeof body.text === 'string') opts.onStatus?.(body.text);
     else if (event === 'done') turn = body as GafferTurn;
     else if (event === 'error') throw new Error(body.error ?? 'Something went wrong. Try again.');
   };
