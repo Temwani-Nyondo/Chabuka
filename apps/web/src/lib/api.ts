@@ -20,7 +20,10 @@ import type {
 // the signed-in user's token, so the API runs it as that user under RLS.
 export const API_BASE =
   (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ??
-  'http://localhost:3001';
+  // Unset in a production build means "same site" (Firebase Hosting sends /api to the API service). Only local
+  // development falls back to the local API: a production build once shipped pointing at localhost because the
+  // variable had been left unset.
+  (import.meta.env.DEV ? 'http://localhost:3001' : '');
 
 /** Where Gaffer's streamed replies go: the API service itself (VITE_GAFFER_STREAM_URL), so they arrive word by word. */
 const GAFFER_STREAM_BASE = (import.meta.env.VITE_GAFFER_STREAM_URL as string | undefined)?.replace(/\/$/, '') || API_BASE;
