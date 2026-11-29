@@ -747,3 +747,56 @@ describe('createSentenceHold', () => {
     expect(hold.released).toBe(true);
   });
 });
+
+describe('grouped tools (family, school, season, pool, tournaments)', () => {
+  const call = (name: string, args: Record<string, unknown>) => ({ id: 'g1', name, arguments: JSON.stringify(args) });
+
+  it('a change waits for a yes, then runs once the player agreed', async () => {
+    const domain = vi.fn(async () => ({ competitionId: 'c1' }));
+    let round = 0;
+    const chat = vi.fn(async () => {
+      round += 1;
+      return round === 1 ? result({ toolCalls: [call('tournaments', { action: 'create', fields: { name: 'Cup' }, confirmed: true })] }) : result({ content: 'Done.' });
+    });
+    await runHelperTurn({ db, userId: 'u1', message: 'make a cup' }, { chat, domain });
+    expect(domain).not.toHaveBeenCalled(); // "make a cup" is not a yes
+
+    round = 0;
+    const turn = await runHelperTurn({ db, userId: 'u1', message: 'yes do it' }, { chat, domain });
+    expect(domain).toHaveBeenCalledWith('tournaments', 'create', { name: 'Cup' });
+    expect(turn.actionsTaken).toContainEqual({ name: 'tournaments.create', ok: true });
+  });
+
+  it('reads run without asking and are not listed as actions', async () => {
+    const domain = vi.fn(async () => ({ players: [] }));
+    let round = 0;
+    const chat = vi.fn(async () => {
+      round += 1;
+      return round === 1 ? result({ toolCalls: [call('pool', { action: 'rankings' })] }) : result({ content: 'Here.' });
+    });
+    const turn = await runHelperTurn({ db, userId: 'u1', message: 'pool rankings?' }, { chat, domain });
+    expect(domain).toHaveBeenCalledWith('pool', 'rankings', {});
+    expect(turn.actionsTaken).toEqual([]);
+  });
+
+  it('an unknown action is a fixable error, not a crash', async () => {
+    let round = 0;
+    const seen: string[] = [];
+    const chat = vi.fn(async (p: { messages: { content: unknown }[] }) => {
+      round += 1;
+      if (round === 2) seen.push(String(p.messages.at(-1)?.content));
+      return round === 1 ? result({ toolCalls: [call('pool', { action: 'fly' })] }) : result({ content: 'Sorry.' });
+    });
+    await runHelperTurn({ db, userId: 'u1', message: 'pool' }, { chat: chat as never, domain: vi.fn() });
+    expect(seen[0]).toMatch(/Pick one of/);
+  });
+
+  it('routes what people say to the right area', () => {
+    const names = (m: string) => routeTools(m, []).map((t) => (t.type === 'function' ? t.function.name : ''));
+    expect(names('Create a 5-a-side tournament in Avondale for 8 teams')).toContain('tournaments');
+    expect(names("What's my daughter got this week?")).toContain('family');
+    expect(names('Upload our school roster')).toContain('school');
+    expect(names('Challenge Mwila to 8-ball')).toContain('pool');
+    expect(names('Open the season for registrations')).toContain('season');
+  });
+});

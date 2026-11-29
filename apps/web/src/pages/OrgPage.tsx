@@ -1,0 +1,374 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { Copy, Download, Plus, Upload, UserPlus } from 'lucide-react';
+import type { Sport } from '@chabuka/shared';
+import { useAuth } from '../auth/AuthContext';
+import { fetchSports } from '../lib/matches';
+import * as api from '../lib/orgs';
+import type { OrgTeam, OrgView, RosterRow, StaffRole } from '../lib/orgs';
+import { Badge, Button, Card, Chip, EmptyState, ErrorNote, PageHeader, Section, Segmented, Sheet } from '../components/ui';
+import { Field, fieldCls } from '../components/CompetitionForms';
+
+// One organisation (school, club or academy), for its staff: the roster (upload, parent links), teams and squads,
+// and staff. Categories on teams are whatever the organisation calls them.
+
+type Tab = 'players' | 'teams' | 'staff';
+
+function copy(text: string, done: () => void) {
+  void navigator.clipboard?.writeText(text).then(done);
+}
+
+function RosterUpload({ token, orgId, onDone }: { token: string; orgId: string; onDone: () => void }) {
+  const [rows, setRows] = useState<RosterRow[]>([]);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.importRoster>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const read = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const parsed = api.parseRoster(String(reader.result ?? ''));
+      setRows(parsed.rows);
+      setProblems(parsed.problems);
+      setResult(null);
+    };
+    reader.readAsText(file);
+  };
+
+  const upload = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setResult(await api.importRoster(token, orgId, rows));
+      setRows([]);
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not upload.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-[14px] text-muted">
+        A spreadsheet saved as CSV with the headings Name, Date of birth, Sex (M or F), and optionally Grade and Ref. Dates like 2014-05-01 or 01/05/2014.
+        Each pupil gets a link for their parent or guardian. Uploading the same file again skips pupils already on the roster.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <a className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-[14px]" href={`data:text/csv;charset=utf-8,${encodeURIComponent(api.ROSTER_TEMPLATE)}`} download="chabuka-roster.csv">
+          <Download size={15} /> Template
+        </a>
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-[14px]">
+          <Upload size={15} /> Choose file
+          <input type="file" accept=".csv,text/csv,text/plain" hidden onChange={(e) => read(e.target.files?.[0])} />
+        </label>
+      </div>
+      {problems.length ? (
+        <ErrorNote>
+          {problems.slice(0, 8).map((p) => (
+            <span key={p} className="block">{p}</span>
+          ))}
+          {problems.length > 8 ? <span className="block">and {problems.length - 8} more.</span> : null}
+        </ErrorNote>
+      ) : null}
+      {rows.length ? (
+        <Button variant="primary" disabled={busy} onClick={() => void upload()}>
+          Add {rows.length} {rows.length === 1 ? 'pupil' : 'pupils'}
+        </Button>
+      ) : null}
+      {error ? <ErrorNote>{error}</ErrorNote> : null}
+      {result ? (
+        <div className="rounded-xl border border-line p-3 text-[14px]">
+          <p><strong>{result.added.length}</strong> added{result.skipped.length ? `, ${result.skipped.length} skipped` : ''}.</p>
+          {result.skipped.slice(0, 10).map((s) => (
+            <p key={`${s.row}-${s.name}`} className="text-muted">{s.name}: {s.reason}</p>
+          ))}
+          {result.added.length ? <p className="mt-2 text-muted">Parent links are on each pupil in the roster below.</p> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function SquadSheet({ team, view, token, onClose, onChanged }: { team: OrgTeam; view: OrgView; token: string; onClose: () => void; onChanged: () => void }) {
+  const [picked, setPicked] = useState<Set<string>>(new Set(team.squad));
+  const [filter, setFilter] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const active = view.players.filter((p) => p.status === 'active' && p.name.toLowerCase().includes(filter.toLowerCase()));
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const add = [...picked].filter((id) => !team.squad.includes(id));
+      const remove = team.squad.filter((id) => !picked.has(id));
+      await api.setSquad(token, team.id, add, remove);
+      onChanged();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet open onClose={onClose} title={`${team.name} squad`} wide>
+      <div className="flex flex-col gap-3">
+        {error ? <ErrorNote>{error}</ErrorNote> : null}
+        <input className={fieldCls} placeholder="Search the roster" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <ul className="flex max-h-[50vh] flex-col gap-1 overflow-y-auto">
+          {active.map((p) => (
+            <li key={p.playerId}>
+              <label className="flex items-center gap-3 rounded-lg px-2 py-1.5 text-[14px] hover:bg-surface-2">
+                <input
+                  type="checkbox"
+                  checked={picked.has(p.playerId)}
+                  onChange={(e) => {
+                    const next = new Set(picked);
+                    if (e.target.checked) next.add(p.playerId);
+                    else next.delete(p.playerId);
+                    setPicked(next);
+                  }}
+                />
+                <span className="flex-1">{p.name}</span>
+                <span className="text-muted">{p.age != null ? `${p.age}` : ''}{p.sex ? ` · ${p.sex === 'female' ? 'F' : 'M'}` : ''}{p.grade ? ` · ${p.grade}` : ''}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        <Button variant="primary" disabled={busy} onClick={() => void save()}>
+          Save squad ({picked.size})
+        </Button>
+      </div>
+    </Sheet>
+  );
+}
+
+export default function OrgPage() {
+  const { id = '' } = useParams();
+  const { session } = useAuth();
+  const token = session?.access_token ?? '';
+  const [view, setView] = useState<OrgView | null>(null);
+  const [tab, setTab] = useState<Tab>('players');
+  const [error, setError] = useState<string | null>(null);
+  const [sports, setSports] = useState<Sport[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [newTeam, setNewTeam] = useState(false);
+  const [teamName, setTeamName] = useState('');
+  const [teamSport, setTeamSport] = useState('');
+  const [teamCategory, setTeamCategory] = useState('');
+  const [squadFor, setSquadFor] = useState<OrgTeam | null>(null);
+  const [link, setLink] = useState<{ url: string; label: string } | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [inviteRole, setInviteRole] = useState<StaffRole>('coach');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    if (!token) return;
+    api.fetchOrg(token, id).then(setView).catch((e: Error) => setError(e.message));
+  }, [token, id]);
+  useEffect(load, [load]);
+  useEffect(() => {
+    fetchSports().then(setSports).catch(() => setSports([]));
+  }, []);
+
+  const nameOf = useMemo(() => new Map((view?.players ?? []).map((p) => [p.playerId, p.name])), [view]);
+  const staffName = useMemo(() => new Map((view?.staff ?? []).map((s) => [s.userId, s.name])), [view]);
+  const canRoster = view?.role === 'director' || view?.role === 'admin';
+  const canTeams = view?.role === 'director' || view?.role === 'coach';
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'That did not work.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!view) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 pt-4">
+        {error ? <ErrorNote>{error}</ErrorNote> : <p className="text-muted">Loading…</p>}
+      </div>
+    );
+  }
+
+  const unclaimed = view.players.filter((p) => p.guardians === 0 && p.age != null && p.age < 18).length;
+
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 pb-24 pt-4">
+      <PageHeader title={view.org.name} sub={`${api.ORG_KIND_LABEL[view.org.kind]}${view.org.area ? ` · ${view.org.area}` : ''} · you are ${api.ROLE_LABEL[view.role].toLowerCase()}`} back="/orgs" />
+      {error ? <ErrorNote>{error}</ErrorNote> : null}
+      <Segmented
+        label="Sections"
+        options={[
+          { value: 'players', label: `Players (${view.players.length})` },
+          { value: 'teams', label: `Teams (${view.teams.length})` },
+          { value: 'staff', label: `Staff (${view.staff.length})` },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
+      {tab === 'players' ? (
+        <Section title="Roster" action={canRoster ? <Button size="sm" icon={<Upload size={15} />} onClick={() => setUploading(true)}>Upload</Button> : undefined}>
+          {unclaimed > 0 ? <p className="mb-3 text-[14px] text-muted">{unclaimed} {unclaimed === 1 ? 'pupil has' : 'pupils have'} no parent or guardian linked yet. Send each family their link.</p> : null}
+          {view.players.length === 0 ? (
+            <EmptyState title="No players yet" body={canRoster ? 'Upload your roster from a spreadsheet.' : 'Your director or admin uploads the roster.'} />
+          ) : (
+            <ul className="flex flex-col divide-y divide-line">
+              {view.players.map((p) => (
+                <li key={p.playerId} className="flex flex-wrap items-center gap-2 py-2 text-[14px]">
+                  <span className="min-w-0 flex-1">
+                    <strong>{p.name}</strong>
+                    <span className="text-muted"> · {p.age != null ? `${p.age}` : '?'}{p.sex ? ` · ${p.sex === 'female' ? 'F' : 'M'}` : ''}{p.grade ? ` · ${p.grade}` : ''}{p.status === 'left' ? ' · left' : ''}</span>
+                  </span>
+                  {p.guardians > 0 ? (
+                    <Badge tone="brand">Parent linked</Badge>
+                  ) : p.claimUrl ? (
+                    <Button size="sm" variant="ghost" icon={<Copy size={14} />} onClick={() => copy(p.claimUrl!, () => setCopied(p.playerId))}>
+                      {copied === p.playerId ? 'Copied' : 'Parent link'}
+                    </Button>
+                  ) : canRoster && p.age != null && p.age < 18 ? (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.renewClaim(token, view.org.id, p.playerId))}>
+                      New parent link
+                    </Button>
+                  ) : null}
+                  {canRoster ? (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.updateMember(token, { orgId: view.org.id, playerId: p.playerId, status: p.status === 'left' ? 'active' : 'left' }))}>
+                      {p.status === 'left' ? 'Back on roster' : 'Mark as left'}
+                    </Button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
+      ) : null}
+
+      {tab === 'teams' ? (
+        <Section title="Teams" action={canTeams ? <Button size="sm" icon={<Plus size={15} />} onClick={() => setNewTeam(true)}>New team</Button> : undefined}>
+          {view.teams.length === 0 ? <EmptyState title="No teams yet" body="Make a team for each discipline and category you enter, for example U14 Girls Netball." /> : null}
+          <div className="flex flex-col gap-3">
+            {view.teams.map((t) => (
+              <Card key={t.id}>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <strong className="text-[16px]">{t.name}</strong>
+                    <p className="text-[13px] text-muted">{t.sport}{t.category ? ` · ${t.category}` : ''} · {t.squad.length} in squad</p>
+                    {t.coaches.length ? <p className="text-[13px] text-muted">Coaches: {t.coaches.map((c) => staffName.get(c) ?? 'Staff').join(', ')}</p> : null}
+                  </div>
+                  {canTeams ? <Button size="sm" onClick={() => setSquadFor(t)}>Squad</Button> : null}
+                </div>
+                {t.squad.length ? <p className="mt-2 text-[13px]">{t.squad.map((s) => nameOf.get(s) ?? '').filter(Boolean).join(', ')}</p> : null}
+                {canTeams ? (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {view.staff.filter((s) => !t.coaches.includes(s.userId)).map((s) => (
+                      <Chip key={s.userId} onClick={() => void run(() => api.addTeamCoach(token, t.id, s.userId))}>
+                        + {s.name} as coach
+                      </Chip>
+                    ))}
+                  </div>
+                ) : null}
+              </Card>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      {tab === 'staff' ? (
+        <Section title="Staff">
+          <ul className="mb-4 flex flex-col divide-y divide-line">
+            {view.staff.map((s) => (
+              <li key={s.userId} className="flex items-center justify-between gap-2 py-2 text-[14px]">
+                <span><strong>{s.name}</strong> <span className="text-muted">· {api.ROLE_LABEL[s.role]}</span></span>
+                {view.role === 'director' ? (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.removeStaff(token, view.org.id, s.userId))}>
+                    Remove
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {view.role === 'director' ? (
+            <div className="flex flex-col gap-2">
+              <Segmented label="Role" options={[{ value: 'coach', label: 'Coach' }, { value: 'admin', label: 'Admin' }, { value: 'director', label: 'Director' }]} value={inviteRole} onChange={setInviteRole} />
+              <p className="text-[13px] text-muted">
+                Coach: teams and squads. Admin: roster and parent links. Director: everything, including staff.
+              </p>
+              <Button
+                size="sm"
+                icon={<UserPlus size={15} />}
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const r = await api.inviteStaff(token, view.org.id, inviteRole);
+                    setLink({ url: r.url, label: `Send this to the new ${api.ROLE_LABEL[inviteRole].toLowerCase()}. It works once, for 14 days.` });
+                  })
+                }
+              >
+                Make an invite link
+              </Button>
+              {link ? (
+                <div className="rounded-xl border border-line bg-surface-2 p-3 text-[13px]">
+                  <p className="mb-1 text-muted">{link.label}</p>
+                  <p className="break-all">{link.url}</p>
+                  <Button size="sm" className="mt-2" icon={<Copy size={14} />} onClick={() => copy(link.url, () => setCopied('staff'))}>
+                    {copied === 'staff' ? 'Copied' : 'Copy link'}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </Section>
+      ) : null}
+
+      <Sheet open={uploading} onClose={() => setUploading(false)} title="Upload the roster" wide>
+        <RosterUpload token={token} orgId={view.org.id} onDone={load} />
+      </Sheet>
+
+      <Sheet open={newTeam} onClose={() => setNewTeam(false)} title="New team">
+        <div className="flex flex-col gap-3">
+          <Field label="Team name">
+            <input className={fieldCls} value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder={`${view.org.name} U14 Girls`} />
+          </Field>
+          <Field label="Sport">
+            <select className={fieldCls} value={teamSport} onChange={(e) => setTeamSport(e.target.value)}>
+              <option value="">Choose…</option>
+              {sports.map((s) => (
+                <option key={s.id} value={s.id}>{s.name.charAt(0).toUpperCase() + s.name.slice(1)}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Category (optional)" hint="Whatever you call it: U14 Girls, Under-16 Boys, First XI…">
+            <input className={fieldCls} value={teamCategory} onChange={(e) => setTeamCategory(e.target.value)} maxLength={60} />
+          </Field>
+          <Button
+            variant="primary"
+            disabled={busy || teamName.trim().length < 2 || !teamSport}
+            onClick={() =>
+              void run(async () => {
+                await api.createOrgTeam(token, { orgId: view.org.id, name: teamName, sportId: teamSport, categoryLabel: teamCategory || undefined });
+                setNewTeam(false);
+                setTeamName('');
+                setTeamCategory('');
+              })
+            }
+          >
+            Create team
+          </Button>
+        </div>
+      </Sheet>
+
+      {squadFor ? <SquadSheet team={squadFor} view={view} token={token} onClose={() => setSquadFor(null)} onChanged={load} /> : null}
+    </div>
+  );
+}

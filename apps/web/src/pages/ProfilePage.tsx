@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDataChanged } from '../lib/dataChanged';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Building, CalendarDays, LogOut, Plus, Radio, Settings, Shield } from 'lucide-react';
+import { Building, CalendarDays, LogOut, Plus, Radio, Settings, Shield, Users } from 'lucide-react';
 import { LEVEL_LABELS, ageBand } from '@chabuka/shared';
 import type { Level } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -15,6 +15,7 @@ import type { CircleListing } from '../lib/circles';
 import { fetchMyBookingsAll, fetchMyVenues as fetchRunVenues } from '../lib/venueBooking';
 import type { MyBooking, MyVenue } from '../lib/venueBooking';
 import { fetchMyRaces } from '../lib/races';
+import { fetchFamily } from '../lib/family';
 import { fetchMyRecord } from '../lib/records';
 import type { MyRecordView } from '../lib/records';
 import { FreeTonightCard, RecordCard } from '../components/Records';
@@ -47,6 +48,14 @@ export default function ProfilePage() {
   const [params, setParams] = useSearchParams();
   const tab: 'profile' | 'stats' = params.get('tab') === 'stats' ? 'stats' : 'profile';
   const setTab = (t: 'profile' | 'stats') => setParams(t === 'stats' ? { tab: 'stats' } : {}, { replace: true });
+  // Family: shown once family accounts are open to this person, or they already manage a child.
+  const [showFamily, setShowFamily] = useState(false);
+  useEffect(() => {
+    if (!token) return;
+    fetchFamily(token)
+      .then((f) => setShowFamily(f.allowed || f.children.length > 0))
+      .catch(() => setShowFamily(false));
+  }, [token]);
   const [upcoming, setUpcoming] = useState<MatchListing[]>([]);
   const [past, setPast] = useState<MatchListing[]>([]);
   const [bookings, setBookings] = useState<MyBooking[]>([]);
@@ -139,6 +148,14 @@ export default function ProfilePage() {
             <Avatar name={profile?.name} src={profile?.photo_url} size={76} className="border-4 border-surface" />
             {/* Sign out sits right here: it used to be at the very bottom of Settings. */}
             <div className="flex items-center gap-2">
+              {showFamily ? (
+                <ButtonLink to="/family" size="sm" icon={<Users size={15} />}>
+                  Family
+                </ButtonLink>
+              ) : null}
+              <ButtonLink to="/orgs" size="sm" icon={<Building size={15} />}>
+                Clubs
+              </ButtonLink>
               <ButtonLink to="/you/settings" size="sm" icon={<Settings size={15} />}>
                 Settings
               </ButtonLink>

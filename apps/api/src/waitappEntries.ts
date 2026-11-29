@@ -1,4 +1,4 @@
-// Entering a Chabuka race or golf day from WaitApp, without leaving WaitApp.
+// Entering a Chabuka race, golf day or pool tournament from WaitApp, without leaving WaitApp.
 //
 // WaitApp shows the entry form (from entryForm, public) and posts the filled-in details here server-to-server,
 // signed with the partner secret (same scheme as WaitApp's webhooks). The entry is made by the same enterRace /
@@ -10,18 +10,21 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError } from './actions.js';
 import { enterRace, raceEntryForm } from './races.js';
 import { enterGolfDay, golfEntryForm } from './golfDays.js';
+import { enterPool, poolEntryForm } from './pool.js';
 
-async function kindOf(svc: SupabaseClient, competitionId: string): Promise<'race' | 'golf_day'> {
+async function kindOf(svc: SupabaseClient, competitionId: string): Promise<'race' | 'golf_day' | 'pool'> {
   const { data } = await svc.from('competitions').select('kind').eq('id', competitionId).maybeSingle();
   const kind = (data as { kind?: string } | null)?.kind;
-  if (kind === 'race' || kind === 'golf_day') return kind;
+  if (kind === 'race' || kind === 'golf_day' || kind === 'pool') return kind;
   throw new ActionError(404, 'Nothing to enter here.');
 }
 
 export async function entryForm(svc: SupabaseClient, competitionId: string, now = new Date()) {
   const id = z.string().uuid().safeParse(competitionId);
   if (!id.success) throw new ActionError(404, 'Nothing to enter here.');
-  return (await kindOf(svc, id.data)) === 'race' ? raceEntryForm(svc, id.data, now) : golfEntryForm(svc, id.data, now);
+  const kind = await kindOf(svc, id.data);
+  if (kind === 'race') return raceEntryForm(svc, id.data, now);
+  return kind === 'pool' ? poolEntryForm(svc, id.data, now) : golfEntryForm(svc, id.data, now);
 }
 
 const guestEntrySchema = z.object({
@@ -36,8 +39,7 @@ export async function guestEntry(svc: SupabaseClient, raw: unknown, deps: { now?
   const input = guestEntrySchema.parse(raw);
   const body = { ...input.entry, competitionId: input.competitionId };
   const kind = await kindOf(svc, input.competitionId);
-  const out = kind === 'race'
-    ? await enterRace(svc, null, body, { ...deps, guestEmail: input.email })
-    : await enterGolfDay(svc, null, body, { ...deps, guestEmail: input.email });
+  const guest = { ...deps, guestEmail: input.email };
+  const out = kind === 'race' ? await enterRace(svc, null, body, guest) : kind === 'pool' ? await enterPool(svc, null, body, guest) : await enterGolfDay(svc, null, body, guest);
   return { kind, ...out };
 }

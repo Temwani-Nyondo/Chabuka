@@ -7,6 +7,12 @@ import * as vb from './venueBooking.js';
 import * as handshake from './venueHandshake.js';
 import * as golf from './golf.js';
 import * as golfDays from './golfDays.js';
+import * as guardians from './guardians.js';
+import * as orgs from './orgs.js';
+import * as pool from './pool.js';
+import * as seasons from './seasons.js';
+import * as billing from './billing.js';
+import * as stakes from './stakes.js';
 import * as races from './races.js';
 import * as social from './social.js';
 import * as records from './records.js';
@@ -1056,6 +1062,193 @@ for (const [path, run] of golfPosts) {
     const userId = await authedUserId(req, res);
     if (!userId) return;
     try {
+      res.json(await run(createServiceClient(), userId, req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, path);
+    }
+  });
+}
+
+// --- Family (guardians.ts): parents and guardians managing children ---------------------------------------------
+socialGet('/api/family', 'family', (u) => guardians.listChildren(createServiceClient(), u));
+socialGet('/api/family/children/:id/dashboard', 'child dashboard', (u, p) => guardians.childDashboardFor(createServiceClient(), u, uuidOr404(p['id'])));
+const familyPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/family/children', guardians.addChild],
+  ['/api/family/children/update', guardians.updateChild],
+  ['/api/family/children/remove', guardians.removeChild],
+  ['/api/family/children/invite', guardians.inviteGuardian],
+  ['/api/family/claim', guardians.claimGuardianInvite],
+  ['/api/family/children/own-login', guardians.enableChildLogin],
+  ['/api/family/passes', guardians.createPass],
+  ['/api/family/passes/revoke', guardians.revokePass],
+];
+for (const [path, run] of familyPosts) {
+  app.post(path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(createServiceClient(), userId, req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, path);
+    }
+  });
+}
+// A guardian doing something for a child (joining a team with its invite link, entering a race...): the action runs
+// as the child, through the normal action code.
+app.post('/api/family/children/:id/actions/:name', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    const childId = uuidOr404(req.params['id'] ?? '');
+    res.json(await guardians.actForChild(createServiceClient(), userId, childId, String(req.params['name']), req.body ?? {}, runAction));
+  } catch (err) {
+    sendError(res, err, 'act for child');
+  }
+});
+app.get('/api/family/join/:code', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await guardians.guardianInvitePreview(createServiceClient(), String(req.params['code']).slice(0, 40)));
+  } catch (err) {
+    sendError(res, err, 'guardian invite preview');
+  }
+});
+// Child passes: no sign-in, the secret in the link is the key (and a PIN when the guardian set one).
+app.post('/api/pass/:token/view', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin : undefined;
+    res.json(await guardians.passView(createServiceClient(), String(req.params['token']), pin));
+  } catch (err) {
+    sendError(res, err, 'child pass');
+  }
+});
+app.post('/api/pass/:token/answer', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await guardians.passAnswerPoll(createServiceClient(), String(req.params['token']), req.body ?? {}));
+  } catch (err) {
+    sendError(res, err, 'child pass answer');
+  }
+});
+app.get('/api/pass/:token/calendar.ics', async (req, res) => {
+  try {
+    const ics = await guardians.passCalendar(createServiceClient(), String(req.params['token']));
+    res.set({ 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=900' });
+    res.send(ics);
+  } catch (err) {
+    sendError(res, err, 'child calendar');
+  }
+});
+
+// --- Organisations (orgs.ts): schools, clubs, academies -----------------------------------------------------------
+socialGet('/api/orgs/mine', 'my organisations', (u) => orgs.myOrgs(createServiceClient(), u));
+socialGet('/api/orgs/:id', 'organisation', (u, p) => orgs.orgView(createServiceClient(), u, uuidOr404(p['id'])));
+const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/orgs', orgs.createOrg],
+  ['/api/orgs/update', orgs.updateOrg],
+  ['/api/orgs/staff/invite', orgs.inviteStaff],
+  ['/api/orgs/staff/claim', orgs.claimStaffInvite],
+  ['/api/orgs/staff/remove', orgs.removeStaff],
+  ['/api/orgs/roster/import', orgs.importRoster],
+  ['/api/orgs/roster/update', orgs.updateMember],
+  ['/api/orgs/roster/renew-claim', orgs.renewClaim],
+  ['/api/orgs/roster/claim', orgs.claimRoster],
+  ['/api/orgs/teams', orgs.createOrgTeam],
+  ['/api/orgs/teams/squad', orgs.setSquad],
+  ['/api/orgs/teams/coach', orgs.addTeamCoach],
+];
+for (const [path, run] of orgPosts) {
+  app.post(path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(createServiceClient(), userId, req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, path);
+    }
+  });
+}
+app.get('/api/orgs/join/:code', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await orgs.staffInvitePreview(createServiceClient(), String(req.params['code']).slice(0, 40)));
+  } catch (err) {
+    sendError(res, err, 'staff invite preview');
+  }
+});
+app.get('/api/orgs/roster-claim/:code', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await orgs.rosterClaimPreview(createServiceClient(), String(req.params['code']).slice(0, 40)));
+  } catch (err) {
+    sendError(res, err, 'roster claim preview');
+  }
+});
+
+// --- Pool and billiards (pool.ts): tournaments, casual challenges, ratings ----------------------------------------
+socialGet('/api/pool/me', 'my pool', (u) => pool.myPool(createServiceClient(), u));
+socialGet('/api/pool/rankings', 'pool rankings', () => pool.poolLeaderboard(createServiceClient()));
+socialGet('/api/pool/events/:id', 'pool tournament', (u, p) => pool.poolView(createServiceClient(), u, uuidOr404(p['id'])));
+const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/pool/events', pool.createPoolEvent],
+  ['/api/pool/events/settings', pool.updatePoolSettings],
+  ['/api/pool/events/open-entries', pool.openPoolEntries],
+  ['/api/pool/events/enter', pool.enterPool],
+  ['/api/pool/events/cancel-entry', pool.cancelPoolEntry],
+  ['/api/pool/events/draw', pool.drawPool],
+  ['/api/pool/events/start-knockout', pool.startPoolKnockout],
+  ['/api/pool/matches/report', pool.reportFrames],
+  ['/api/pool/matches/confirm', pool.confirmFrames],
+  ['/api/pool/matches/dispute', pool.disputeFrames],
+  ['/api/pool/challenges', pool.challengePlayer],
+  ['/api/pool/challenges/respond', pool.respondChallenge],
+  ['/api/pool/challenges/cancel', pool.cancelChallenge],
+  // Money games: built but switched off (stakes.ts refuses until enabled with a connected payment provider).
+  ['/api/pool/stakes/offer', stakes.offerStake],
+  ['/api/pool/stakes/pay-in', stakes.payIn],
+];
+for (const [path, run] of poolPosts) {
+  app.post(path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(createServiceClient(), userId, req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, path);
+    }
+  });
+}
+
+// --- Seasons (seasons.ts): associations, zones, organiser rules, progression ---------------------------------------
+socialGet('/api/seasons', 'seasons', () => seasons.listSeasons(createServiceClient()));
+socialGet('/api/seasons/:id', 'season', (u, p) => seasons.seasonView(createServiceClient(), u, uuidOr404(p['id'])));
+const seasonPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/seasons', seasons.createSeason],
+  ['/api/seasons/update', seasons.updateSeason],
+  ['/api/seasons/register', seasons.registerForSeason],
+  ['/api/seasons/decide', seasons.decideMember],
+  ['/api/seasons/withdraw', seasons.withdrawFromSeason],
+  ['/api/seasons/competitions', seasons.createSeasonCompetition],
+  ['/api/seasons/competitions/rules', seasons.setCompetitionRules],
+  ['/api/seasons/competitions/eligibility', seasons.eligibilityReport],
+  ['/api/seasons/competitions/progress', seasons.progressQualifiers],
+  // Billing (billing.ts): season registration fees and team entry fees, paid on WaitApp.
+  ['/api/seasons/payments/open', billing.openSeasonPayments],
+  ['/api/seasons/payments/link', billing.seasonPayLink],
+  ['/api/competitions/team-fee', billing.setTeamEntryFee],
+  ['/api/competitions/team-fee/open', billing.openTeamEntryPayments],
+  ['/api/competitions/team-fee/link', billing.teamPayLink],
+];
+for (const [path, run] of seasonPosts) {
+  app.post(path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.set('Cache-Control', 'no-store');
       res.json(await run(createServiceClient(), userId, req.body ?? {}));
     } catch (err) {
       sendError(res, err, path);

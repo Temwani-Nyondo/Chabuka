@@ -23,6 +23,7 @@ import {
   type TeamGame,
 } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
+import { refuseIfMinor } from './guardians.js';
 import { requireAdmin } from './venues.js';
 
 // Phase 6: records from games only, team ratings shown as bands, matchmaking, Free tonight.
@@ -512,6 +513,7 @@ export async function gamesForYou(svc: SupabaseClient, userId: string, deps: Dep
 
 export async function setFreeTonight(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const input = freeTonightSchema.parse(raw);
+  await refuseIfMinor(svc, userId, "Free tonight is for adults' pickup games. Under-18s play through their team, school or club.");
   const now = deps.now ?? new Date();
   let { lat, lng } = input;
   if (lat == null || lng == null) {

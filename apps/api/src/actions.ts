@@ -157,6 +157,7 @@ import type {
 import { availableActions, availableChallengeActions } from '@chabuka/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from './supabase.js';
+import { guardiansFor, refuseIfMinor } from './guardians.js';
 import { z } from 'zod';
 
 export class ActionError extends Error {
@@ -339,6 +340,7 @@ export async function joinMatch(
     throw new ActionError(409, 'This game has already started or finished.');
   }
   await refuseIfTicketed(db, matchId, 'join');
+  await refuseIfMinor(privilegedClient(db), userId, "Under-18s don't join open pickup games on Chabuka. They play through their team, school or club.");
   const existing = await participantStatus(db, matchId, userId);
   const before = await joinedCount(db, matchId);
   if (existing === 'joined') {
@@ -1533,6 +1535,23 @@ export async function notifyUsers(
   if (ids.length === 0) return;
   const rows = ids.map((user_id) => ({ user_id, type, payload }));
   try {
+    // A child's guardians hear what the child would (with the child named), so a parent sees their child's fixtures,
+    // changes and results. A child with their own login gets it too.
+    const svc = createServiceClient();
+    const guardians = await guardiansFor(svc, ids);
+    if (guardians.size > 0) {
+      const { data: kids } = await svc.from('profiles').select('id,name').in('id', [...guardians.keys()]);
+      const nameOf = new Map(((kids ?? []) as { id: string; name: string | null }[]).map((k) => [k.id, (k.name ?? '').split(/\s+/)[0] || 'Your child']));
+      for (const [childId, list] of guardians) {
+        for (const guardianId of list) {
+          if (!ids.includes(guardianId)) rows.push({ user_id: guardianId, type, payload: { ...payload, childId, childName: nameOf.get(childId) } });
+        }
+      }
+    }
+  } catch {
+    // Guardians are a bonus: the child's own notification still goes.
+  }
+  try {
     const { error } = await createServiceClient().from('notifications').insert(rows);
     if (error) console.error('notification failed', type, error.message);
   } catch (err) {
@@ -1545,6 +1564,7 @@ export async function createCircle(
   userId: string,
   input: CreateCircleInput,
 ): Promise<unknown> {
+  await refuseIfMinor(privilegedClient(db), userId, 'Circles are open communities for adults. Under-18s play through their team, school or club.');
   const { data, error } = await db
     .from('circles')
     .insert({
@@ -1577,6 +1597,7 @@ export async function joinCircle(
   userId: string,
   circleId: string,
 ): Promise<unknown> {
+  await refuseIfMinor(privilegedClient(db), userId, 'Circles are open communities for adults. Under-18s play through their team, school or club.');
   const circle = await loadCircle(db, circleId);
   const { data: profileRow } = await db
     .from('profiles')

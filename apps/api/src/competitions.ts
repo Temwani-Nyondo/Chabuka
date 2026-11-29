@@ -24,6 +24,7 @@ import type {
   UpdateCompetitionInput,
 } from '@chabuka/shared';
 import { ActionError, joinMatch, notifyUsers, recordFixtureResult, updateMatch } from './actions.js';
+import { checkCompetitionRules } from './seasons.js';
 
 // Competitions v2 and recurring game series. Every function takes the service
 // client and does its own permission checks first, like teamAdmin.ts.
@@ -224,6 +225,8 @@ export async function registerTeam(service: SupabaseClient, userId: string, inpu
   const team = teamRow as { id: string; name: string; sport_id: string } | null;
   if (!team) throw new ActionError(404, 'Team not found.');
   if (team.sport_id !== c.sport_id) throw new ActionError(409, 'That team plays a different sport.');
+  // The organiser's own rules (age bracket, sex, season membership, zone, grades, teams per player, transfers), if any.
+  await checkCompetitionRules(service, c.id, team.id);
 
   const required = c.registration_questions.filter((q) => q.required);
   for (const q of required) {
@@ -273,6 +276,11 @@ export async function registerTeam(service: SupabaseClient, userId: string, inpu
     { onConflict: 'competition_id,team_id' },
   );
   if (detErr) throw new ActionError(500, 'Could not save the registration details.');
+  // A competition with a team entry fee: the entry owes it (paid on WaitApp, see billing.ts).
+  const { data: feeRow } = await service.from('competitions').select('team_entry_fee').eq('id', c.id).maybeSingle();
+  if (Number((feeRow as { team_entry_fee?: number | string | null } | null)?.team_entry_fee ?? 0) > 0) {
+    await service.from('competition_entries').update({ fee_status: 'due' }).eq('competition_id', c.id).eq('team_id', team.id).neq('fee_status', 'paid');
+  }
   if (c.organiser_id !== userId) {
     await notifyUsers([c.organiser_id], 'entry_received', { competitionId: c.id, name: c.name, teamName: team.name, status });
   }

@@ -28,6 +28,7 @@ import {
   type Relation,
 } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
+import { refuseIfMinor } from './guardians.js';
 import { requireAdmin } from './venues.js';
 import { recordFor } from './records.js';
 
@@ -483,6 +484,7 @@ async function myCreator(svc: SupabaseClient, userId: string): Promise<CreatorRo
 
 export async function applyCreator(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = applyCreatorSchema.parse(raw);
+  await refuseIfMinor(svc, userId, 'Creator pages are for adults.');
   const current = await myCreator(svc, userId);
   if (current?.status === 'approved') throw new ActionError(409, 'You are already a creator.');
   if (current?.status === 'suspended') throw new ActionError(409, 'Your creator page is suspended. Contact support.');

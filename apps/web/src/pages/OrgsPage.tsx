@@ -1,0 +1,88 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Building2, Plus } from 'lucide-react';
+import { useAuth } from '../auth/AuthContext';
+import * as api from '../lib/orgs';
+import type { MyOrg, OrgKind } from '../lib/orgs';
+import { Badge, Button, EmptyState, ErrorNote, ListRow, PageHeader, Segmented, Sheet } from '../components/ui';
+import { Field, fieldCls } from '../components/CompetitionForms';
+
+// The schools, clubs and academies you help run, and setting up a new one.
+
+export default function OrgsPage() {
+  const { session } = useAuth();
+  const token = session?.access_token ?? '';
+  const navigate = useNavigate();
+  const [orgs, setOrgs] = useState<MyOrg[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [kind, setKind] = useState<OrgKind>('school');
+  const [name, setName] = useState('');
+  const [area, setArea] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    if (!token) return;
+    api.fetchMyOrgs(token).then((r) => setOrgs(r.orgs)).catch((e: Error) => setError(e.message));
+  }, [token]);
+  useEffect(load, [load]);
+
+  const create = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { orgId } = await api.createOrg(token, { kind, name, area: area || undefined });
+      navigate(`/orgs/${orgId}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not create it.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto flex max-w-2xl flex-col gap-4 px-4 pb-24 pt-4">
+      <PageHeader
+        title="Schools and clubs"
+        sub={<>Run your school, club, academy or association. <Link to="/seasons" className="font-semibold text-brand">Seasons and leagues</Link></>}
+        back="/you"
+        actions={<Button size="sm" variant="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>Set one up</Button>}
+      />
+      {error ? <ErrorNote>{error}</ErrorNote> : null}
+      {orgs && orgs.length === 0 ? (
+        <EmptyState
+          icon={<Building2 size={22} />}
+          title="Nothing here yet"
+          body="Set up your school, club or academy, or ask its director for a staff invite link."
+          action={<Button variant="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>Set one up</Button>}
+        />
+      ) : null}
+      <div className="flex flex-col">
+        {orgs?.map((o) => (
+          <ListRow
+            key={o.id}
+            to={`/orgs/${o.id}`}
+            title={o.name}
+            sub={`${api.ORG_KIND_LABEL[o.kind]}${o.area ? ` · ${o.area}` : ''}`}
+            trailing={<Badge>{api.ROLE_LABEL[o.role]}</Badge>}
+          />
+        ))}
+      </div>
+      <Sheet open={creating} onClose={() => setCreating(false)} title="Set up a school or club">
+        <div className="flex flex-col gap-3">
+          <Segmented label="Kind" options={[{ value: 'school', label: 'School' }, { value: 'club', label: 'Club' }, { value: 'academy', label: 'Academy' }, { value: 'association', label: 'Association' }]} value={kind} onChange={setKind} />
+          <Field label="Name">
+            <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Kabulonga Primary School" />
+          </Field>
+          <Field label="Area (optional)">
+            <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Kabulonga" />
+          </Field>
+          <p className="text-[13px] text-muted">You become its director. You can add coaches and admins after.</p>
+          <Button variant="primary" disabled={busy || name.trim().length < 2} onClick={() => void create()}>
+            Create
+          </Button>
+        </div>
+      </Sheet>
+    </div>
+  );
+}

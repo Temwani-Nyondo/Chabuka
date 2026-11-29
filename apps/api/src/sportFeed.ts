@@ -32,7 +32,7 @@ export interface FeedItem {
    * Races and golf days are entered through a form (runner's age, a golfer's handicap...), never a bare ticket:
    * WaitApp shows that form itself (GET /api/public/entry-form/:id) and sends it to POST /api/partner/waitapp/entries.
    */
-  entry: 'race' | 'golf_day' | null;
+  entry: 'race' | 'golf_day' | 'pool' | null;
 }
 
 export interface SportFeed {
@@ -157,7 +157,7 @@ export async function readSportFeed(
   // --- Events: tournaments and leagues taking entries, races with entries open (events are always public). ---
   let cq = svc
     .from('competitions')
-    .select('id,name,kind,sport_id,starts_on,status,area,location,banner_url,max_entries,waitapp_checkout_url,golf_settings,category')
+    .select('id,name,kind,sport_id,starts_on,status,area,location,banner_url,max_entries,waitapp_checkout_url,golf_settings,pool_settings,category,fee_currency')
     .eq('status', 'registration')
     .lte('starts_on', until.slice(0, 10))
     .gte('starts_on', now.toISOString().slice(0, 10));
@@ -168,7 +168,9 @@ export async function readSportFeed(
     id: string; name: string; kind: string; sport_id: string; starts_on: string; area: string | null; location: string | null;
     banner_url: string | null; max_entries: number; waitapp_checkout_url: string | null;
     golf_settings?: { entryFee?: number; currency?: string; firstTeeAt?: string; fieldLimit?: number; maxHandicap?: number; scoring?: string } | null;
+    pool_settings?: { entryFee?: number; startsAt?: string; fieldLimit?: number; game?: string; play?: string; raceTo?: number; prizes?: string; adultsOnly?: boolean } | null;
     category?: string | null;
+    fee_currency?: string | null;
   }[]);
   const raceIds = comps.filter((c) => c.kind === 'race').map((c) => c.id);
   const raceMeta = new Map<string, { starts: string | null; min: number | null; max: number; currency: string | null; ages: string[] }>();
@@ -194,7 +196,15 @@ export async function readSportFeed(
       if (e.status === 'confirmed' || e.status === 'pending_payment') golfEntered.set(e.competition_id, (golfEntered.get(e.competition_id) ?? 0) + 1);
     }
   }
-  const teamComps = comps.filter((c) => c.kind !== 'race' && c.kind !== 'golf_day').map((c) => c.id);
+  const poolIds = comps.filter((c) => c.kind === 'pool').map((c) => c.id);
+  const poolEntered = new Map<string, number>();
+  if (poolIds.length) {
+    const { data: pe } = await svc.from('pool_entries').select('competition_id,status').in('competition_id', poolIds);
+    for (const e of (pe ?? []) as { competition_id: string; status: string }[]) {
+      if (e.status === 'confirmed' || e.status === 'pending_payment') poolEntered.set(e.competition_id, (poolEntered.get(e.competition_id) ?? 0) + 1);
+    }
+  }
+  const teamComps = comps.filter((c) => c.kind !== 'race' && c.kind !== 'golf_day' && c.kind !== 'pool').map((c) => c.id);
   const entered = new Map<string, number>();
   if (teamComps.length) {
     const { data: entries } = await svc.from('competition_entries').select('competition_id,status').in('competition_id', teamComps);
@@ -228,6 +238,34 @@ export async function readSportFeed(
           gs.scoring === 'stroke' ? 'Stroke play' : 'Stableford',
         ],
         entry: 'golf_day',
+      });
+      continue;
+    }
+    if (c.kind === 'pool') {
+      const ps = c.pool_settings ?? {};
+      const fee = Number(ps.entryFee ?? 0);
+      items.push({
+        id: c.id,
+        kind: 'event',
+        sport: sportName.get(c.sport_id) ?? 'pool',
+        title: c.name,
+        area: c.area,
+        placeName: c.location,
+        lat: null,
+        lng: null,
+        startsAt: ps.startsAt ?? `${c.starts_on}T00:00:00.000Z`,
+        priceLabel: fee > 0 ? money(fee, c.fee_currency ?? 'ZMW') : 'Free entry',
+        spotsLeft: Math.max(0, (ps.fieldLimit ?? c.max_entries) - (poolEntered.get(c.id) ?? 0)),
+        image: c.banner_url,
+        chabukaUrl: `${base}/pool/${c.id}`,
+        checkoutUrl: null,
+        bookingUrl: null,
+        rules: [
+          `${ps.game ?? '8-ball'}, ${ps.play === 'doubles' ? 'doubles' : 'singles'}, race to ${ps.raceTo ?? 3}`,
+          ...(ps.adultsOnly === false ? [] : ['18+']),
+          ...(ps.prizes ? [`Prizes: ${ps.prizes.slice(0, 80)}`] : []),
+        ],
+        entry: 'pool',
       });
       continue;
     }

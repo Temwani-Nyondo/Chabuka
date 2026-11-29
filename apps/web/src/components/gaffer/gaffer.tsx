@@ -139,9 +139,50 @@ const STEP_LABELS: Record<string, string> = {
   forget_memory: 'Forgot that',
 };
 
+// Grouped tools report "area.action" (tournaments.create, pool.report_frames...).
+const GROUPED_LABELS: Record<string, string> = {
+  'tournaments.create': 'Created tournament',
+  'tournaments.edit': 'Updated tournament',
+  'tournaments.enter_team': 'Entered team',
+  'tournaments.review_entry': 'Reviewed entry',
+  'tournaments.close_registration': 'Closed entries',
+  'tournaments.generate_fixtures': 'Made fixtures',
+  'tournaments.start_knockout': 'Started knockout',
+  'tournaments.schedule_fixture': 'Scheduled fixture',
+  'tournaments.cancel': 'Cancelled tournament',
+  'tournaments.set_team_fee': 'Set team entry fee',
+  'tournaments.open_team_payments': 'Opened entry payments',
+  'family.add_child': 'Added child',
+  'family.update_child': 'Updated child',
+  'family.make_pass': 'Made a pass',
+  'family.invite_guardian': 'Invited guardian',
+  'family.act_for_child': 'Done for your child',
+  'school.create': 'Set up organisation',
+  'school.invite_staff': 'Invited staff',
+  'school.create_team': 'Created team',
+  'school.set_squad': 'Updated squad',
+  'school.new_parent_link': 'New parent link',
+  'season.create': 'Created season',
+  'season.register': 'Registered for season',
+  'season.decide': 'Decided registration',
+  'season.create_competition': 'Created competition',
+  'season.set_rules': 'Set rules',
+  'season.move_qualifiers': 'Moved qualifiers on',
+  'season.open_payments': 'Opened season payments',
+  'pool.create_tournament': 'Created pool tournament',
+  'pool.enter': 'Entered pool tournament',
+  'pool.draw': 'Made the draw',
+  'pool.report_frames': 'Reported frames',
+  'pool.confirm_result': 'Confirmed result',
+  'pool.dispute_result': 'Disputed result',
+  'pool.challenge': 'Sent pool challenge',
+  'pool.answer_challenge': 'Answered challenge',
+};
+
 function stepLabel(name: string): string | null {
-  const known = STEP_LABELS[name];
+  const known = STEP_LABELS[name] ?? GROUPED_LABELS[name];
   if (known) return known;
+  if (name.includes('.')) return name.split('.')[1]!.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
   if (/^(get_|search_)/.test(name) || name === 'venue_slots' || name === 'poll_status') return null;
   const words = name.replace(/_/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);

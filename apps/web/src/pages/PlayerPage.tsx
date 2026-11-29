@@ -10,6 +10,7 @@ import type { PlayerView } from '../lib/social';
 import { sportLabel } from '../components/GameCard';
 import { RecordCard } from '../components/Records';
 import { Avatar, Badge, Button, ButtonLink, Card, Crest, ErrorNote, ListRow, Section, Sheet, Skeleton, StatTile } from '../components/ui';
+import { PoolChallengeButton } from './PoolPages';
 import { fieldCls } from '../components/CompetitionForms';
 
 // A player's profile, as another player sees it. Name and photo always; sports, teams and record only when their
@@ -49,6 +50,7 @@ export default function PlayerPage() {
               <ButtonLink to="/you/settings#privacy" size="sm">Privacy settings</ButtonLink>
             ) : (
               <div className="flex gap-2">
+                {!p.blockedByMe ? <PoolChallengeButton opponentId={p.id} opponentName={(p.name ?? 'them').split(/\s+/)[0] ?? 'them'} /> : null}
                 <Button size="sm" variant="ghost" icon={<Flag size={15} />} onClick={() => setReport(true)}>Report</Button>
                 <Button
                   size="sm"

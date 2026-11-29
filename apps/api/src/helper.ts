@@ -46,6 +46,7 @@ import {
   logRoundSchema,
 } from '@chabuka/shared';
 import { chatOnce, chatStream, type ModelMessage, type ModelResult } from './model.js';
+import { DOMAIN_NAMES, DOMAIN_TOOL_DEFS, domainAction } from './gafferDomains.js';
 import { ActionError, runAction, toHttpError } from './actions.js';
 
 // Day 6 Gaffer: "Ask Gaffer" in the web nav lands here. Reads go
@@ -800,7 +801,9 @@ const GENERAL_PROMPT = [
   'circle_posts and get_following, summarised in a line or two.',
   'Venue owners: pull get_my_venues to surface pending booking requests. Occupancy questions get',
   'real slot and booking data, never guesses.',
-  'You arrange for the player — you never run venues, tournaments or moderation. You have no tool',
+  'You can run tournaments and leagues (tournaments tool), seasons and zones (season), schools and clubs (school), a',
+  'parent with their children (family) and pool (pool): grouped tools that take {action, fields}; read first, ask for what is',
+  'missing, read the plan back, act after a yes, then give the link. You never moderate or move money. You have no tool',
   'for confirming or declining bookings: venue owners do that in their Venue dashboard, so point',
   'them there. Pending requests you can read through get_my_venues.',
   'Consequential actions (request_booking, cancel_booking, withdraw_match, accept_challenge,',
@@ -1042,7 +1045,7 @@ const AFFIRMATIVE =
   /\b(yes|yep|yeah|yup|sure|ok|okay|confirm(?:ed)?|go ahead|do it|please do|book it|send it|post it|sounds good|let'?s do it|that'?s right|correct)\b/i;
 
 // Everything Gaffer can call: context reads first, then the actions.
-export const HELPER_TOOLS: OpenAI.Chat.ChatCompletionTool[] = [...READ_TOOL_DEFS, ...ACTION_TOOLS];
+export const HELPER_TOOLS: OpenAI.Chat.ChatCompletionTool[] = [...READ_TOOL_DEFS, ...ACTION_TOOLS, ...DOMAIN_TOOL_DEFS];
 
 // --- Tool router -----------------------------------------------------------------------------------------------------
 // Every tool description goes to the model on every call: all 72 are ~16,500 tokens, which is most of what makes a
@@ -1060,6 +1063,12 @@ const TOOL_GROUPS: { words: RegExp; tools: string[] }[] = [
   { words: /\b(invite|link|share|friend|bring|recruit|send)\w*/i, tools: ['share_link', 'invite_to_match', 'create_invite_link', 'claim_invite_link', 'get_my_circles'] },
   { words: /\b(record|stats?|form|win|won|lost|draw|goals?|streak|history|rating|profile|sport|level|available|availability|area|name|follow\w*|news)\b/i, tools: ['get_my_record', 'get_my_results', 'team_record', 'head_to_head', 'get_my_profile', 'update_profile', 'set_sports', 'set_availability', 'set_game_types', 'add_discipline', 'add_place', 'remove_place', 'get_following', 'follow', 'unfollow'] },
   { words: /\b(remember|forget|memory|memories)\b/i, tools: ['forget_memory', 'get_my_memories', 'save_memory'] },
+  // Grouped tools (gafferDomains.ts).
+  { words: /\b(child|children|kid|kids|son|daughter|family|guardian|parent|pass|consent)\w*/i, tools: ['family'] },
+  { words: /\b(school|club|academy|roster|pupil|student|coach|squad|staff|association)\w*/i, tools: ['school', 'season'] },
+  { words: /\b(season|zone|term|association|qualif\w*|progress\w*|eligib\w*|registration fee)\b/i, tools: ['season'] },
+  { words: /\b(pool|billiard\w*|snooker|8[- ]?ball|9[- ]?ball|blackball|frames?|cue)\b/i, tools: ['pool'] },
+  { words: /\b(tournament|league|cup|fixture|competition|knockout|draw|organi[sz]e)\w*/i, tools: ['tournaments'] },
   // "What have I got on this week?": the schedule and brief are core tools, so this group only marks the message as
   // understood instead of falling back to every tool.
   { words: /\b(this week|next week|today|tomorrow|tonight|weekend|schedule|calendar|diary|coming up|got on|what'?s on|busy|free)\b/i, tools: ['get_my_results'] },
@@ -1427,6 +1436,8 @@ export async function runHelperTurn(
     execute?: ExecuteFn;
     read?: ReadToolFn;
     cardState?: (db: SupabaseClient, userId: string) => Promise<CardState>;
+    /** Tests: run a grouped tool's action. */
+    domain?: (tool: string, action: string, fields: Record<string, unknown>) => Promise<unknown>;
     known?: (db: SupabaseClient, userId: string, signupName?: string) => Promise<string>;
   },
 ): Promise<HelperTurn> {
@@ -1456,6 +1467,12 @@ export async function runHelperTurn(
   const execute: ExecuteFn = deps?.execute ?? ((name, body) => runAction(params.db, params.userId, name, body));
   const read: ReadToolFn =
     deps?.read ?? ((name, args) => defaultRead(params.db, params.userId, name, args));
+  // A grouped tool's action, as the signed-in person: app actions through their own client, the rest through the
+  // same module code the app's routes use.
+  const runDomain = async (tool: string, act: string, f: Record<string, unknown>) => {
+    const { spec } = domainAction(tool, act);
+    return spec.run({ svc: await svcClient(), userId: params.userId, execute, runAs: runAction }, f);
+  };
 
   // Only user and assistant turns are honoured from the client: a forged
   // system message must never reach the model.
@@ -1545,6 +1562,20 @@ export async function runHelperTurn(
         if (mode === 'onboarding' && !ONBOARDING_ACTION_SET.has(call.name)) {
           // Setup only writes the card; everything else waits until it is done.
           throw new ActionError(403, 'That is not part of setting up the card. Finish the card first.');
+        }
+        // Grouped tools ({action, fields}): reads run straight away, everything else needs the player's yes.
+        if (DOMAIN_NAMES.has(call.name)) {
+          const a = (parsedArgs ?? {}) as { action?: unknown; fields?: unknown; confirmed?: unknown };
+          const { action, spec } = domainAction(call.name, a.action);
+          if (!spec.read && (a.confirmed !== true || !userAgreed)) {
+            toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, JSON.stringify({ error: NEEDS_CONFIRMATION })) });
+            continue;
+          }
+          const fields = (a.fields && typeof a.fields === 'object' ? a.fields : {}) as Record<string, unknown>;
+          const outcome = await (deps?.domain ?? ((tool: string, act: string, f: Record<string, unknown>) => runDomain(tool, act, f)))(call.name, action, fields);
+          toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, truncateResult(localiseTimes(outcome))) });
+          if (!spec.read) actionsTaken.push({ name: `${call.name}.${action}`, ok: true });
+          continue;
         }
         if (!isRead && !GAFFER_ACTION_SET.has(call.name)) {
           // Not on the allowlist: refused in code, whatever the prompt said.

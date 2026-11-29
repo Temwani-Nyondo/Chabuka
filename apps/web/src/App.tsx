@@ -22,6 +22,18 @@ const WaitAppConnectPage = lazy(() => import('./pages/WaitAppConnectPage'));
 const VenueWaitAppReturnPage = lazy(() => import('./pages/VenueWaitAppReturnPage'));
 const GolfDayCreatePage = lazy(() => import('./pages/GolfDayCreatePage'));
 const GolfDayPage = lazy(() => import('./pages/GolfDayPage'));
+const FamilyPage = lazy(() => import('./pages/FamilyPage'));
+const FamilyJoinPage = lazy(() => import('./pages/FamilyJoinPage'));
+const ChildPassPage = lazy(() => import('./pages/ChildPassPage'));
+const OrgsPage = lazy(() => import('./pages/OrgsPage'));
+const SeasonsPage = lazy(() => import('./pages/SeasonPages').then((m) => ({ default: m.SeasonsPage })));
+const SeasonPage = lazy(() => import('./pages/SeasonPages').then((m) => ({ default: m.SeasonPage })));
+const PoolHomePage = lazy(() => import('./pages/PoolPages').then((m) => ({ default: m.PoolHomePage })));
+const PoolCreatePage = lazy(() => import('./pages/PoolPages').then((m) => ({ default: m.PoolCreatePage })));
+const PoolEventPage = lazy(() => import('./pages/PoolPages').then((m) => ({ default: m.PoolEventPage })));
+const OrgPage = lazy(() => import('./pages/OrgPage'));
+const StaffJoinPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.StaffJoinPage })));
+const RosterClaimPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.RosterClaimPage })));
 const ScoreboardViewPage = lazy(() => import('./pages/ScoreboardViewPage'));
 const ScoreboardControlPage = lazy(() => import('./pages/ScoreboardControlPage'));
 const AdminVenuesPage = lazy(() => import('./pages/AdminVenuesPage'));
@@ -78,6 +90,7 @@ export default function App() {
       <Route path="/community" element={<CommunityPage />} />
       <Route path="/data-deletion" element={<DataDeletionPage />} />
       <Route path="/s/:code" element={<ScoreboardViewPage />} />
+      <Route path="/pass/:token" element={<ChildPassPage />} />
       <Route element={<ProtectedRoute />}>
         <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/connect/waitapp" element={<WaitAppConnectPage />} />
@@ -113,6 +126,17 @@ export default function App() {
           <Route path="notifications" element={<NotificationsPage />} />
           <Route path="you" element={<ProfilePage />} />
           <Route path="you/settings" element={<SettingsPage />} />
+            <Route path="family" element={<FamilyPage />} />
+            <Route path="family/join/:code" element={<FamilyJoinPage />} />
+            <Route path="orgs" element={<OrgsPage />} />
+            <Route path="seasons" element={<SeasonsPage />} />
+            <Route path="seasons/:id" element={<SeasonPage />} />
+            <Route path="pool" element={<PoolHomePage />} />
+            <Route path="pool/new" element={<PoolCreatePage />} />
+            <Route path="pool/:id" element={<PoolEventPage />} />
+            <Route path="orgs/:id" element={<OrgPage />} />
+            <Route path="org/join/:code" element={<StaffJoinPage />} />
+            <Route path="r/:code" element={<RosterClaimPage />} />
           <Route path="profile" element={<Navigate to="/you" replace />} />
           <Route path="venues/dashboard" element={<VenueDashboardPage />} />
           <Route path="admin/venues" element={<AdminVenuesPage />} />

@@ -30,6 +30,13 @@ function when(value: unknown): string {
 // Every type the server writes (see notifyUsers in apps/api/src/actions.ts)
 // is covered; anything new still renders as a generic update.
 export function describeNote(n: Note): { title: string; body: string; href: string | null } {
+  const d = describeOwn(n);
+  // A copy sent to a guardian about their child: say which child, and open Family for the details.
+  const child = text(n.payload.childName);
+  return child && text(n.payload.childId) ? { ...d, title: `${child}: ${d.title}`, href: d.href ?? '/family' } : d;
+}
+
+function describeOwn(n: Note): { title: string; body: string; href: string | null } {
   const p = n.payload;
   switch (n.type) {
     case 'circle_event':
@@ -356,6 +363,28 @@ export function describeNote(n: Note): { title: string; body: string; href: stri
       return { title: `You’re in next week: ${text(p.title)}`, body: 'As a regular you’re added to each new game.', href: text(p.matchId) ? `/games/${text(p.matchId)}` : null };
     case 'result_posted':
       return { title: 'New result in a competition you follow', body: '', href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}?tab=fixtures` : '/competitions' };
+    case 'pool_challenge':
+      return { title: 'Pool challenge', body: `Someone challenged you: ${text(p.game)}, race to ${text(p.raceTo)}.`, href: '/pool' };
+    case 'pool_challenge_accepted':
+      return { title: 'Challenge accepted', body: 'Play, then report the frames.', href: '/pool' };
+    case 'pool_challenge_declined':
+      return { title: 'Challenge declined', body: 'They said no this time.', href: '/pool' };
+    case 'pool_challenge_cancelled':
+      return { title: 'Pool match called off', body: 'The other player cancelled it.', href: '/pool' };
+    case 'pool_result_to_confirm':
+      return { title: 'Confirm a pool result', body: `Reported score ${text(p.score)}. Confirm or dispute it.`, href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'pool_result_disputed':
+      return { title: 'Pool result disputed', body: 'Settle the score with the other player or the organiser.', href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'pool_entry_confirmed':
+      return { title: `${text(p.player)} is in`, body: text(p.title), href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'pool_entry_refunded':
+      return { title: 'Pool entry refunded', body: `${text(p.player)}, ${text(p.title)}`, href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'pool_entry_cancelled':
+      return { title: 'Pool entry cancelled', body: `${text(p.player)}, ${text(p.title)}. The organiser cancelled it.`, href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'pool_draw_made':
+      return { title: 'The draw is out', body: text(p.title), href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'pool_tournament_won':
+      return { title: `${text(p.winner)} won`, body: text(p.title), href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
     default:
       return { title: 'Update', body: text(p.title), href: null };
   }

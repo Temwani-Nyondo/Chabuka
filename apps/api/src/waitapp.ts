@@ -4,6 +4,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError, notifyUsers } from './actions.js';
 import { confirmRaceFromTicket, raceForEvent, raceTicketsRefunded } from './races.js';
 import { confirmGolfFromTicket, golfDayForEvent, golfTicketsRefunded } from './golfDays.js';
+import { confirmPoolFromTicket, poolEventForEvent, poolTicketsRefunded } from './pool.js';
+import { confirmFeeFromTicket, feeTicketsRefunded, isFeeEvent } from './billing.js';
 
 // Ticketed games: WaitApp's ticket engine sells, issues, scans and settles the
 // tickets (the organiser's own WaitApp account is the payee). Chabuka links the
@@ -545,6 +547,14 @@ export async function handleWebhook(
       if (data.ref?.startsWith('golf:')) {
         return confirmGolfFromTicket(service, { eventId: data.eventId, paymentId: data.paymentId, ticketIds: data.ticketIds, ref: data.ref });
       }
+      // An organiser fee: a school's season registration ("season:...") or a team's competition entry ("team:...").
+      if (data.ref?.startsWith('season:') || data.ref?.startsWith('team:')) {
+        return confirmFeeFromTicket(service, { eventId: data.eventId, paymentId: data.paymentId, ticketIds: data.ticketIds, ref: data.ref });
+      }
+      // A pool tournament entry: ref "pool:<entryId>".
+      if (data.ref?.startsWith('pool:')) {
+        return confirmPoolFromTicket(service, { eventId: data.eventId, paymentId: data.paymentId, ticketIds: data.ticketIds, ref: data.ref });
+      }
       if (data.ref?.startsWith('race:')) {
         return confirmRaceFromTicket(service, { eventId: data.eventId, paymentId: data.paymentId, ticketIds: data.ticketIds, ref: data.ref, tierName: data.tierName ?? null });
       }
@@ -566,6 +576,14 @@ export async function handleWebhook(
       if (race) return envelope.type === 'ticket.refunded' ? raceTicketsRefunded(service, race, data.ticketIds) : { handled: true };
       const golfDay = await golfDayForEvent(service, data.eventId);
       if (golfDay) return envelope.type === 'ticket.refunded' ? golfTicketsRefunded(service, golfDay, data.ticketIds) : { handled: true };
+      const poolEvent = await poolEventForEvent(service, data.eventId);
+      if (poolEvent) return envelope.type === 'ticket.refunded' ? poolTicketsRefunded(service, poolEvent, data.ticketIds) : { handled: true };
+      if (envelope.type === 'ticket.refunded') {
+        const fee = await feeTicketsRefunded(service, data.eventId, data.ticketIds);
+        if (fee) return fee;
+      } else if (await isFeeEvent(service, data.eventId)) {
+        return { handled: true };
+      }
       const matchId = await requireTicketedMatch(service, data.chabukaMatchId, data.eventId);
       await setTicketStatus(service, matchId, data.ticketIds, envelope.type === 'ticket.used' ? 'used' : 'refunded');
       return { handled: true };
