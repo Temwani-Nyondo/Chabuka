@@ -45,9 +45,9 @@ function world() {
       }));
     },
   };
-  t['organisations']!.set(ASSOC, { id: ASSOC, kind: 'association', name: 'Lusaka Schools Sports' });
-  t['organisations']!.set(SCHOOL_A, { id: SCHOOL_A, kind: 'school', name: 'Kabulonga Primary' });
-  t['organisations']!.set(SCHOOL_B, { id: SCHOOL_B, kind: 'school', name: 'Matero Primary' });
+  t['organisations']!.set(ASSOC, { id: ASSOC, review_status: 'approved', kind: 'association', name: 'Lusaka Schools Sports' });
+  t['organisations']!.set(SCHOOL_A, { id: SCHOOL_A, review_status: 'approved', kind: 'school', name: 'Kabulonga Primary' });
+  t['organisations']!.set(SCHOOL_B, { id: SCHOOL_B, review_status: 'approved', kind: 'school', name: 'Matero Primary' });
   t['org_staff']!.set(`${ASSOC}:${DIRECTOR}`, { org_id: ASSOC, user_id: DIRECTOR, role: 'director' });
   t['seasons']!.set(SEASON, { id: SEASON, org_id: ASSOC, name: '2027', status: 'open', requires_approval: true, registration_fee: 0, member_kinds: [], transfers: null });
   t['season_zones']!.set(ZONE_EAST, { id: ZONE_EAST, season_id: SEASON, name: 'East', parent_id: null });

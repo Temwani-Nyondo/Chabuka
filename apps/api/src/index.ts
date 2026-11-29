@@ -9,6 +9,7 @@ import * as golf from './golf.js';
 import * as golfDays from './golfDays.js';
 import * as guardians from './guardians.js';
 import * as orgs from './orgs.js';
+import * as adminTools from './adminTools.js';
 import * as pool from './pool.js';
 import * as seasons from './seasons.js';
 import * as billing from './billing.js';
@@ -22,7 +23,6 @@ import { createAgentToken, listAgentTokens, revokeAgentToken } from './tokens.js
 import { createServiceClient, createUserClient } from './supabase.js';
 import {
   adminAddVenue,
-  isPlatformAdmin,
   listClaims,
   listVenuesForReview,
   requireAdmin,
@@ -542,7 +542,8 @@ app.get('/api/admin/me', async (req, res) => {
   const userId = await authedUserId(req, res);
   if (!userId) return;
   try {
-    res.json({ admin: await isPlatformAdmin(createServiceClient(), userId) });
+    const level = await adminTools.adminLevel(createServiceClient(), userId);
+    res.json({ admin: !!level, super: level === 'super' });
   } catch (err) {
     const { status, message } = toHttpError(err);
     res.status(status).json({ error: message });
@@ -1158,6 +1159,10 @@ const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string
   ['/api/orgs/teams', orgs.createOrgTeam],
   ['/api/orgs/teams/squad', orgs.setSquad],
   ['/api/orgs/teams/coach', orgs.addTeamCoach],
+  ['/api/orgs/transfer-director', orgs.transferDirector],
+  ['/api/admin/orgs/review', adminTools.reviewOrg],
+  ['/api/admin/admins', adminTools.setAdmin],
+  ['/api/admin/admins/remove', adminTools.removeAdmin],
 ];
 for (const [path, run] of orgPosts) {
   app.post(path, async (req, res) => {
@@ -1171,6 +1176,9 @@ for (const [path, run] of orgPosts) {
     }
   });
 }
+socialGet('/api/admin/orgs', 'organisations to review', (u, _p, q) => adminTools.listOrgsForReview(createServiceClient(), u, q['status'] ?? 'pending'));
+socialGet('/api/admin/admins', 'admins', (u) => adminTools.listAdmins(createServiceClient(), u));
+socialGet('/api/admin/audit', 'admin audit', (u) => adminTools.auditTrail(createServiceClient(), u));
 app.get('/api/orgs/join/:code', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');

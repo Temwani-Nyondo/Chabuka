@@ -207,6 +207,16 @@ export default function OrgPage() {
     <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 pb-24 pt-4">
       <PageHeader title={view.org.name} sub={`${api.ORG_KIND_LABEL[view.org.kind]}${view.org.area ? ` · ${view.org.area}` : ''} · you are ${api.ROLE_LABEL[view.role].toLowerCase()}`} back="/orgs" />
       {error ? <ErrorNote>{error}</ErrorNote> : null}
+      {view.org.review_status === 'pending' ? (
+        <Card>
+          <p className="text-[14px]"><strong>Waiting for Chabuka to approve this organisation.</strong> You can set up staff now. Rosters, parent links and teams open as soon as it is approved.</p>
+        </Card>
+      ) : null}
+      {view.org.review_status === 'rejected' ? (
+        <Card>
+          <p className="text-[14px]"><strong>Chabuka did not approve this organisation.</strong> {view.org.review_note ?? ''}</p>
+        </Card>
+      ) : null}
       <Segmented
         label="Sections"
         options={[
@@ -291,9 +301,23 @@ export default function OrgPage() {
               <li key={s.userId} className="flex items-center justify-between gap-2 py-2 text-[14px]">
                 <span><strong>{s.name}</strong> <span className="text-muted">· {api.ROLE_LABEL[s.role]}</span></span>
                 {view.role === 'director' ? (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.removeStaff(token, view.org.id, s.userId))}>
-                    Remove
-                  </Button>
+                  <span className="flex gap-1">
+                    {s.role !== 'director' ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          if (window.confirm(`Make ${s.name} the director? You will become an admin.`)) void run(() => api.transferDirector(token, view.org.id, s.userId));
+                        }}
+                      >
+                        Make director
+                      </Button>
+                    ) : null}
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.removeStaff(token, view.org.id, s.userId))}>
+                      Remove
+                    </Button>
+                  </span>
                 ) : null}
               </li>
             ))}

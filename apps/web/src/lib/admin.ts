@@ -79,6 +79,17 @@ export async function addVenueAction(token: string, input: unknown): Promise<{ v
   return adminCall('/api/admin/venues', 'POST', token, input);
 }
 
+export interface OrgReviewRow { id: string; kind: string; name: string; area: string | null; city: string | null; createdAt: string; status: string; note: string | null; createdBy: string }
+export interface AdminRow { userId: string; name: string; level: 'admin' | 'super'; since: string }
+export interface AuditRow { id: string; by: string; action: string; target: string | null; detail: Record<string, unknown>; at: string }
+export const fetchAdminMe = (token: string) => adminCall<{ admin: boolean; super: boolean }>('/api/admin/me', 'GET', token);
+export const fetchOrgsForReview = (token: string, status: string) => adminCall<{ orgs: OrgReviewRow[] }>(`/api/admin/orgs?status=${status}`, 'GET', token).then((r) => r.orgs);
+export const reviewOrgAction = (token: string, orgId: string, decision: 'approve' | 'reject', note?: string) => adminCall('/api/admin/orgs/review', 'POST', token, { orgId, decision, note });
+export const fetchAdmins = (token: string) => adminCall<{ admins: AdminRow[] }>('/api/admin/admins', 'GET', token).then((r) => r.admins);
+export const setAdminAction = (token: string, email: string, level: 'admin' | 'super') => adminCall('/api/admin/admins', 'POST', token, { email, level });
+export const removeAdminAction = (token: string, userId: string) => adminCall('/api/admin/admins/remove', 'POST', token, { userId });
+export const fetchAudit = (token: string) => adminCall<{ entries: AuditRow[] }>('/api/admin/audit', 'GET', token).then((r) => r.entries);
+
 export function useIsAdmin(): boolean {
   const { session } = useAuth();
   const token = session?.access_token;

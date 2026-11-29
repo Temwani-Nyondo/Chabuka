@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { FakeQuery } from './testing.js';
 import type { Row } from './testing.js';
 import * as o from './orgs.js';
+import * as a from './adminTools.js';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const DIRECTOR = id(1);
@@ -9,10 +10,12 @@ const COACH = id(2);
 const PARENT = id(3);
 const STRANGER = id(4);
 const SPORT = id(40);
+const ADMIN = id(5);
+const ADMIN2 = id(6);
 const NOW = new Date('2026-11-26T10:00:00Z');
 
 function world() {
-  const names = ['profiles', 'organisations', 'org_staff', 'org_members', 'roster_claims', 'staff_invites', 'teams', 'team_members', 'guardianships', 'platform_admins', 'sports', 'competition_entries', 'competitions'];
+  const names = ['profiles', 'organisations', 'org_staff', 'org_members', 'roster_claims', 'staff_invites', 'teams', 'team_members', 'guardianships', 'platform_admins', 'sports', 'competition_entries', 'competitions', 'admin_audit'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = {
     org_staff: (x) => `${String(x['org_id'])}:${String(x['user_id'])}`,
@@ -33,9 +36,9 @@ function world() {
         return String(x['id']);
       }));
     },
-    auth: { admin: { createUser: async () => ({ data: { user: { id: id(n++) } }, error: null }), deleteUser: async () => ({ error: null }) } },
+    auth: { admin: { listUsers: async () => ({ data: { users: [{ id: ADMIN2, email: 'new.admin@example.com' }] } }), createUser: async () => ({ data: { user: { id: id(n++) } }, error: null }), deleteUser: async () => ({ error: null }) } },
   };
-  for (const u of [DIRECTOR, COACH, PARENT, STRANGER]) t['profiles']!.set(u, { id: u, account_kind: 'adult', birth_year: 1985 });
+  for (const u of [DIRECTOR, COACH, PARENT, STRANGER, ADMIN, ADMIN2]) t['profiles']!.set(u, { id: u, account_kind: 'adult', birth_year: 1985 });
   t['sports']!.set(SPORT, { id: SPORT, name: 'netball' });
   return { t, svc: client as never };
 }
@@ -47,6 +50,14 @@ afterEach(() => {
 async function school() {
   const w = world();
   const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'school', name: 'Kabulonga Primary' });
+  w.t['organisations']!.get(orgId)!['review_status'] = 'approved';
+  return { ...w, orgId };
+}
+
+async function pendingSchool() {
+  const w = world();
+  const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'school', name: 'Kabulonga Primary' });
+  w.t['platform_admins']!.set(ADMIN, { user_id: ADMIN, level: 'admin' });
   return { ...w, orgId };
 }
 
@@ -124,5 +135,60 @@ describe('teams and squads', () => {
     await expect(o.setSquad(w.svc, STRANGER, { teamId, add: [kid] })).rejects.toThrow(/not found/);
     await o.setSquad(w.svc, DIRECTOR, { teamId, remove: [kid] });
     expect(w.t['team_members']!.has(`${teamId}:${kid}`)).toBe(false);
+  });
+});
+
+describe('school approval', () => {
+  it('a new organisation is pending and cannot touch rosters, parent links or teams until approved', async () => {
+    const w = await pendingSchool();
+    expect(w.t['organisations']!.get(w.orgId)).toMatchObject({ review_status: 'pending', verified: false });
+    await expect(o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Mwila Banda', birthDate: '2015-03-02', sex: 'female' }] }, { now: NOW })).rejects.toThrow(/still checking/);
+    await expect(o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'U12', sportId: SPORT })).rejects.toThrow(/still checking/);
+  });
+
+  it('an admin approves it, the director can then work, and the decision is on the record', async () => {
+    const w = await pendingSchool();
+    await expect(a.reviewOrg(w.svc, STRANGER, { orgId: w.orgId, decision: 'approve' })).rejects.toThrow(/Admins only/);
+    await a.reviewOrg(w.svc, ADMIN, { orgId: w.orgId, decision: 'approve' });
+    expect(w.t['organisations']!.get(w.orgId)).toMatchObject({ review_status: 'approved', verified: true, reviewed_by: ADMIN });
+    await expect(o.requireApproved(w.svc, w.orgId)).resolves.toBeUndefined();
+    expect([...w.t['admin_audit']!.values()][0]).toMatchObject({ action: 'org_approved', actor_id: ADMIN });
+  });
+
+  it('a rejection needs a reason and shows it to the school', async () => {
+    const w = await pendingSchool();
+    await expect(a.reviewOrg(w.svc, ADMIN, { orgId: w.orgId, decision: 'reject' })).rejects.toThrow(/Say why/);
+    await a.reviewOrg(w.svc, ADMIN, { orgId: w.orgId, decision: 'reject', note: 'No such school found' });
+    await expect(o.requireApproved(w.svc, w.orgId)).rejects.toThrow(/No such school found/);
+  });
+});
+
+describe('director transfer', () => {
+  it('hands over to existing staff; the old director becomes an admin; one director always remains', async () => {
+    const w = await school();
+    const inv = await o.inviteStaff(w.svc, DIRECTOR, { orgId: w.orgId, role: 'admin' }, { now: NOW });
+    await o.claimStaffInvite(w.svc, COACH, { code: inv.code }, { now: NOW });
+    await expect(o.transferDirector(w.svc, COACH, { orgId: w.orgId, toUserId: DIRECTOR })).rejects.toThrow(/cannot do that/);
+    await expect(o.transferDirector(w.svc, DIRECTOR, { orgId: w.orgId, toUserId: STRANGER })).rejects.toThrow(/not on the staff/);
+    await o.transferDirector(w.svc, DIRECTOR, { orgId: w.orgId, toUserId: COACH });
+    expect(w.t['org_staff']!.get(`${w.orgId}:${COACH}`)).toMatchObject({ role: 'director' });
+    expect(w.t['org_staff']!.get(`${w.orgId}:${DIRECTOR}`)).toMatchObject({ role: 'admin' });
+  });
+});
+
+describe('super-admin', () => {
+  it('only a super-admin lists, adds and removes admins, and cannot remove the last super-admin', async () => {
+    const w = world();
+    w.t['platform_admins']!.set(ADMIN, { user_id: ADMIN, level: 'admin' });
+    w.t['platform_admins']!.set(DIRECTOR, { user_id: DIRECTOR, level: 'super' });
+    await expect(a.listAdmins(w.svc, ADMIN)).rejects.toThrow(/Super-admins only/);
+    await expect(a.setAdmin(w.svc, ADMIN, { email: 'new.admin@example.com', level: 'admin' })).rejects.toThrow(/Super-admins only/);
+    await a.setAdmin(w.svc, DIRECTOR, { email: 'new.admin@example.com', level: 'admin' });
+    expect(w.t['platform_admins']!.get(ADMIN2)).toMatchObject({ level: 'admin', added_by: DIRECTOR });
+    await expect(a.removeAdmin(w.svc, DIRECTOR, { userId: DIRECTOR })).rejects.toThrow(/one super-admin/);
+    await expect(a.setAdmin(w.svc, DIRECTOR, { email: 'new.admin@example.com', level: 'super' })).resolves.toBeTruthy();
+    await a.removeAdmin(w.svc, DIRECTOR, { userId: ADMIN2 });
+    expect(w.t['platform_admins']!.has(ADMIN2)).toBe(false);
+    expect([...w.t['admin_audit']!.values()].map((r) => r['action'])).toEqual(['admin_added', 'admin_level_changed', 'admin_removed']);
   });
 });

@@ -64,7 +64,7 @@ export default function OrgsPage() {
             to={`/orgs/${o.id}`}
             title={o.name}
             sub={`${api.ORG_KIND_LABEL[o.kind]}${o.area ? ` · ${o.area}` : ''}`}
-            trailing={<Badge>{api.ROLE_LABEL[o.role]}</Badge>}
+            trailing={<Badge>{o.review_status === 'pending' ? 'Waiting for approval' : o.review_status === 'rejected' ? 'Not approved' : api.ROLE_LABEL[o.role]}</Badge>}
           />
         ))}
       </div>

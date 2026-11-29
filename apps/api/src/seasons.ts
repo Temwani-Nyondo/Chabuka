@@ -4,7 +4,7 @@ import { createCompetitionV2Schema, leagueTable } from '@chabuka/shared';
 import type { ScoredFixture } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
 import { createCompetitionV2 } from './competitions.js';
-import { requireStaff, staffRole } from './orgs.js';
+import { requireApproved, requireStaff, staffRole } from './orgs.js';
 
 // Seasons, zones and progression (phase 4). An association (or any organisation) runs a season: its own periods, its
 // own zones and levels, the schools and clubs taking part, and competitions inside it. Each competition carries the
@@ -95,6 +95,7 @@ async function insertZones(svc: SupabaseClient, seasonId: string, zones: { name:
 export async function createSeason(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = createSeasonSchema.parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
+  await requireApproved(svc, input.orgId);
   const { data, error } = await svc
     .from('seasons')
     .insert({
@@ -246,6 +247,7 @@ export async function registerForSeason(svc: SupabaseClient, userId: string, raw
   const s = await loadSeason(svc, input.seasonId);
   if (s.status !== 'open') throw new ActionError(409, 'This season is not taking registrations.');
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
+  await requireApproved(svc, input.orgId);
   const { data: o } = await svc.from('organisations').select('kind,name').eq('id', input.orgId).maybeSingle();
   const org = o as { kind: string; name: string } | null;
   if (!org) throw new ActionError(404, 'Organisation not found.');

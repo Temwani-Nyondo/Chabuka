@@ -284,6 +284,14 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
         body: [text(p.title), text(p.note)].filter(Boolean).join(' - '),
         href: null,
       };
+    case 'org_pending':
+      return { title: 'A school or club is waiting for approval', body: text(p.title), href: '/admin/venues' };
+    case 'org_approved':
+      return { title: 'Your organisation was approved', body: text(p.title), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
+    case 'org_rejected':
+      return { title: 'Your organisation was not approved', body: [text(p.title), text(p.note)].filter(Boolean).join(' - '), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
+    case 'org_director':
+      return { title: 'You are now the director', body: text(p.title), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
     case 'venue_pending':
       return { title: 'A venue is waiting for approval', body: text(p.title), href: '/admin/venues' };
     case 'venue_approved':

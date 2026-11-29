@@ -12,6 +12,7 @@ export interface MyOrg {
   area: string | null;
   logo_url: string | null;
   verified: boolean;
+  review_status: 'pending' | 'approved' | 'rejected';
   role: StaffRole;
 }
 
@@ -40,7 +41,7 @@ export interface OrgTeam {
 }
 
 export interface OrgView {
-  org: { id: string; kind: OrgKind; name: string; area: string | null; city: string | null; logo_url: string | null; verified: boolean };
+  org: { id: string; kind: OrgKind; name: string; area: string | null; city: string | null; logo_url: string | null; verified: boolean; review_status: 'pending' | 'approved' | 'rejected'; review_note: string | null };
   role: StaffRole;
   staff: { userId: string; name: string; role: StaffRole; title: string | null }[];
   players: OrgPlayer[];
@@ -78,6 +79,7 @@ export const fetchOrg = (token: string, orgId: string) => call<OrgView>(`/api/or
 export const createOrg = (token: string, body: { kind: OrgKind; name: string; area?: string }) => post<{ orgId: string }>('/api/orgs', token, body, 'Could not create it.');
 export const inviteStaff = (token: string, orgId: string, role: StaffRole) => post<{ url: string }>('/api/orgs/staff/invite', token, { orgId, role }, 'Could not make the link.');
 export const claimStaffInvite = (token: string, code: string) => post<{ orgId: string }>('/api/orgs/staff/claim', token, { code }, 'Could not join.');
+export const transferDirector = (token: string, orgId: string, toUserId: string) => post('/api/orgs/transfer-director', token, { orgId, toUserId }, 'Could not hand over.');
 export const removeStaff = (token: string, orgId: string, staffUserId: string) => post('/api/orgs/staff/remove', token, { orgId, staffUserId }, 'Could not remove.');
 export const importRoster = (token: string, orgId: string, rows: RosterRow[]) =>
   post<{ added: { playerId: string; name: string; claimUrl: string }[]; skipped: { row: number; name: string; reason: string }[] }>('/api/orgs/roster/import', token, { orgId, rows }, 'Could not upload the roster.');

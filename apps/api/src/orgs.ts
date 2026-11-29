@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { ActionError } from './actions.js';
+import { ActionError, notifyUsers } from './actions.js';
 import { ageOn, childProfilesAllowed, createChildAccount, isMinor } from './guardians.js';
 import { checkSquadChange } from './seasons.js';
 
@@ -37,7 +37,19 @@ export async function requireStaff(svc: SupabaseClient, orgId: string, userId: s
 async function loadOrg(svc: SupabaseClient, orgId: string) {
   const { data } = await svc.from('organisations').select('*').eq('id', orgId).maybeSingle();
   if (!data) throw new ActionError(404, 'Organisation not found.');
-  return data as { id: string; kind: string; name: string; area: string | null; city: string | null; logo_url: string | null; verified: boolean };
+  return data as { id: string; kind: string; name: string; area: string | null; city: string | null; logo_url: string | null; verified: boolean; review_status: string; review_note: string | null };
+}
+
+/** Children's data (rosters, parent links, teams, seasons) is only handled once Chabuka has approved the organisation. */
+export async function requireApproved(svc: SupabaseClient, orgId: string): Promise<void> {
+  const org = await loadOrg(svc, orgId);
+  if (org.review_status === 'approved') return;
+  throw new ActionError(
+    403,
+    org.review_status === 'rejected'
+      ? `Chabuka did not approve this organisation${org.review_note ? `: ${org.review_note}` : '.'}`
+      : 'Chabuka is still checking this organisation. You can set it up now; rosters, parent links and teams open once it is approved.',
+  );
 }
 
 // --- organisations ------------------------------------------------------------------------------------------------
@@ -53,13 +65,19 @@ export async function createOrg(svc: SupabaseClient, userId: string, raw: unknow
   if (await isMinor(svc, userId)) throw new ActionError(403, 'An adult sets up the organisation.');
   const { data, error } = await svc
     .from('organisations')
-    .insert({ kind: input.kind, name: input.name, area: input.area ?? null, city: input.city ?? 'Lusaka', created_by: userId })
+    .insert({ kind: input.kind, name: input.name, area: input.area ?? null, city: input.city ?? 'Lusaka', created_by: userId, review_status: 'pending', verified: false })
     .select('id')
     .single();
   if (error || !data) throw new ActionError(500, 'Could not create it. Try again.');
   const orgId = (data as { id: string }).id;
   await svc.from('org_staff').insert({ org_id: orgId, user_id: userId, role: 'director' });
-  return { orgId };
+  try {
+    const { data: admins } = await svc.from('platform_admins').select('user_id');
+    await notifyUsers(((admins ?? []) as { user_id: string }[]).map((a) => a.user_id), 'org_pending', { orgId, title: input.name });
+  } catch {
+    // the admin screen lists it anyway
+  }
+  return { orgId, reviewStatus: 'pending' as const };
 }
 
 export async function myOrgs(svc: SupabaseClient, userId: string) {
@@ -67,9 +85,9 @@ export async function myOrgs(svc: SupabaseClient, userId: string) {
   if (error) return { orgs: [] };
   const rows = (data ?? []) as { org_id: string; role: StaffRole }[];
   if (rows.length === 0) return { orgs: [] };
-  const { data: orgs } = await svc.from('organisations').select('id,kind,name,area,logo_url,verified').in('id', rows.map((r) => r.org_id));
+  const { data: orgs } = await svc.from('organisations').select('id,kind,name,area,logo_url,verified,review_status').in('id', rows.map((r) => r.org_id));
   return {
-    orgs: ((orgs ?? []) as { id: string; kind: string; name: string; area: string | null; logo_url: string | null; verified: boolean }[]).map((o) => ({
+    orgs: ((orgs ?? []) as { id: string; kind: string; name: string; area: string | null; logo_url: string | null; verified: boolean; review_status: string }[]).map((o) => ({
       ...o,
       role: rows.find((r) => r.org_id === o.id)?.role ?? 'coach',
     })),
@@ -202,6 +220,27 @@ export async function removeStaff(svc: SupabaseClient, userId: string, raw: unkn
   return { removed: true };
 }
 
+/**
+ * Hands the organisation to another member of staff. Only the current director can; the person must already be on the
+ * staff. They become director and the person handing over becomes an admin, so nobody is left without a role.
+ */
+export async function transferDirector(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = z.object({ orgId: z.string().uuid(), toUserId: z.string().uuid() }).parse(raw);
+  await requireStaff(svc, input.orgId, userId, ['director']);
+  if (input.toUserId === userId) throw new ActionError(400, 'Pick someone else on the staff.');
+  if (!(await staffRole(svc, input.orgId, input.toUserId))) throw new ActionError(404, 'They are not on the staff yet. Invite them first.');
+  if (await isMinor(svc, input.toUserId)) throw new ActionError(403, 'A director must be an adult.');
+  await svc.from('org_staff').update({ role: 'director' }).eq('org_id', input.orgId).eq('user_id', input.toUserId);
+  await svc.from('org_staff').update({ role: 'admin' }).eq('org_id', input.orgId).eq('user_id', userId);
+  const org = await loadOrg(svc, input.orgId);
+  try {
+    await notifyUsers([input.toUserId], 'org_director', { orgId: input.orgId, title: org.name });
+  } catch {
+    // best effort
+  }
+  return { transferred: true };
+}
+
 // --- roster -------------------------------------------------------------------------------------------------------
 const rosterRowSchema = z.object({
   name: z.string().trim().min(2).max(80),
@@ -219,6 +258,7 @@ const rosterRowSchema = z.object({
 export async function importRoster(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const input = z.object({ orgId: z.string().uuid(), rows: z.array(z.unknown()).min(1).max(MAX_ROSTER_ROWS) }).parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
+  await requireApproved(svc, input.orgId);
   if (!(await childProfilesAllowed(svc, userId))) throw new ActionError(403, 'Rosters for under-18s are coming soon on Chabuka.');
   const now = deps.now ?? new Date();
   const { data: existing } = await svc.from('org_members').select('player_id').eq('org_id', input.orgId);
@@ -291,6 +331,7 @@ export async function updateMember(svc: SupabaseClient, userId: string, raw: unk
 export async function renewClaim(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const input = z.object({ orgId: z.string().uuid(), playerId: z.string().uuid() }).parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
+  await requireApproved(svc, input.orgId);
   const now = deps.now ?? new Date();
   const { data: m } = await svc.from('org_members').select('player_id').eq('org_id', input.orgId).eq('player_id', input.playerId).maybeSingle();
   if (!m) throw new ActionError(404, 'Not on the roster.');
@@ -325,6 +366,7 @@ export async function claimRoster(svc: SupabaseClient, userId: string, raw: unkn
   if (!row) throw new ActionError(404, 'That link was not found.');
   if (row.claimed_at && row.claimed_by !== userId) throw new ActionError(409, 'This child was already claimed. Ask their parent or guardian to add you.');
   if (new Date(row.expires_at).getTime() < now.getTime()) throw new ActionError(410, 'That link expired. Ask the school or club for a new one.');
+  await requireApproved(svc, row.org_id);
   if (await isMinor(svc, userId, now)) throw new ActionError(403, 'A parent or guardian claims a child.');
   const { data: p } = await svc.from('profiles').select('birth_date').eq('id', row.player_id).maybeSingle();
   if ((p as { birth_date?: string | null } | null)?.birth_date !== input.birthDate) {
@@ -350,6 +392,7 @@ export const createOrgTeamSchema = z.object({
 export async function createOrgTeam(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = createOrgTeamSchema.parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'coach']);
+  await requireApproved(svc, input.orgId);
   const org = await loadOrg(svc, input.orgId);
   const { data, error } = await svc
     .from('teams')

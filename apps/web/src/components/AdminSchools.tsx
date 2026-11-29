@@ -1,0 +1,93 @@
+import { useCallback, useEffect, useState } from 'react';
+import EmptyState from './EmptyState';
+import { fetchOrgsForReview, reviewOrgAction } from '../lib/admin';
+import type { OrgReviewRow } from '../lib/admin';
+
+type Status = 'pending' | 'approved' | 'rejected';
+
+// Admin: decide which schools, clubs, academies and associations may handle rosters, parent links and seasons.
+export default function AdminSchools({ token }: { token: string }) {
+  const [status, setStatus] = useState<Status>('pending');
+  const [rows, setRows] = useState<OrgReviewRow[]>([]);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setRows(await fetchOrgsForReview(token, status));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load them.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token, status]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const decide = async (id: string, decision: 'approve' | 'reject') => {
+    const note = notes[id]?.trim();
+    if (decision === 'reject' && !note) {
+      setError('Say why you are rejecting it, so they can fix it.');
+      return;
+    }
+    setBusyId(id);
+    setError(null);
+    try {
+      await reviewOrgAction(token, id, decision, note);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the decision.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <>
+      <div className="chips" role="tablist" aria-label="Status">
+        {(['pending', 'approved', 'rejected'] as Status[]).map((t) => (
+          <button key={t} type="button" role="tab" aria-selected={status === t} className={status === t ? 'chip chip-active' : 'chip'} onClick={() => setStatus(t)}>
+            {t === 'pending' ? 'Waiting' : t === 'approved' ? 'Approved' : 'Rejected'}
+          </button>
+        ))}
+      </div>
+      {error ? <p className="error">{error}</p> : null}
+      {loading ? <p className="loading">Loading…</p> : null}
+      {!loading && rows.length === 0 ? <EmptyState title="Nothing here" hint={status === 'pending' ? 'No schools or clubs are waiting.' : 'None in this list.'} /> : null}
+      {rows.map((o) => (
+        <article className="card" key={o.id}>
+          <div className="row">
+            <strong>{o.name}</strong>
+            <span className="tag">{o.kind}</span>
+          </div>
+          <p className="muted">
+            {[o.area, o.city].filter(Boolean).join(', ') || 'No area'} · Set up by {o.createdBy} · {new Date(o.createdAt).toLocaleDateString('en-GB')}
+          </p>
+          {o.note ? <p className="muted">Note: {o.note}</p> : null}
+          {status !== 'approved' ? (
+            <>
+              <input
+                className="input"
+                placeholder={status === 'pending' ? 'Reason (needed to reject)' : 'Note'}
+                value={notes[o.id] ?? ''}
+                onChange={(e) => setNotes((n) => ({ ...n, [o.id]: e.target.value }))}
+              />
+              <div className="row">
+                <button type="button" className="btn" disabled={busyId === o.id} onClick={() => void decide(o.id, 'approve')}>Approve</button>
+                {status === 'pending' ? (
+                  <button type="button" className="btn btn-ghost" disabled={busyId === o.id} onClick={() => void decide(o.id, 'reject')}>Reject</button>
+                ) : null}
+              </div>
+            </>
+          ) : null}
+        </article>
+      ))}
+    </>
+  );
+}
