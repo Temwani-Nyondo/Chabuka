@@ -328,7 +328,7 @@ export async function createSeasonCompetition(svc: SupabaseClient, userId: strin
   const { competitionId } = await createCompetitionV2(svc, userId, { ...parsed.data, category: 'school' });
   await svc
     .from('competitions')
-    .update({ season_id: s.id, period_id: input.periodId ?? null, zone_id: input.zoneId ?? null, level_label: input.levelLabel ?? null, rules: input.rules ?? null })
+    .update({ season_id: s.id, period_id: input.periodId ?? null, zone_id: input.zoneId ?? null, level_label: input.levelLabel ?? null, rules: input.rules ?? null, visibility: 'private' })
     .eq('id', competitionId);
   return { competitionId };
 }

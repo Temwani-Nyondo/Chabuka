@@ -11,6 +11,28 @@ import './index.css';
 // first paint so every route renders themed and there is no flash.
 bootTheme();
 
+// After a deploy, a tab still running the previous build asks for page files that no longer exist. Reload once to pick
+// up the new build instead of showing "Something broke"; the session flag stops a reload loop if the file is truly gone.
+window.addEventListener('vite:preloadError', (event) => {
+  try {
+    if (sessionStorage.getItem('chabuka:reloaded-for-build')) return;
+    sessionStorage.setItem('chabuka:reloaded-for-build', '1');
+  } catch {
+    return;
+  }
+  event.preventDefault();
+  window.location.reload();
+});
+window.addEventListener('load', () => {
+  window.setTimeout(() => {
+    try {
+      sessionStorage.removeItem('chabuka:reloaded-for-build');
+    } catch {
+      // ignore
+    }
+  }, 10_000);
+});
+
 const rootEl = document.getElementById('root');
 if (!rootEl) throw new Error('Missing #root element');
 

@@ -10,6 +10,7 @@ import * as golfDays from './golfDays.js';
 import * as guardians from './guardians.js';
 import * as orgs from './orgs.js';
 import * as adminTools from './adminTools.js';
+import * as publicEvents from './publicEvents.js';
 import * as pool from './pool.js';
 import * as seasons from './seasons.js';
 import * as billing from './billing.js';
@@ -637,6 +638,28 @@ app.post('/api/admin/venues', async (req, res) => {
 // --- Scoreboard (live officiating) -------------------------------------------
 // Public read by share code; everything else needs a signed-in user and is
 // checked against the game's organiser, team captains and appointed official.
+// --- Public event pages (publicEvents.ts): anyone with the link, no sign-in ------------------------------------------
+app.get('/api/public/events/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=30');
+    res.json(await publicEvents.getPublicEvent(createServiceClient(), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'public event');
+  }
+});
+// The page itself, with this event's link-preview tags (WhatsApp and others don't run JavaScript). Hosting sends /e/** here.
+app.get('/e/:id', async (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '');
+    const html = await publicEvents.eventPageHtml(createServiceClient(), /^[0-9a-f-]{36}$/i.test(id) ? id : '00000000-0000-0000-0000-000000000000');
+    res.set('Cache-Control', 'public, max-age=60');
+    res.type('html').send(html);
+  } catch (err) {
+    console.error('event page failed:', err);
+    res.redirect(302, '/');
+  }
+});
+
 app.get('/api/public/scoreboard/:code', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');

@@ -544,6 +544,7 @@ export type FixtureStatus = z.infer<typeof fixtureStatusSchema>;
 
 export const competitionSchema = z.object({
   id: z.string().uuid(),
+  visibility: z.enum(['public', 'private']).catch('public').optional(),
   organiser_id: z.string().uuid(),
   sport_id: z.string().uuid(),
   name: z.string().min(1).max(80),

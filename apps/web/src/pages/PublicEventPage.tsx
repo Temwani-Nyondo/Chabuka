@@ -1,0 +1,279 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { CalendarDays, Heart, MapPin, Share2, Trophy } from 'lucide-react';
+import { SPONSOR_TIER_LABELS, SPONSOR_TIERS, formatLabel } from '@chabuka/shared';
+import type { SponsorTier } from '@chabuka/shared';
+import { API_BASE } from '../lib/api';
+import { Badge, ButtonLink, Button, Card, Crest, EmptyState, Section, Segmented, Wordmark } from '../components/ui';
+
+// Public event page (/e/:id): anyone with the link follows a tournament or league without signing in. The organiser
+// shares this page. Team names only, never players or contacts.
+
+type Fx = {
+  id: string; stage: string; round: number | null; group: string | null; slot: number | null;
+  homeTeamId: string | null; awayTeamId: string | null; homeScore: number | null; awayScore: number | null;
+  winnerTeamId: string | null; status: string; startsAt: string | null; venue: string | null;
+};
+type Row = { teamId: string; played: number; won: number; drawn: number; lost: number; goalsFor: number; goalsAgainst: number; goalDifference: number; points: number };
+interface PublicEvent {
+  event: {
+    id: string; name: string; kind: string; format: string; category: string; status: string; sport: string | null;
+    startsOn: string | null; endsOn: string | null; area: string | null; location: string | null; venue: string | null;
+    description: string | null; bannerUrl: string | null; entryFeeNote: string | null; maxEntries: number | null; registrationClosesAt: string | null;
+  };
+  host: { name: string | null; logoUrl: string | null; website: string | null };
+  cause: { name: string | null; description: string | null; url: string | null; fundraisingNote: string | null } | null;
+  sponsors: { name: string; logoUrl: string | null; url: string | null; tier: string }[];
+  updates: { type: string; text: string; at: string }[];
+  teams: { id: string; name: string; logoUrl: string | null; colour: string | null }[];
+  fixtures: Fx[];
+  tables: { label: string | null; rows: Row[] }[];
+  knockout: { name: string; fixtures: Fx[] }[] | null;
+}
+
+const STATUS: Record<string, { label: string; tone: 'brand' | 'live' | 'muted' | 'neutral' }> = {
+  registration: { label: 'Entries open', tone: 'brand' },
+  live: { label: 'Live', tone: 'live' },
+  finished: { label: 'Finished', tone: 'muted' },
+  cancelled: { label: 'Cancelled', tone: 'muted' },
+};
+
+const day = (iso: string) => new Date(iso.length <= 10 ? `${iso}T12:00:00+02:00` : iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Africa/Lusaka' });
+const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' });
+
+export default function PublicEventPage() {
+  const { id } = useParams();
+  const [data, setData] = useState<PublicEvent | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<'fixtures' | 'table' | 'bracket' | 'news'>('fixtures');
+  const [copied, setCopied] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!id) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/public/events/${encodeURIComponent(id)}`);
+      const body = (await res.json().catch(() => null)) as (PublicEvent & { error?: string }) | null;
+      if (!res.ok || !body) throw new Error(body?.error ?? 'Could not load this event.');
+      setData(body);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load this event.');
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // While it is being played, keep the scores fresh.
+  useEffect(() => {
+    if (data?.event.status !== 'live') return;
+    const t = window.setInterval(() => void load(), 30_000);
+    return () => window.clearInterval(t);
+  }, [data?.event.status, load]);
+
+  useEffect(() => {
+    if (data) document.title = `${data.event.name} | Chabuka`;
+  }, [data]);
+
+  const team = useMemo(() => new Map((data?.teams ?? []).map((t) => [t.id, t])), [data]);
+  const name = (tid: string | null) => (tid ? team.get(tid)?.name ?? 'TBC' : 'TBC');
+
+  if (error && !data) {
+    return (
+      <div className="mx-auto flex max-w-2xl flex-col gap-4 px-4 py-10">
+        <Wordmark />
+        <EmptyState title="Event not available" body={error} action={<ButtonLink to="/">Go to Chabuka</ButtonLink>} />
+      </div>
+    );
+  }
+  if (!data) return <div className="mx-auto max-w-2xl px-4 py-10 text-muted">Loading…</div>;
+
+  const { event, host, cause, sponsors, updates, fixtures, tables, knockout } = data;
+  const status = STATUS[event.status] ?? STATUS['registration']!;
+  const url = `${window.location.origin}/e/${event.id}`;
+  const share = async () => {
+    const text = `${event.name}${cause?.name ? `, playing for ${cause.name}` : ''}. Fixtures and live results:`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: event.name, text, url });
+        return;
+      }
+    } catch {
+      return;
+    }
+    await navigator.clipboard?.writeText(`${text} ${url}`);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+  const whatsapp = `https://wa.me/?text=${encodeURIComponent(`${event.name}: fixtures and live results ${url}`)}`;
+
+  const byDay = new Map<string, Fx[]>();
+  for (const f of [...fixtures].sort((a, b) => (a.startsAt ?? '9').localeCompare(b.startsAt ?? '9') || (a.round ?? 0) - (b.round ?? 0))) {
+    const key = f.startsAt ? day(f.startsAt) : f.round ? `Round ${f.round}` : 'To be scheduled';
+    byDay.set(key, [...(byDay.get(key) ?? []), f]);
+  }
+  const tabs = [
+    { value: 'fixtures' as const, label: 'Fixtures' },
+    ...(tables.length ? [{ value: 'table' as const, label: 'Table' }] : []),
+    ...(knockout ? [{ value: 'bracket' as const, label: 'Knockout' }] : []),
+    ...(updates.length ? [{ value: 'news' as const, label: 'Updates' }] : []),
+  ];
+  const tiers = SPONSOR_TIERS.map((t) => ({ tier: t, list: sponsors.filter((x) => x.tier === t) })).filter((g) => g.list.length);
+
+  return (
+    <div className="mx-auto flex max-w-2xl flex-col gap-4 px-4 pb-20 pt-4">
+      <header className="flex items-center justify-between">
+        <Link to="/" aria-label="Chabuka home"><Wordmark size={24} /></Link>
+        <ButtonLink to={`/competitions/${event.id}`} size="sm" variant="ghost">Open in the app</ButtonLink>
+      </header>
+
+      {event.bannerUrl ? <img src={event.bannerUrl} alt="" className="aspect-[2/1] w-full rounded-2xl object-cover" /> : null}
+
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={status.tone}>{status.label}</Badge>
+          {event.sport ? <Badge>{event.sport}</Badge> : null}
+          <Badge tone="muted">{formatLabel(event.format)}</Badge>
+        </div>
+        <h1 className="text-[26px] font-extrabold leading-tight">{event.name}</h1>
+        {host.name ? (
+          <p className="flex items-center gap-2 text-[14px] text-muted">
+            {host.logoUrl ? <img src={host.logoUrl} alt="" className="h-6 w-6 rounded-full object-cover" /> : null}
+            Hosted by {host.website ? <a href={host.website} target="_blank" rel="noreferrer" className="font-semibold text-ink underline">{host.name}</a> : <strong className="text-ink">{host.name}</strong>}
+          </p>
+        ) : null}
+        <p className="flex flex-wrap gap-x-4 gap-y-1 text-[14px] text-muted">
+          {event.startsOn ? <span className="inline-flex items-center gap-1"><CalendarDays size={15} />{day(event.startsOn)}{event.endsOn && event.endsOn !== event.startsOn ? ` to ${day(event.endsOn)}` : ''}</span> : null}
+          {event.venue || event.location || event.area ? <span className="inline-flex items-center gap-1"><MapPin size={15} />{[event.venue ?? event.location, event.area].filter(Boolean).join(', ')}</span> : null}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" icon={<Share2 size={16} />} onClick={() => void share()}>{copied ? 'Link copied' : 'Share'}</Button>
+        <ButtonLink href={whatsapp} variant="secondary">WhatsApp</ButtonLink>
+        {event.status === 'registration' ? <ButtonLink to={`/competitions/${event.id}/register`} variant="secondary" icon={<Trophy size={16} />}>Enter a team</ButtonLink> : null}
+      </div>
+
+      {cause ? (
+        <Card className="flex flex-col gap-2 p-4">
+          <p className="flex items-center gap-2 text-[13px] font-bold uppercase tracking-wide text-muted"><Heart size={14} /> Playing for</p>
+          {cause.name ? <p className="text-[18px] font-bold">{cause.name}</p> : null}
+          {cause.description ? <p className="whitespace-pre-line text-[14px]">{cause.description}</p> : null}
+          {cause.fundraisingNote ? <p className="text-[14px] text-muted">{cause.fundraisingNote}</p> : null}
+          {cause.url ? <a href={cause.url} target="_blank" rel="noreferrer" className="text-[14px] font-semibold underline">Learn more about the cause</a> : null}
+        </Card>
+      ) : null}
+
+      {event.description ? <p className="whitespace-pre-line text-[14px]">{event.description}</p> : null}
+      {event.entryFeeNote && event.status === 'registration' ? <p className="text-[13px] text-muted">Entry: {event.entryFeeNote}</p> : null}
+
+      {tabs.length > 1 ? <Segmented label="Event sections" options={tabs} value={tab} onChange={setTab} /> : null}
+
+      {tab === 'fixtures' ? (
+        fixtures.length === 0 ? (
+          <EmptyState title="No fixtures yet" body={event.status === 'registration' ? 'Fixtures appear here once entries close and the draw is made.' : 'Check back soon.'} />
+        ) : (
+          [...byDay.entries()].map(([label, list]) => (
+            <Section key={label} title={label}>
+              <div className="flex flex-col divide-y divide-line">
+                {list.map((f) => (
+                  <FixtureRow key={f.id} f={f} name={name} team={team} />
+                ))}
+              </div>
+            </Section>
+          ))
+        )
+      ) : null}
+
+      {tab === 'table'
+        ? tables.map((t) => (
+            <Section key={t.label ?? 'table'} title={t.label ? `Group ${t.label}` : 'Table'}>
+              <div className="overflow-x-auto">
+                <table className="w-full text-[13px]">
+                  <thead className="text-muted">
+                    <tr><th className="py-1 text-left">#</th><th className="text-left">Team</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr>
+                  </thead>
+                  <tbody>
+                    {t.rows.map((r, i) => (
+                      <tr key={r.teamId} className="border-t border-line text-center">
+                        <td className="py-2 text-left">{i + 1}</td>
+                        <td className="text-left font-semibold">{name(r.teamId)}</td>
+                        <td>{r.played}</td><td>{r.won}</td><td>{r.drawn}</td><td>{r.lost}</td><td>{r.goalDifference}</td><td className="font-bold">{r.points}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+          ))
+        : null}
+
+      {tab === 'bracket' && knockout
+        ? knockout.map((r) => (
+            <Section key={r.name} title={r.name}>
+              <div className="flex flex-col divide-y divide-line">
+                {r.fixtures.map((f) => <FixtureRow key={f.id} f={f} name={name} team={team} />)}
+              </div>
+            </Section>
+          ))
+        : null}
+
+      {tab === 'news'
+        ? updates.map((u, i) => (
+            <Card key={i} className="p-4">
+              <p className="text-[12px] text-muted">{day(u.at)}</p>
+              <p className="whitespace-pre-line text-[14px]">{u.text}</p>
+            </Card>
+          ))
+        : null}
+
+      {tiers.length ? (
+        <Section title="Sponsors and partners">
+          <div className="flex flex-col gap-3">
+            {tiers.map((g) => (
+              <div key={g.tier}>
+                <p className="mb-2 text-[12px] font-bold uppercase tracking-wide text-muted">{SPONSOR_TIER_LABELS[g.tier as SponsorTier]}</p>
+                <div className="flex flex-wrap gap-3">
+                  {g.list.map((sp) => {
+                    const inner = sp.logoUrl ? <img src={sp.logoUrl} alt={sp.name} className={g.tier === 'title' ? 'h-14 object-contain' : 'h-10 object-contain'} /> : <span className="font-semibold">{sp.name}</span>;
+                    return sp.url ? <a key={sp.name} href={sp.url} target="_blank" rel="noreferrer">{inner}</a> : <span key={sp.name}>{inner}</span>;
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      <p className="pt-4 text-center text-[12px] text-muted">
+        Run on <Link to="/" className="font-semibold underline">Chabuka</Link>. Organising an event for a cause? <Link to="/login" className="underline">Start one free</Link>.
+      </p>
+    </div>
+  );
+}
+
+function FixtureRow({ f, name, team }: { f: Fx; name: (id: string | null) => string; team: Map<string, { id: string; name: string; logoUrl: string | null }> }) {
+  const done = f.status === 'finished';
+  const side = (tid: string | null, score: number | null, alignRight: boolean) => {
+    const t = tid ? team.get(tid) : undefined;
+    const won = done && f.winnerTeamId && f.winnerTeamId === tid;
+    return (
+      <div className={`flex min-w-0 flex-1 items-center gap-2 ${alignRight ? 'flex-row-reverse text-right' : ''}`}>
+        {t ? <Crest name={t.name} id={t.id} src={t.logoUrl} size={26} /> : null}
+        <span className={`truncate text-[14px] ${won ? 'font-bold' : ''}`}>{name(tid)}</span>
+        {done && score != null ? <span className="sr-only">{score}</span> : null}
+      </div>
+    );
+  };
+  return (
+    <div className="flex items-center gap-2 py-2">
+      {side(f.homeTeamId, f.homeScore, false)}
+      <div className="w-[76px] shrink-0 text-center">
+        {done ? <span className="text-[16px] font-extrabold">{f.homeScore} - {f.awayScore}</span> : <span className="text-[13px] text-muted">{f.startsAt ? time(f.startsAt) : 'vs'}</span>}
+        {f.venue ? <p className="truncate text-[11px] text-muted">{f.venue}</p> : null}
+      </div>
+      {side(f.awayTeamId, f.awayScore, true)}
+    </div>
+  );
+}

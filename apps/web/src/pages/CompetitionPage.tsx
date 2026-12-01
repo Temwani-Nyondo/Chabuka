@@ -136,7 +136,8 @@ export default function CompetitionPage() {
   const teamName = (tid: string | null | undefined) => (tid ? (view.teams.get(tid)?.name ?? 'Team') : 'To be decided');
 
   const share = async () => {
-    const url = `${window.location.origin}/competitions/${c.id}`;
+    // Public events share the page anyone can open without signing in; private ones share the in-app page.
+    const url = c.visibility === 'private' ? `${window.location.origin}/competitions/${c.id}` : `${window.location.origin}/e/${c.id}`;
     try {
       if (navigator.share) await navigator.share({ title: c.name, url });
       else {
@@ -954,6 +955,14 @@ function Manage({
 
       <Section title="Event">
         <Card className="overflow-hidden">
+          <ManageRow
+            title={c.visibility === 'private' ? 'Public page: off' : 'Public page: on'}
+            sub={c.visibility === 'private' ? 'Only signed-in Chabuka users can see it. Tap to make it public.' : 'Anyone with the link can follow fixtures and results. Tap to make it private.'}
+            onClick={() => void act((t) => runAction('update_competition', { competitionId: c.id, visibility: c.visibility === 'private' ? 'public' : 'private' }, t), 'Saved.').then((ok) => { if (ok) void reload(); })}
+          />
+          {c.visibility !== 'private' ? (
+            <ManageRow title="Open the public page" sub={`${window.location.origin}/e/${c.id}`} onClick={() => window.open(`/e/${c.id}`, '_blank', 'noopener')} />
+          ) : null}
           <ManageRow title="Edit details, banner, host and cause" sub="Everything on the Overview tab" onClick={() => setEditOpen(true)} />
           <ManageRow title={`Sponsors (${view.sponsors.length})`} sub="Logos and links by level" onClick={() => setSponsorsOpen(true)} />
           <Link to={`/rules/competition/${c.id}`} className="flex items-center gap-3 px-3.5 py-3 text-ink no-underline hover:bg-surface-2 [&+&]:border-t [&+&]:border-line">

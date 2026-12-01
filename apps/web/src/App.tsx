@@ -35,6 +35,7 @@ const OrgPage = lazy(() => import('./pages/OrgPage'));
 const StaffJoinPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.StaffJoinPage })));
 const RosterClaimPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.RosterClaimPage })));
 const ScoreboardViewPage = lazy(() => import('./pages/ScoreboardViewPage'));
+const PublicEventPage = lazy(() => import('./pages/PublicEventPage'));
 const ScoreboardControlPage = lazy(() => import('./pages/ScoreboardControlPage'));
 const AdminVenuesPage = lazy(() => import('./pages/AdminVenuesPage'));
 const CompetitionsPage = lazy(() => import('./pages/CompetitionsPage'));
@@ -90,6 +91,7 @@ export default function App() {
       <Route path="/community" element={<CommunityPage />} />
       <Route path="/data-deletion" element={<DataDeletionPage />} />
       <Route path="/s/:code" element={<ScoreboardViewPage />} />
+      <Route path="/e/:id" element={<PublicEventPage />} />
       <Route path="/pass/:token" element={<ChildPassPage />} />
       <Route element={<ProtectedRoute />}>
         <Route path="/onboarding" element={<OnboardingPage />} />

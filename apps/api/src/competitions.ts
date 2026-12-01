@@ -166,6 +166,7 @@ export async function updateCompetition(service: SupabaseClient, userId: string,
   if (input.startsOn !== undefined) patch['starts_on'] = input.startsOn;
   if (input.endsOn !== undefined) patch['ends_on'] = input.endsOn;
   if (input.category !== undefined) patch['category'] = input.category;
+  if (input.visibility !== undefined) patch['visibility'] = input.visibility;
   if (input.maxEntries !== undefined) {
     if (c.status !== 'registration') throw new ActionError(409, 'The draw is made; the number of teams is fixed.');
     const taken = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved' || e.status === 'pending').length;

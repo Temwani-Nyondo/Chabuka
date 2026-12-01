@@ -83,6 +83,27 @@ export function TermsPage() {
           the hackathon demo; schedules can change, so confirm with your organiser on the day.
         </p>
       </div>
+      <div className="card">
+        <h2>Organiser terms: events, tournaments and fundraising</h2>
+        <p className="muted">
+          When you create an event on Chabuka you are its organiser and you are responsible for it. You must have the right
+          to run it and to use the venue, names, logos and images you add, and you must describe the event, its cause and any
+          fundraising honestly. If your event raises money for a cause, you are responsible for any registration, permits or
+          reporting the law requires of you. Public events can be seen by anyone with the link; make an event private if it
+          should not be.
+        </p>
+        <p className="muted">
+          Entry fees and tickets are sold through WaitApp, in the currency of your WaitApp account, and paid out to you by
+          WaitApp under its terms and fees. Chabuka never holds the money. Refunds follow your event&apos;s refund setting and
+          WaitApp&apos;s refund rules.
+        </p>
+        <p className="muted">
+          You are responsible for the safety of participants and spectators at your event, including first aid and
+          safeguarding at the venue. Events involving children must follow your organisation&apos;s safeguarding policy and can
+          only be run by an organisation Chabuka has approved. Our community rules apply to everything you post, and we may
+          unpublish an event or suspend an organiser that is misleading, unsafe or against these terms.
+        </p>
+      </div>
     </Shell>
   );
 }
@@ -104,6 +125,35 @@ export function CommunityPage() {
         <p className="muted">
           Report a problem through the organiser of the match or tournament involved. Accounts
           that repeatedly no-show, harass, or endanger others lose access.
+        </p>
+      </div>
+      <div className="card">
+        <h2>Child safety and safeguarding</h2>
+        <p className="muted">
+          You need to be 16 or older to have your own Chabuka login. Children under 16 do not log in: a parent or guardian
+          adds and manages them. A 16 or 17 year old can have their own login, linked to their parent or guardian until they
+          turn 18.
+        </p>
+        <p className="muted">
+          A child&apos;s parent or guardian manages their profile, can invite a second guardian, decides whether the
+          child&apos;s name, photo and results may be shown to others, and can remove the profile at any time. Schools and
+          clubs can list pupils on a roster; a parent links to their child only by confirming the child&apos;s date of birth.
+        </p>
+        <p className="muted">
+          Children are hidden from public search, cannot join open pickup games, circles or &ldquo;free tonight&rdquo; lists,
+          and cannot be challenged to games involving money. Child profiles are being switched on gradually, for schools,
+          clubs and organisations Chabuka has approved. Every organisation that handles children&apos;s details must be
+          approved by Chabuka first, and is responsible for its own safeguarding duties towards the children in its care.
+        </p>
+        <p className="muted">
+          Public event pages show team names, fixtures and results only, never players, contact details or anything about
+          individual children. Competitions in a school or association season are private unless the organiser chooses
+          otherwise.
+        </p>
+        <p className="muted">
+          You can report a person or team from their profile. For anything involving a child&apos;s safety, email{' '}
+          <a href={`mailto:${DELETION_EMAIL}?subject=Child%20safety%20concern`}>{DELETION_EMAIL}</a>; we aim to respond
+          within 24 hours. Where a child may be at risk, we will share what we hold with the relevant authorities.
         </p>
       </div>
     </Shell>

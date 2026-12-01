@@ -375,6 +375,7 @@ export const updateCompetitionSchema = z.object({
   endsOn: z.string().max(20).nullable().optional(),
   category: z.enum(COMPETITION_CATEGORIES).optional(),
   maxEntries: z.number().int().min(2).max(64).optional(),
+  visibility: z.enum(['public', 'private']).optional(),
   ...competitionDetails,
 });
 export type UpdateCompetitionInput = z.infer<typeof updateCompetitionSchema>;

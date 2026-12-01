@@ -11,6 +11,18 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, { 
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    // A tab still on the previous build asks for page files the new deploy replaced: reload once to get the new build.
+    if (/dynamically imported module|Importing a module script failed|error loading dynamically imported/i.test(error.message)) {
+      try {
+        if (!sessionStorage.getItem('chabuka:reloaded-for-build')) {
+          sessionStorage.setItem('chabuka:reloaded-for-build', '1');
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // storage blocked: fall through to the message
+      }
+    }
     console.error('UI crashed:', error, info.componentStack);
   }
 
