@@ -1,0 +1,140 @@
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { BadgeCheck, CalendarDays, Globe, Heart, MapPin, Share2 } from 'lucide-react';
+import { API_BASE } from '../lib/api';
+import { ORG_KIND_LABEL } from '../lib/orgs';
+import type { OrgKind } from '../lib/orgs';
+import { Badge, Button, ButtonLink, Card, EmptyState, Section, StatTile, Wordmark } from '../components/ui';
+
+// Public organisation page (/o/:id): an approved organisation's events and totals, for anyone with the link.
+
+interface EventCard { id: string; name: string; status: string; startsOn: string | null; endsOn: string | null; area: string | null; category: string | null; causeName: string | null; bannerUrl: string | null }
+interface PublicOrg {
+  org: { id: string; kind: OrgKind; name: string; area: string | null; city: string | null; about: string | null; website: string | null; logoUrl: string | null; charityVerified: boolean };
+  upcoming: EventCard[];
+  past: EventCard[];
+  totals: { events: number; teams: number; matchesPlayed: number };
+}
+
+const day = (iso: string) => new Date(`${iso}T12:00:00+02:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Lusaka' });
+
+export default function PublicOrgPage() {
+  const { id } = useParams();
+  const [data, setData] = useState<PublicOrg | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [impact, setImpact] = useState<{ spectators: number; pageVisitors: number; raised: { currency: string | null; amount: number }[]; metrics: { label: string; value: number }[] } | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+    fetch(`${API_BASE}/api/public/orgs/${encodeURIComponent(id)}/impact`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b) => setImpact(b))
+      .catch(() => setImpact(null));
+  }, [id]);
+
+  useEffect(() => {
+    if (!id) return;
+    fetch(`${API_BASE}/api/public/orgs/${encodeURIComponent(id)}`)
+      .then(async (res) => {
+        const body = (await res.json().catch(() => null)) as (PublicOrg & { error?: string }) | null;
+        if (!res.ok || !body) throw new Error(body?.error ?? 'Could not load this organisation.');
+        setData(body);
+        document.title = `${body.org.name} | Chabuka`;
+      })
+      .catch((e: Error) => setError(e.message));
+  }, [id]);
+
+  if (error && !data) {
+    return (
+      <div className="mx-auto flex max-w-2xl flex-col gap-4 px-4 py-10">
+        <Wordmark />
+        <EmptyState title="Not available" body={error} action={<ButtonLink to="/">Go to Chabuka</ButtonLink>} />
+      </div>
+    );
+  }
+  if (!data) return <div className="mx-auto max-w-2xl px-4 py-10 text-muted">Loading…</div>;
+
+  const { org, upcoming, past, totals } = data;
+  const share = async () => {
+    const url = `${window.location.origin}/o/${org.id}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: org.name, url });
+        return;
+      }
+    } catch {
+      return;
+    }
+    await navigator.clipboard?.writeText(url);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="mx-auto flex max-w-2xl flex-col gap-4 px-4 pb-20 pt-4">
+      <header className="flex items-center justify-between">
+        <Link to="/" aria-label="Chabuka home"><Wordmark size={24} /></Link>
+      </header>
+
+      <div className="flex items-start gap-3">
+        {org.logoUrl ? <img src={org.logoUrl} alt="" className="h-16 w-16 rounded-2xl object-cover" /> : null}
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="text-[24px] font-extrabold leading-tight">{org.name}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge>{ORG_KIND_LABEL[org.kind] ?? org.kind}</Badge>
+            {org.charityVerified ? <Badge tone="brand"><BadgeCheck size={13} /> Registered charity, checked by Chabuka</Badge> : null}
+          </div>
+          <p className="flex flex-wrap gap-x-4 text-[14px] text-muted">
+            {org.area || org.city ? <span className="inline-flex items-center gap-1"><MapPin size={14} />{[org.area, org.city].filter(Boolean).join(', ')}</span> : null}
+            {org.website ? <a href={org.website} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline"><Globe size={14} />Website</a> : null}
+          </p>
+        </div>
+      </div>
+
+      {org.about ? <p className="whitespace-pre-line text-[14px]">{org.about}</p> : null}
+      <div><Button variant="secondary" icon={<Share2 size={16} />} onClick={() => void share()}>{copied ? 'Link copied' : 'Share'}</Button></div>
+
+      <div className="grid grid-cols-3 gap-2">
+        <StatTile value={totals.events} label="Events" />
+        <StatTile value={totals.teams} label="Teams taken part" />
+        <StatTile value={totals.matchesPlayed} label="Matches played" />
+      </div>
+      {impact && (impact.metrics.length || impact.raised.length || impact.spectators) ? (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {impact.metrics.map((m) => <StatTile key={m.label} value={m.value.toLocaleString('en-GB')} label={m.label} />)}
+          {impact.raised.map((r) => <StatTile key={r.currency ?? '-'} value={`${r.currency ?? ''} ${r.amount.toLocaleString('en-GB')}`.trim()} label="Raised for causes" />)}
+          {impact.spectators ? <StatTile value={impact.spectators} label="Spectators" /> : null}
+        </div>
+      ) : null}
+
+      <Section title="Coming up">
+        {upcoming.length === 0 ? <p className="text-[14px] text-muted">Nothing announced yet.</p> : upcoming.map((e) => <EventRow key={e.id} e={e} />)}
+      </Section>
+      {past.length ? <Section title="Past events">{past.map((e) => <EventRow key={e.id} e={e} />)}</Section> : null}
+
+      <p className="pt-4 text-center text-[12px] text-muted">
+        On <Link to="/" className="font-semibold underline">Chabuka</Link>. Running events for a cause? <Link to="/login" className="underline">Start one free</Link>.
+      </p>
+    </div>
+  );
+}
+
+function EventRow({ e }: { e: EventCard }) {
+  return (
+    <Link to={`/e/${e.id}`} className="block no-underline">
+      <Card className="mb-2 flex items-center gap-3 p-3 text-ink hover:bg-surface-2">
+        {e.bannerUrl ? <img src={e.bannerUrl} alt="" className="h-14 w-20 shrink-0 rounded-lg object-cover" /> : null}
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-bold">{e.name}</p>
+          <p className="flex flex-wrap gap-x-3 text-[13px] text-muted">
+            {e.startsOn ? <span className="inline-flex items-center gap-1"><CalendarDays size={13} />{day(e.startsOn)}</span> : null}
+            {e.area ? <span>{e.area}</span> : null}
+          </p>
+          {e.causeName ? <p className="inline-flex items-center gap-1 text-[13px]"><Heart size={13} />Playing for {e.causeName}</p> : null}
+        </div>
+        {e.status === 'live' ? <Badge tone="live">Live</Badge> : e.status === 'registration' ? <Badge tone="brand">Entries open</Badge> : null}
+      </Card>
+    </Link>
+  );
+}

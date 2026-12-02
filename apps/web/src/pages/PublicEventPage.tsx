@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { CalendarDays, Heart, MapPin, Share2, Trophy } from 'lucide-react';
+import { CalendarDays, Heart, MapPin, Share2, Ticket, Trophy } from 'lucide-react';
 import { SPONSOR_TIER_LABELS, SPONSOR_TIERS, formatLabel } from '@chabuka/shared';
 import type { SponsorTier } from '@chabuka/shared';
 import { API_BASE } from '../lib/api';
 import { Badge, ButtonLink, Button, Card, Crest, EmptyState, Section, Segmented, Wordmark } from '../components/ui';
+import { FundraisingProgress } from '../components/Fundraising';
+import { SponsorThisEvent } from '../components/Sponsorship';
+import type { FundraisingSummary } from '../components/Fundraising';
 
 // Public event page (/e/:id): anyone with the link follows a tournament or league without signing in. The organiser
 // shares this page. Team names only, never players or contacts.
@@ -21,8 +24,11 @@ interface PublicEvent {
     startsOn: string | null; endsOn: string | null; area: string | null; location: string | null; venue: string | null;
     description: string | null; bannerUrl: string | null; entryFeeNote: string | null; maxEntries: number | null; registrationClosesAt: string | null;
   };
-  host: { name: string | null; logoUrl: string | null; website: string | null };
+  host: { name: string | null; logoUrl: string | null; website: string | null; orgId?: string | null };
   cause: { name: string | null; description: string | null; url: string | null; fundraisingNote: string | null } | null;
+  tickets: { checkoutUrl: string; currency: string | null; tiers: { name: string; price: number }[] } | null;
+  fundraising: FundraisingSummary | null;
+  sponsorship: { currency: string | null; packages: { id: string; tier: string; name: string; price: number; benefits: string | null; left: number }[] } | null;
   sponsors: { name: string; logoUrl: string | null; url: string | null; tier: string }[];
   updates: { type: string; text: string; at: string }[];
   teams: { id: string; name: string; logoUrl: string | null; colour: string | null }[];
@@ -89,7 +95,7 @@ export default function PublicEventPage() {
   }
   if (!data) return <div className="mx-auto max-w-2xl px-4 py-10 text-muted">Loading…</div>;
 
-  const { event, host, cause, sponsors, updates, fixtures, tables, knockout } = data;
+  const { event, host, cause, tickets, fundraising, sponsorship, sponsors, updates, fixtures, tables, knockout } = data;
   const status = STATUS[event.status] ?? STATUS['registration']!;
   const url = `${window.location.origin}/e/${event.id}`;
   const share = async () => {
@@ -140,7 +146,14 @@ export default function PublicEventPage() {
         {host.name ? (
           <p className="flex items-center gap-2 text-[14px] text-muted">
             {host.logoUrl ? <img src={host.logoUrl} alt="" className="h-6 w-6 rounded-full object-cover" /> : null}
-            Hosted by {host.website ? <a href={host.website} target="_blank" rel="noreferrer" className="font-semibold text-ink underline">{host.name}</a> : <strong className="text-ink">{host.name}</strong>}
+            Hosted by{' '}
+            {host.orgId ? (
+              <Link to={`/o/${host.orgId}`} className="font-semibold text-ink underline">{host.name}</Link>
+            ) : host.website ? (
+              <a href={host.website} target="_blank" rel="noreferrer" className="font-semibold text-ink underline">{host.name}</a>
+            ) : (
+              <strong className="text-ink">{host.name}</strong>
+            )}
           </p>
         ) : null}
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-[14px] text-muted">
@@ -162,6 +175,30 @@ export default function PublicEventPage() {
           {cause.description ? <p className="whitespace-pre-line text-[14px]">{cause.description}</p> : null}
           {cause.fundraisingNote ? <p className="text-[14px] text-muted">{cause.fundraisingNote}</p> : null}
           {cause.url ? <a href={cause.url} target="_blank" rel="noreferrer" className="text-[14px] font-semibold underline">Learn more about the cause</a> : null}
+        </Card>
+      ) : null}
+
+      {fundraising ? (
+        <Card className="flex flex-col gap-3 p-4">
+          <FundraisingProgress f={fundraising} teamName={(tid) => name(tid)} />
+          {fundraising.open ? <ButtonLink href={fundraising.checkoutUrl} variant="primary">Donate</ButtonLink> : null}
+          <p className="m-0 text-[12px] text-muted">Given through WaitApp, straight to the organisers. The cause has been checked by Chabuka.</p>
+        </Card>
+      ) : null}
+
+      {tickets ? (
+        <Card className="flex flex-col gap-2 p-4">
+          <p className="flex items-center gap-2 text-[13px] font-bold uppercase tracking-wide text-muted"><Ticket size={14} /> Tickets</p>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[14px]">
+            {tickets.tiers.map((t) => (
+              <li key={t.name} className="flex justify-between">
+                <span>{t.name}</span>
+                <strong>{t.price > 0 ? `${tickets.currency ?? ''} ${t.price.toLocaleString('en-GB')}`.trim() : 'Free'}</strong>
+              </li>
+            ))}
+          </ul>
+          <ButtonLink href={tickets.checkoutUrl} variant="primary">Get tickets</ButtonLink>
+          <p className="text-[12px] text-muted">Sold and checked at the gate by WaitApp.</p>
         </Card>
       ) : null}
 
@@ -245,6 +282,8 @@ export default function PublicEventPage() {
           </div>
         </Section>
       ) : null}
+
+      {sponsorship ? <SponsorThisEvent competitionId={event.id} offer={sponsorship} /> : null}
 
       <p className="pt-4 text-center text-[12px] text-muted">
         Run on <Link to="/" className="font-semibold underline">Chabuka</Link>. Organising an event for a cause? <Link to="/login" className="underline">Start one free</Link>.

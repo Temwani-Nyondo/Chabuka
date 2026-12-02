@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Building, ChevronLeft, GraduationCap, HandHeart, PartyPopper, Trophy, Users } from 'lucide-react';
 import { CATEGORY_LABELS, COMPETITION_FORMATS, FORMAT_HELP, FORMAT_LABELS, createCompetitionV2Schema } from '@chabuka/shared';
 import type { CompetitionCategory, CompetitionFormat, Sport } from '@chabuka/shared';
@@ -35,6 +35,8 @@ export default function CompetitionCreatePage() {
   const { session, profile } = useAuth();
   const token = session?.access_token;
   const [step, setStep] = useState(0);
+  const [search] = useSearchParams();
+  const orgId = search.get('org') ?? undefined;
   const [sports, setSports] = useState<Sport[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -72,6 +74,7 @@ export default function CompetitionCreatePage() {
   }, [category]);
 
   const payload = () => ({
+    ...(orgId ? { orgId } : {}),
     name: name.trim(),
     sportId,
     kind,

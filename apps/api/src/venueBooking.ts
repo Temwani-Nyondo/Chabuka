@@ -875,7 +875,13 @@ async function freeUnitNative(svc: SupabaseClient, venue: VenueRow, space: Space
   return firstFreeUnit(units, taken, startsAt, endsAt);
 }
 
-async function checkLinks(svc: SupabaseClient, userId: string, input: { teamId?: string; matchId?: string; fixtureId?: string }) {
+async function checkLinks(svc: SupabaseClient, userId: string, input: { teamId?: string; matchId?: string; fixtureId?: string; competitionId?: string }) {
+  if (input.competitionId) {
+    const { data } = await svc.from('competitions').select('organiser_id,org_id').eq('id', input.competitionId).maybeSingle();
+    if (!data) throw new ActionError(404, 'Competition not found.');
+    const { isEventAdmin } = await import('./competitions.js');
+    if (!(await isEventAdmin(svc, data as { organiser_id: string; org_id: string | null }, userId))) throw new ActionError(403, 'Only the event organisers can book the venue for it.');
+  }
   if (input.teamId) {
     const { data } = await svc.from('team_members').select('user_id').eq('team_id', input.teamId).eq('user_id', userId).maybeSingle();
     if (!data) throw new ActionError(403, 'You can only book for a team you are in.');
@@ -959,7 +965,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
               customerName: input.name,
               customerPhone: input.phone,
               chabukaUserId: userId,
-              partnerRef: { groupId, matchId: input.matchId ?? null, teamId: input.teamId ?? null, fixtureId: input.fixtureId ?? null },
+              partnerRef: { groupId, matchId: input.matchId ?? null, teamId: input.teamId ?? null, fixtureId: input.fixtureId ?? null, competitionId: input.competitionId ?? null },
               ...(input.note ? { note: input.note } : {}),
             },
           },
@@ -977,6 +983,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
             match_id: input.matchId ?? null,
             team_id: input.teamId ?? null,
             fixture_id: input.fixtureId ?? null,
+            competition_id: input.competitionId ?? null,
             group_id: groupId,
             source: 'chabuka',
             customer_name: input.name,
@@ -1026,6 +1033,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
       team_id: input.teamId ?? null,
       match_id: input.matchId ?? null,
       fixture_id: input.fixtureId ?? null,
+      competition_id: input.competitionId ?? null,
       note: input.note || null,
       pay_at_venue_amount: tee ? teePrice : space.hourly_price != null && space.hourly_price > 0 ? space.hourly_price * input.hours : null,
       currency: tee ? (teePrice ? (space.currency ?? 'ZMW') : null) : space.hourly_price != null && space.hourly_price > 0 ? space.currency : null,

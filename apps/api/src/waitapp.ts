@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import { recordSpectatorTickets, spectatorEventFor, spectatorTicketsStatus } from './spectators.js';
+import { donationEventFor, donationsRefunded, recordDonation } from './donations.js';
+import { confirmSponsorFromTicket, sponsorEventFor, sponsorTicketsRefunded } from './sponsorship.js';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError, notifyUsers } from './actions.js';
@@ -436,11 +439,16 @@ const issuedSchema = z.object({
   tierName: z.string().nullable().optional(),
   buyer: z.object({ email: z.string().email() }),
   ref: z.string().nullable().optional(),
+  /** What was paid (before WaitApp's fee) and in which currency: used to add up donations. */
+  amount: z.number().nullable().optional(),
+  currency: z.string().nullable().optional(),
 });
 const ticketsSchema = z.object({
   eventId: z.string().min(1),
   chabukaMatchId: z.string().uuid().nullable(),
   ticketIds: z.array(z.string().min(1)).min(1).max(50),
+  /** Sent with refunds: the payment refunded (sponsorships are matched by payment). */
+  paymentId: z.string().min(1).optional(),
 });
 const eventSchema = z.object({
   eventId: z.string().min(1),
@@ -558,6 +566,20 @@ export async function handleWebhook(
       if (data.ref?.startsWith('race:')) {
         return confirmRaceFromTicket(service, { eventId: data.eventId, paymentId: data.paymentId, ticketIds: data.ticketIds, ref: data.ref, tierName: data.tierName ?? null });
       }
+      // A sponsorship paid on WaitApp: ref "sponsor:<orderId>".
+      if (data.ref?.startsWith('sponsor:')) {
+        return confirmSponsorFromTicket(service, { eventId: data.eventId, paymentId: data.paymentId, ref: data.ref, amount: data.amount ?? null, currency: data.currency ?? null });
+      }
+      // A gift toward a cause event's goal.
+      const donationFor = await donationEventFor(service, data.eventId);
+      if (donationFor) {
+        return recordDonation(service, donationFor, { paymentId: data.paymentId, ticketIds: data.ticketIds, amount: data.amount ?? null, currency: data.currency ?? null, ref: data.ref ?? null });
+      }
+      // Spectator tickets for a tournament: counted on the competition, not a game.
+      const spectatorFor = await spectatorEventFor(service, data.eventId);
+      if (spectatorFor) {
+        return recordSpectatorTickets(service, spectatorFor, { paymentId: data.paymentId, ticketIds: data.ticketIds, tierName: data.tierName ?? null, buyerEmail: data.buyer.email });
+      }
       const matchId = await requireTicketedMatch(service, data.chabukaMatchId, data.eventId);
       await applyTicketsIssued(service, {
         matchId,
@@ -578,6 +600,12 @@ export async function handleWebhook(
       if (golfDay) return envelope.type === 'ticket.refunded' ? golfTicketsRefunded(service, golfDay, data.ticketIds) : { handled: true };
       const poolEvent = await poolEventForEvent(service, data.eventId);
       if (poolEvent) return envelope.type === 'ticket.refunded' ? poolTicketsRefunded(service, poolEvent, data.ticketIds) : { handled: true };
+      const sponsorComp = await sponsorEventFor(service, data.eventId);
+      if (sponsorComp) return envelope.type === 'ticket.refunded' ? sponsorTicketsRefunded(service, sponsorComp, data.paymentId ? [data.paymentId] : []) : { handled: true };
+      const donationComp = await donationEventFor(service, data.eventId);
+      if (donationComp) return envelope.type === 'ticket.refunded' ? donationsRefunded(service, donationComp, data.ticketIds) : { handled: true };
+      const spectatorComp = await spectatorEventFor(service, data.eventId);
+      if (spectatorComp) return spectatorTicketsStatus(service, spectatorComp, data.ticketIds, envelope.type === 'ticket.used' ? 'used' : 'refunded');
       if (envelope.type === 'ticket.refunded') {
         const fee = await feeTicketsRefunded(service, data.eventId, data.ticketIds);
         if (fee) return fee;

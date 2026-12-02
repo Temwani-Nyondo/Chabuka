@@ -36,6 +36,10 @@ const StaffJoinPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ d
 const RosterClaimPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.RosterClaimPage })));
 const ScoreboardViewPage = lazy(() => import('./pages/ScoreboardViewPage'));
 const PublicEventPage = lazy(() => import('./pages/PublicEventPage'));
+const PublicOrgPage = lazy(() => import('./pages/PublicOrgPage'));
+const ImpactReportPage = lazy(() => import('./pages/EventExtrasPages').then((m) => ({ default: m.ImpactReportPage })));
+const PosterPage = lazy(() => import('./pages/EventExtrasPages').then((m) => ({ default: m.PosterPage })));
+const EmbedPage = lazy(() => import('./pages/EventExtrasPages').then((m) => ({ default: m.EmbedPage })));
 const ScoreboardControlPage = lazy(() => import('./pages/ScoreboardControlPage'));
 const AdminVenuesPage = lazy(() => import('./pages/AdminVenuesPage'));
 const CompetitionsPage = lazy(() => import('./pages/CompetitionsPage'));
@@ -92,6 +96,10 @@ export default function App() {
       <Route path="/data-deletion" element={<DataDeletionPage />} />
       <Route path="/s/:code" element={<ScoreboardViewPage />} />
       <Route path="/e/:id" element={<PublicEventPage />} />
+      <Route path="/e/:id/report" element={<ImpactReportPage />} />
+      <Route path="/e/:id/poster" element={<PosterPage />} />
+      <Route path="/e/:id/embed" element={<EmbedPage />} />
+      <Route path="/o/:id" element={<PublicOrgPage />} />
       <Route path="/pass/:token" element={<ChildPassPage />} />
       <Route element={<ProtectedRoute />}>
         <Route path="/onboarding" element={<OnboardingPage />} />

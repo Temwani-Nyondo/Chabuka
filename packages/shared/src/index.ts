@@ -545,6 +545,7 @@ export type FixtureStatus = z.infer<typeof fixtureStatusSchema>;
 export const competitionSchema = z.object({
   id: z.string().uuid(),
   visibility: z.enum(['public', 'private']).catch('public').optional(),
+  org_id: z.string().uuid().nullable().optional(),
   organiser_id: z.string().uuid(),
   sport_id: z.string().uuid(),
   name: z.string().min(1).max(80),
@@ -663,7 +664,8 @@ export type PostResultInput = z.infer<typeof postResultSchema>;
 
 export const postAnnouncementSchema = z.object({
   competitionId: z.string().uuid(),
-  text: z.string().trim().min(1, 'Announcement text is required').max(500),
+  // Updates are short; a match report (type 'report') can run longer.
+  text: z.string().trim().min(1, 'Announcement text is required').max(1500),
   type: z.string().trim().min(1).max(40).default('update'),
 });
 export type PostAnnouncementInput = z.infer<typeof postAnnouncementSchema>;

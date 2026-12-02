@@ -801,7 +801,8 @@ const GENERAL_PROMPT = [
   'circle_posts and get_following, summarised in a line or two.',
   'Venue owners: pull get_my_venues to surface pending booking requests. Occupancy questions get',
   'real slot and booking data, never guesses.',
-  'You can run tournaments and leagues (tournaments tool), seasons and zones (season), schools and clubs (school), a',
+  'You can run tournaments and leagues (tournaments tool), events for a cause with tickets, donations, sponsors, venue',
+  'booking and impact reports (cause_events), seasons and zones (season), schools and clubs (school), a',
   'parent with their children (family) and pool (pool): grouped tools that take {action, fields}; read first, ask for what is',
   'missing, read the plan back, act after a yes, then give the link. You never moderate or move money. You have no tool',
   'for confirming or declining bookings: venue owners do that in their Venue dashboard, so point',
@@ -1069,6 +1070,7 @@ const TOOL_GROUPS: { words: RegExp; tools: string[] }[] = [
   { words: /\b(season|zone|term|association|qualif\w*|progress\w*|eligib\w*|registration fee)\b/i, tools: ['season'] },
   { words: /\b(pool|billiard\w*|snooker|8[- ]?ball|9[- ]?ball|blackball|frames?|cue)\b/i, tools: ['pool'] },
   { words: /\b(tournament|league|cup|fixture|competition|knockout|draw|organi[sz]e)\w*/i, tools: ['tournaments'] },
+  { words: /\b(cause|charity|donat\w*|fundrais\w*|sponsor\w*|spectator\w*|tickets?|impact|report|poster|public page|awareness|book the (?:venue|ground|pitch))\b/i, tools: ['cause_events', 'tournaments'] },
   // "What have I got on this week?": the schedule and brief are core tools, so this group only marks the message as
   // understood instead of falling back to every tool.
   { words: /\b(this week|next week|today|tomorrow|tonight|weekend|schedule|calendar|diary|coming up|got on|what'?s on|busy|free)\b/i, tools: ['get_my_results'] },

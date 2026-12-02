@@ -9,6 +9,10 @@ const ACTION_LABEL: Record<string, string> = {
   admin_level_changed: 'Changed an admin level',
   org_approved: 'Approved an organisation',
   org_rejected: 'Rejected an organisation',
+  charity_verified: 'Verified a charity',
+  charity_rejected: 'Rejected a charity registration',
+  partner_added: 'Added a partner',
+  partner_updated: 'Updated a partner',
 };
 
 // Super-admin only: who is an admin, and a record of what admins have decided.

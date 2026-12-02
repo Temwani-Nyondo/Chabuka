@@ -1,6 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { leagueTable, roundName } from '@chabuka/shared';
 import { ActionError } from './actions.js';
+import { fundraisingSummary } from './donations.js';
+import { publicPackages } from './sponsorship.js';
 
 // Public event pages (Chabuka for Organisations, phase 0). Anyone with the link can follow a public tournament or league
 // without signing in: the event, its cause and sponsors, fixtures, results, tables and the bracket. Only team names are
@@ -72,6 +74,12 @@ export async function getPublicEvent(svc: SupabaseClient, id: string) {
       }))
     : null;
   const venue = venueRes.data as { name: string; area: string | null } | null;
+  // Hosted by an approved organisation: link to its public page.
+  let hostOrgId: string | null = null;
+  if (typeof c['org_id'] === 'string') {
+    const { data: o } = await svc.from('organisations').select('id,review_status').eq('id', c['org_id']).maybeSingle();
+    if ((o as { review_status?: string } | null)?.review_status === 'approved') hostOrgId = String(c['org_id']);
+  }
 
   return {
     event: {
@@ -97,9 +105,15 @@ export async function getPublicEvent(svc: SupabaseClient, id: string) {
       name: s(c['host_name']) ?? (orgRes.data as { name?: string | null } | null)?.name ?? null,
       logoUrl: s(c['host_logo_url']),
       website: s(c['host_website']),
+      orgId: hostOrgId,
     },
     cause: s(c['cause_name']) || s(c['cause_description'])
       ? { name: s(c['cause_name']), description: s(c['cause_description']), url: s(c['cause_url']), fundraisingNote: s(c['fundraising_note']) }
+      : null,
+    fundraising: await fundraisingSummary(svc, id),
+    sponsorship: await publicPackages(svc, id, c),
+    tickets: s(c['spectator_checkout_url']) && (c['status'] === 'registration' || c['status'] === 'live')
+      ? { checkoutUrl: String(c['spectator_checkout_url']), currency: s(c['spectator_currency']), tiers: (Array.isArray(c['spectator_tiers']) ? c['spectator_tiers'] : []) as { name: string; price: number }[] }
       : null,
     sponsors: ((sponsorRes.data ?? []) as { name: string; logo_url: string | null; url: string | null; tier: string }[]).map((x) => ({ name: x.name, logoUrl: x.logo_url ?? null, url: x.url ?? null, tier: x.tier })),
     updates: ((annRes.data ?? []) as { type: string; text: string; created_at: string }[]).map((a) => ({ type: a.type, text: a.text, at: a.created_at })),
@@ -153,6 +167,72 @@ export async function eventPageHtml(svc: SupabaseClient, id: string, fetcher: ty
     const lead = [when, where].filter(Boolean).join(' · ');
     const description = [cause ? `Playing for ${cause}.` : null, lead ? `${lead}.` : null, 'Fixtures, live results and standings on Chabuka.'].filter(Boolean).join(' ');
     return withEventMeta(html, { title: `${String(c['name'])} | Chabuka`, description, image: s(c['banner_url']), url: `${APP_URL()}/e/${id}` });
+  } catch {
+    return html;
+  }
+}
+
+// --- public organisation page (/o/:id) --------------------------------------------------------------------------------
+// An approved organisation's public face: who it is, its public events, and simple totals. Never its roster, staff or
+// anything about children.
+
+async function loadPublicOrg(svc: SupabaseClient, id: string): Promise<Row> {
+  const { data } = await svc.from('organisations').select('id,kind,name,area,city,about,website,logo_url,review_status,charity_status').eq('id', id).maybeSingle();
+  const o = data as Row | null;
+  if (!o || o['review_status'] !== 'approved') throw new ActionError(404, 'This organisation is not on Chabuka.');
+  return o;
+}
+
+export async function getPublicOrg(svc: SupabaseClient, id: string) {
+  const o = await loadPublicOrg(svc, id);
+  const { data } = await svc.from('competitions').select('id,name,kind,status,starts_on,ends_on,area,category,cause_name,banner_url,visibility').eq('org_id', id);
+  const events = ((data ?? []) as Row[]).filter((e) => e['visibility'] !== 'private' && PUBLIC_KINDS.has(String(e['kind'])) && e['status'] !== 'cancelled');
+  const ids = events.map((e) => String(e['id']));
+  const [{ data: entries }, { data: played }] = ids.length
+    ? await Promise.all([
+        svc.from('competition_entries').select('competition_id,team_id,status').in('competition_id', ids),
+        svc.from('fixtures').select('id,competition_id,status').in('competition_id', ids),
+      ])
+    : [{ data: [] }, { data: [] }];
+  const teams = new Set(((entries ?? []) as { team_id: string; status: string }[]).filter((e) => e.status === 'approved' || e.status === 'registered').map((e) => e.team_id));
+  const matches = ((played ?? []) as { status: string }[]).filter((f) => f.status === 'finished').length;
+  const card = (e: Row) => ({
+    id: String(e['id']),
+    name: String(e['name']),
+    status: String(e['status']),
+    startsOn: s(e['starts_on']),
+    endsOn: s(e['ends_on']),
+    area: s(e['area']),
+    category: s(e['category']),
+    causeName: s(e['cause_name']),
+    bannerUrl: s(e['banner_url']),
+  });
+  const sorted = events.map(card).sort((a, b) => String(a.startsOn ?? '').localeCompare(String(b.startsOn ?? '')));
+  return {
+    org: {
+      id,
+      kind: String(o['kind']),
+      name: String(o['name']),
+      area: s(o['area']),
+      city: s(o['city']),
+      about: s(o['about']),
+      website: s(o['website']),
+      logoUrl: s(o['logo_url']),
+      charityVerified: o['charity_status'] === 'verified',
+    },
+    upcoming: sorted.filter((e) => e.status !== 'finished'),
+    past: sorted.filter((e) => e.status === 'finished').reverse(),
+    totals: { events: events.length, teams: teams.size, matchesPlayed: matches },
+  };
+}
+
+export async function orgPageHtml(svc: SupabaseClient, id: string, fetcher: typeof fetch = fetch): Promise<string> {
+  const html = await appIndexHtml(fetcher);
+  try {
+    const o = await loadPublicOrg(svc, id);
+    const about = s(o['about']);
+    const description = about ? (about.length > 180 ? `${about.slice(0, 177)}...` : about) : `${String(o['name'])}: events, fixtures and results on Chabuka.`;
+    return withEventMeta(html, { title: `${String(o['name'])} | Chabuka`, description, image: s(o['logo_url']), url: `${APP_URL()}/o/${id}` });
   } catch {
     return html;
   }

@@ -83,8 +83,20 @@ async function membersOfTeams(service: SupabaseClient, teamIds: string[]): Promi
   return [...new Set(((data ?? []) as { user_id: string }[]).map((m) => m.user_id))];
 }
 
-function requireOrganiser(c: Competition, userId: string): void {
-  if (c.organiser_id !== userId) throw new ActionError(403, 'Only the organiser can do that.');
+/**
+ * Who runs an event: the person who created it, and, for an event hosted by an organisation, that organisation's
+ * directors and admins.
+ */
+export async function isEventAdmin(service: SupabaseClient, c: { organiser_id: string; org_id?: string | null }, userId: string): Promise<boolean> {
+  if (c.organiser_id === userId) return true;
+  if (!c.org_id) return false;
+  const { data } = await service.from('org_staff').select('role').eq('org_id', c.org_id).eq('user_id', userId).maybeSingle();
+  const role = (data as { role?: string } | null)?.role;
+  return role === 'director' || role === 'admin';
+}
+
+async function requireOrganiser(service: SupabaseClient, c: Competition, userId: string): Promise<void> {
+  if (!(await isEventAdmin(service, c, userId))) throw new ActionError(403, 'Only the organiser can do that.');
 }
 
 function shuffle<T>(list: T[]): T[] {
@@ -130,6 +142,19 @@ export function detailColumns(input: Partial<UpdateCompetitionInput>): Record<st
 
 export async function createCompetitionV2(service: SupabaseClient, userId: string, input: CreateCompetitionV2Input): Promise<{ competitionId: string }> {
   const id = crypto.randomUUID();
+  // Hosted by an organisation: only its directors and admins, and only once Chabuka has approved it. The organisation
+  // becomes the host shown on the event unless the form named another.
+  let host: Record<string, unknown> = {};
+  if (input.orgId) {
+    const { data: staff } = await service.from('org_staff').select('role').eq('org_id', input.orgId).eq('user_id', userId).maybeSingle();
+    const role = (staff as { role?: string } | null)?.role;
+    if (role !== 'director' && role !== 'admin') throw new ActionError(403, 'Only directors and admins can create events for this organisation.');
+    const { data: org } = await service.from('organisations').select('name,logo_url,website,review_status').eq('id', input.orgId).maybeSingle();
+    const o = org as { name: string; logo_url: string | null; website: string | null; review_status: string } | null;
+    if (!o) throw new ActionError(404, 'Organisation not found.');
+    if (o.review_status !== 'approved') throw new ActionError(403, 'Chabuka is still checking this organisation. Its events open once it is approved.');
+    host = { org_id: input.orgId, host_name: input.hostName ?? o.name, host_logo_url: input.hostLogoUrl ?? o.logo_url, host_website: input.hostWebsite ?? o.website };
+  }
   const { error } = await service.from('competitions').insert({
     id,
     organiser_id: userId,
@@ -151,6 +176,7 @@ export async function createCompetitionV2(service: SupabaseClient, userId: strin
     requires_approval: input.requiresApproval ?? true,
     registration_questions: input.registrationQuestions ?? [],
     ...detailColumns(input),
+    ...host,
   });
   if (error) throw new ActionError(500, 'Could not create the competition.');
   return { competitionId: id };
@@ -158,7 +184,7 @@ export async function createCompetitionV2(service: SupabaseClient, userId: strin
 
 export async function updateCompetition(service: SupabaseClient, userId: string, input: UpdateCompetitionInput): Promise<void> {
   const c = await loadCompetitionV2(service, input.competitionId);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   if (c.status === 'cancelled') throw new ActionError(409, 'This competition was cancelled.');
   const patch: Record<string, unknown> = { ...detailColumns(input) };
   if (input.name !== undefined) patch['name'] = input.name;
@@ -180,7 +206,7 @@ export async function updateCompetition(service: SupabaseClient, userId: string,
 
 export async function upsertSponsor(service: SupabaseClient, userId: string, input: SponsorInput): Promise<{ sponsorId: string }> {
   const c = await loadCompetitionV2(service, input.competitionId);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   const row = { name: input.name, logo_url: input.logoUrl ?? null, url: input.url ?? null, tier: input.tier };
   if (input.sponsorId) {
     const { error } = await service.from('competition_sponsors').update(row).eq('id', input.sponsorId).eq('competition_id', c.id);
@@ -199,13 +225,13 @@ export async function upsertSponsor(service: SupabaseClient, userId: string, inp
 
 export async function removeSponsor(service: SupabaseClient, userId: string, input: { competitionId: string; sponsorId: string }): Promise<void> {
   const c = await loadCompetitionV2(service, input.competitionId);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   await service.from('competition_sponsors').delete().eq('id', input.sponsorId).eq('competition_id', c.id);
 }
 
 export async function cancelCompetition(service: SupabaseClient, userId: string, competitionId: string): Promise<void> {
   const c = await loadCompetitionV2(service, competitionId);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   if (c.status === 'finished' || c.status === 'cancelled') throw new ActionError(409, 'This competition is already over.');
   const { error } = await service.from('competitions').update({ status: 'cancelled' }).eq('id', c.id);
   if (error) throw new ActionError(500, 'Could not cancel the competition.');
@@ -294,7 +320,7 @@ export async function reviewEntry(
   input: { competitionId: string; teamId: string; decision: 'approve' | 'reject'; note?: string },
 ): Promise<{ status: 'approved' | 'rejected' }> {
   const c = await loadCompetitionV2(service, input.competitionId);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   if (c.status !== 'registration') throw new ActionError(409, 'The draw is made; entries are fixed.');
   const entries = await entriesOf(service, c.id);
   const entry = entries.find((e) => e.team_id === input.teamId);
@@ -329,11 +355,12 @@ export async function reviewEntry(
 export async function withdrawEntry(service: SupabaseClient, userId: string, input: { competitionId: string; teamId: string }): Promise<void> {
   const c = await loadCompetitionV2(service, input.competitionId);
   const leader = isLeader(await roleIn(service, input.teamId, userId));
-  if (!leader && c.organiser_id !== userId) throw new ActionError(403, 'Only the team’s captain or the organiser can withdraw it.');
+  const admin = await isEventAdmin(service, c, userId);
+  if (!leader && !admin) throw new ActionError(403, 'Only the team’s captain or the organiser can withdraw it.');
   if (c.status !== 'registration') throw new ActionError(409, 'The draw is made. Ask the organiser.');
   const { error } = await service.from('competition_entries').update({ status: 'withdrawn' }).eq('competition_id', c.id).eq('team_id', input.teamId);
   if (error) throw new ActionError(500, 'Could not withdraw the team.');
-  if (leader && c.organiser_id !== userId) {
+  if (leader && !admin) {
     await notifyUsers([c.organiser_id], 'entry_withdrawn', { competitionId: c.id, name: c.name });
   }
 }
@@ -353,7 +380,7 @@ export interface PrivateEntry {
 // Organiser only: everyone who entered, with their contact details and answers.
 export async function entriesForOrganiser(service: SupabaseClient, userId: string, competitionId: string): Promise<PrivateEntry[]> {
   const c = await loadCompetitionV2(service, competitionId);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   const entries = await entriesOf(service, c.id);
   const ids = entries.map((e) => e.team_id);
   const [{ data: teams }, { data: details }] = await Promise.all([
@@ -420,7 +447,7 @@ async function createBracket(service: SupabaseClient, competitionId: string, see
 
 export async function generateFixtures(service: SupabaseClient, userId: string, competitionId: string): Promise<{ fixtures: number }> {
   const c = await loadCompetitionV2(service, competitionId);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   if (c.status !== 'registration') throw new ActionError(409, 'The fixtures are already made.');
   const approved = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved');
   const minimum = c.format === 'groups_knockout' ? (c.group_count ?? 2) * 2 : 2;
@@ -457,7 +484,7 @@ export async function generateFixtures(service: SupabaseClient, userId: string, 
 
 export async function startKnockout(service: SupabaseClient, userId: string, competitionId: string): Promise<{ fixtures: number }> {
   const c = await loadCompetitionV2(service, competitionId);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   if (c.format !== 'groups_knockout' || c.status !== 'live') throw new ActionError(409, 'There is no group stage to finish.');
   const fixtures = await fixturesOf(service, c.id);
   if (fixtures.some((f) => f.stage === 'knockout')) throw new ActionError(409, 'The knockout is already drawn.');
@@ -480,7 +507,7 @@ export async function startKnockout(service: SupabaseClient, userId: string, com
 export async function scheduleFixture(service: SupabaseClient, userId: string, input: ScheduleFixtureInput): Promise<void> {
   const f = await loadFixtureV2(service, input.fixtureId);
   const c = await loadCompetitionV2(service, f.competition_id);
-  requireOrganiser(c, userId);
+  await requireOrganiser(service, c, userId);
   if (f.status === 'finished') throw new ActionError(409, 'This game has a result.');
   const patch: Record<string, unknown> = {};
   if (input.startsAt !== undefined) patch['starts_at'] = input.startsAt;
@@ -529,7 +556,7 @@ export async function reportResult(service: SupabaseClient, userId: string, inpu
     winner = input.winnerTeamId;
   }
 
-  if (c.organiser_id === userId) {
+  if (await isEventAdmin(service, c, userId)) {
     if (f.status === 'finished' && f.stage === 'knockout') {
       // Correcting a knockout result is only safe before the next round is played.
       const later = (await fixturesOf(service, c.id)).find((x) => x.stage === 'knockout' && (x.round ?? 0) === (f.round ?? 0) + 1 && x.bracket_slot === nextSlot(f.bracket_slot ?? 1).slot);

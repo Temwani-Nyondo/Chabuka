@@ -7,6 +7,7 @@
       { "source": "/mcp", "run": { "serviceId": "chabuka-api", "region": "europe-west1" } },
       { "source": "/health", "run": { "serviceId": "chabuka-api", "region": "europe-west1" } },
       { "source": "/e/**", "run": { "serviceId": "chabuka-api", "region": "europe-west1" } },
+      { "source": "/o/**", "run": { "serviceId": "chabuka-api", "region": "europe-west1" } },
       { "source": "**", "destination": "/index.html" }
     ],
     "headers": [

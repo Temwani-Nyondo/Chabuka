@@ -141,6 +141,15 @@ const STEP_LABELS: Record<string, string> = {
 
 // Grouped tools report "area.action" (tournaments.create, pool.report_frames...).
 const GROUPED_LABELS: Record<string, string> = {
+  'cause_events.set_visibility': 'Changed who can see it',
+  'cause_events.open_spectator_tickets': 'Opened ticket sales',
+  'cause_events.open_donations': 'Opened donations',
+  'cause_events.sponsor_package': 'Saved sponsor package',
+  'cause_events.open_sponsor_sales': 'Put sponsorships on sale',
+  'cause_events.set_impact_numbers': 'Saved impact numbers',
+  'cause_events.book_venue': 'Booked the venue',
+  'cause_events.draft_match_report': 'Drafted match report',
+  'tournaments.post_update': 'Posted update',
   'tournaments.create': 'Created tournament',
   'tournaments.edit': 'Updated tournament',
   'tournaments.enter_team': 'Entered team',

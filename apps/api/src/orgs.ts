@@ -13,7 +13,7 @@ import { checkSquadChange } from './seasons.js';
 
 type Deps = { now?: Date };
 export type StaffRole = 'director' | 'coach' | 'admin';
-const ORG_KINDS = ['school', 'club', 'academy', 'association'] as const;
+export const ORG_KINDS = ['school', 'club', 'academy', 'association', 'ngo', 'corporate', 'faith', 'community'] as const;
 const CLAIM_DAYS = 60;
 const STAFF_INVITE_DAYS = 14;
 const MAX_ROSTER_ROWS = 500;
@@ -96,13 +96,22 @@ export async function myOrgs(svc: SupabaseClient, userId: string) {
 
 export async function updateOrg(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = z
-    .object({ orgId: z.string().uuid(), name: z.string().trim().min(2).max(120).optional(), area: z.string().trim().max(80).optional(), logoUrl: z.string().url().max(500).optional() })
+    .object({
+      orgId: z.string().uuid(),
+      name: z.string().trim().min(2).max(120).optional(),
+      area: z.string().trim().max(80).optional(),
+      logoUrl: z.string().url().max(500).optional(),
+      about: z.string().trim().max(1000).optional(),
+      website: z.string().trim().url('Enter the full web address, starting with https://').max(300).or(z.literal('')).optional(),
+    })
     .parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
   const patch: Record<string, unknown> = {};
   if (input.name) patch['name'] = input.name;
   if (input.area !== undefined) patch['area'] = input.area || null;
   if (input.logoUrl) patch['logo_url'] = input.logoUrl;
+  if (input.about !== undefined) patch['about'] = input.about || null;
+  if (input.website !== undefined) patch['website'] = input.website || null;
   if (Object.keys(patch).length) await svc.from('organisations').update(patch).eq('id', input.orgId);
   return { updated: true };
 }
@@ -135,9 +144,14 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
   const claimOf = new Map(((claims ?? []) as { code: string; player_id: string; claimed_at: string | null; expires_at: string }[]).map((c) => [c.player_id, c]));
   const squadRows = (squads ?? []) as { team_id: string; user_id: string; role: string }[];
   const sportName = new Map(((sports ?? []) as { id: string; name: string }[]).map((s) => [s.id, s.name]));
+  const { data: evs } = await svc.from('competitions').select('id,name,kind,status,starts_on,visibility,category').eq('org_id', orgId);
+  const events = ((evs ?? []) as { id: string; name: string; kind: string; status: string; starts_on: string | null; visibility: string | null; category: string | null }[])
+    .sort((a, b) => String(b.starts_on ?? '').localeCompare(String(a.starts_on ?? '')))
+    .map((e) => ({ id: e.id, name: e.name, kind: e.kind, status: e.status, startsOn: e.starts_on, visibility: e.visibility ?? 'public', category: e.category }));
   return {
     org,
     role,
+    events,
     staff: staffRows.map((s) => ({ userId: s.user_id, name: person.get(s.user_id)?.name ?? 'Staff', role: s.role, title: s.title })),
     players: memberRows.map((m) => {
       const p = person.get(m.player_id);
@@ -218,6 +232,38 @@ export async function removeStaff(svc: SupabaseClient, userId: string, raw: unkn
   }
   await svc.from('org_staff').delete().eq('org_id', input.orgId).eq('user_id', input.staffUserId);
   return { removed: true };
+}
+
+// --- charity verification ------------------------------------------------------------------------------------------
+/**
+ * An organisation that wants to raise money for a cause sends its registration (who registered it, the number, and a
+ * photo or scan of the certificate). A Chabuka admin checks it; only a verified organisation can take donations.
+ */
+export async function submitCharityProof(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = z
+    .object({
+      orgId: z.string().uuid(),
+      registrar: z.string().trim().min(2, 'Say who registered it, for example the Registrar of Societies.').max(120),
+      registrationNumber: z.string().trim().min(2, 'Add the registration number.').max(80),
+      documentUrl: z.string().url('Add a photo or scan of the certificate.').max(500),
+    })
+    .parse(raw);
+  await requireStaff(svc, input.orgId, userId, ['director']);
+  await requireApproved(svc, input.orgId);
+  const { data } = await svc.from('organisations').select('charity_status').eq('id', input.orgId).maybeSingle();
+  if ((data as { charity_status?: string } | null)?.charity_status === 'verified') throw new ActionError(409, 'Already verified.');
+  await svc
+    .from('organisations')
+    .update({ charity_status: 'submitted', charity_registrar: input.registrar, charity_reg_number: input.registrationNumber, charity_doc_url: input.documentUrl, charity_note: null })
+    .eq('id', input.orgId);
+  try {
+    const { data: admins } = await svc.from('platform_admins').select('user_id');
+    const org = await loadOrg(svc, input.orgId);
+    await notifyUsers(((admins ?? []) as { user_id: string }[]).map((a) => a.user_id), 'charity_submitted', { orgId: input.orgId, title: org.name });
+  } catch {
+    // the admin screen lists it anyway
+  }
+  return { charityStatus: 'submitted' as const };
 }
 
 /**

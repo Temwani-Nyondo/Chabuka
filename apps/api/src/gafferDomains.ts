@@ -6,6 +6,12 @@ import * as guardians from './guardians.js';
 import * as orgs from './orgs.js';
 import * as pool from './pool.js';
 import * as seasons from './seasons.js';
+import * as donations from './donations.js';
+import * as eventVenue from './eventVenue.js';
+import * as impact from './impact.js';
+import * as publicEvents from './publicEvents.js';
+import * as spectators from './spectators.js';
+import * as sponsorship from './sponsorship.js';
 
 // Gaffer's grouped tools (the hybrid plan): one tool per area, each taking { action, fields }. Today's single-purpose
 // tools stay as they are; these add families, schools and clubs, seasons, pool and running tournaments. Every action
@@ -13,7 +19,8 @@ import * as seasons from './seasons.js';
 // away; anything that changes something needs the person's yes first (confirmed: true after they agreed).
 //
 // Kept out on purpose: money games (stakes), payouts and anything that moves money. Pay links are fine: they only open
-// WaitApp's checkout, where the person pays themselves.
+// WaitApp's checkout, where the person pays themselves. Opening ticket sales, donations or sponsor packages only puts
+// them on sale on WaitApp; people still pay there themselves.
 
 type Fields = Record<string, unknown>;
 export type DomainCtx = {
@@ -53,7 +60,7 @@ export const DOMAINS: Record<string, Domain> = {
     actions: {
       my_orgs: { read: true, fields: '{}', run: (c) => orgs.myOrgs(c.svc, c.userId) },
       view: { read: true, fields: '{orgId}', run: (c, f) => orgs.orgView(c.svc, c.userId, str(f, 'orgId')) },
-      create: { fields: '{kind school|club|academy|association, name, area?}', run: (c, f) => orgs.createOrg(c.svc, c.userId, f) },
+      create: { fields: '{kind school|club|academy|association|ngo|corporate|faith|community, name, area?}', run: (c, f) => orgs.createOrg(c.svc, c.userId, f) },
       invite_staff: { fields: '{orgId, role director|coach|admin}', run: (c, f) => orgs.inviteStaff(c.svc, c.userId, f) },
       create_team: { fields: '{orgId, name, sportId, categoryLabel?}', run: (c, f) => orgs.createOrgTeam(c.svc, c.userId, f) },
       set_squad: { fields: '{teamId, add?: playerIds[], remove?: playerIds[]}', run: (c, f) => orgs.setSquad(c.svc, c.userId, f) },
@@ -99,11 +106,30 @@ export const DOMAINS: Record<string, Domain> = {
       answer_challenge: { fields: '{matchId, accept true|false}', run: (c, f) => pool.respondChallenge(c.svc, c.userId, f) },
     },
   },
+  cause_events: {
+    description:
+      "An organisation's event for a cause: public page, spectator tickets, donations (verified charities only), sponsor packages, booking the venue for the event, impact numbers, the impact report and match write-ups. Links: public page /e/<competitionId>, impact report /e/<competitionId>/report, poster /e/<competitionId>/poster, organisation page /o/<orgId>.",
+    actions: {
+      impact: { read: true, fields: '{competitionId}', run: (c, f) => impact.eventImpact(c.svc, str(f, 'competitionId'), c.userId) },
+      fundraising: { read: true, fields: '{competitionId}', run: (c, f) => donations.fundraisingSummary(c.svc, str(f, 'competitionId')) },
+      sponsorship: { read: true, fields: '{competitionId}', run: (c, f) => sponsorship.sponsorshipView(c.svc, c.userId, str(f, 'competitionId')) },
+      ticket_sales: { read: true, fields: '{competitionId}', run: (c, f) => spectators.spectatorSummary(c.svc, str(f, 'competitionId')) },
+      org_page: { read: true, fields: '{orgId}', run: (c, f) => publicEvents.getPublicOrg(c.svc, str(f, 'orgId')) },
+      draft_match_report: { read: true, fields: '{fixtureId}: a draft only; post it with tournaments.post_update after the person approves the text', run: (c, f) => impact.draftMatchReport(c.svc, c.userId, f) },
+      set_visibility: { fields: '{competitionId, visibility public|private}', run: (c, f) => c.execute('update_competition', { competitionId: str(f, 'competitionId'), visibility: f['visibility'] }) },
+      open_spectator_tickets: { fields: '{competitionId, tiers: [{name, price (0 = free)}] up to 4}', run: (c, f) => spectators.openSpectatorTickets(c.svc, c.userId, f) },
+      open_donations: { fields: '{competitionId, goal?, min?, suggested?: number[] up to 4}', run: (c, f) => donations.openDonations(c.svc, c.userId, f) },
+      sponsor_package: { fields: '{competitionId, tier title|gold|partner|supporter, name, price, benefits?, slots?}', run: (c, f) => sponsorship.savePackage(c.svc, c.userId, f) },
+      open_sponsor_sales: { fields: '{competitionId}', run: (c, f) => sponsorship.openSponsorSales(c.svc, c.userId, f) },
+      set_impact_numbers: { fields: '{competitionId, metrics: [{label, value}] up to 8 (replaces the list)}', run: (c, f) => impact.setImpactMetrics(c.svc, c.userId, f) },
+      book_venue: { fields: '{competitionId, venueId, spaceIds[], dates YYYY-MM-DD[] up to 5, startTime HH:MM, hours, name?, phone? (linked venues)}', run: (c, f) => eventVenue.bookEventVenue(c.svc, c.userId, f) },
+    },
+  },
   tournaments: {
     description: 'Running team tournaments and leagues: create one, edit it, entries, fixtures, the knockout. Team entry fees.',
     actions: {
       create: {
-        fields: '{name, sportId, kind tournament|league, format round_robin|double_round_robin|knockout|groups_knockout, area, startsOn YYYY-MM-DD, maxEntries, groupCount? (groups_knockout), endsOn?, location?, description?}',
+        fields: '{name, sportId, kind tournament|league, format round_robin|double_round_robin|knockout|groups_knockout, area, startsOn YYYY-MM-DD, maxEntries, groupCount? (groups_knockout), endsOn?, location?, description?, category? community|competitive|charity|corporate|school|social, causeName?, causeDescription?, orgId? (host it as one of my organisations)}',
         run: (c, f) => c.execute('create_competition', f),
       },
       edit: { fields: '{competitionId, ...fields to change}', run: (c, f) => c.execute('update_competition', f) },
@@ -114,6 +140,7 @@ export const DOMAINS: Record<string, Domain> = {
       start_knockout: { fields: '{competitionId}', run: (c, f) => c.execute('start_knockout', f) },
       schedule_fixture: { fields: '{fixtureId, startsAt ISO with +02:00, venueName?}', run: (c, f) => c.execute('schedule_fixture', f) },
       cancel: { fields: '{competitionId}', run: (c, f) => c.execute('cancel_competition', f) },
+      post_update: { fields: "{competitionId, text, type update|report}", run: (c, f) => c.execute('post_announcement', { type: 'update', ...f }) },
       set_team_fee: { fields: '{competitionId, fee}', run: (c, f) => billing.setTeamEntryFee(c.svc, c.userId, f) },
       open_team_payments: { fields: '{competitionId}', run: (c, f) => billing.openTeamEntryPayments(c.svc, c.userId, f) },
     },

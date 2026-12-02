@@ -5,6 +5,7 @@ import AdminCreators from '../components/AdminCreators';
 import AdminClaims from '../components/AdminClaims';
 import AdminSchools from '../components/AdminSchools';
 import AdminPeople from '../components/AdminPeople';
+import AdminPartners from '../components/AdminPartners';
 import EmptyState from '../components/EmptyState';
 import { fetchAdminMe, fetchVenuesForReview, reviewVenueAction } from '../lib/admin';
 import type { ReviewVenueRow } from '../lib/admin';
@@ -16,7 +17,7 @@ type Tab = 'pending' | 'approved' | 'rejected';
 export default function AdminVenuesPage() {
   const { session } = useAuth();
   const token = session?.access_token;
-  const [view, setView] = useState<'venues' | 'claims' | 'add' | 'creators' | 'schools' | 'admins'>('venues');
+  const [view, setView] = useState<'venues' | 'claims' | 'add' | 'creators' | 'schools' | 'admins' | 'partners'>('venues');
   const [isSuper, setIsSuper] = useState(false);
   useEffect(() => {
     if (token) void fetchAdminMe(token).then((r) => setIsSuper(r.super)).catch(() => setIsSuper(false));
@@ -88,7 +89,7 @@ export default function AdminVenuesPage() {
         <p>A venue goes live only when you approve it.</p>
       </div>
       <div className="chips" role="tablist" aria-label="Admin sections">
-        {([['venues', 'Venues'], ['schools', 'Schools and clubs'], ['claims', 'Claims'], ['add', 'Add a venue'], ['creators', 'Creators'], ...(isSuper ? ([['admins', 'Admins']] as const) : [])] as const).map(([key, label]) => (
+        {([['venues', 'Venues'], ['schools', 'Schools and clubs'], ['partners', 'Partners'], ['claims', 'Claims'], ['add', 'Add a venue'], ['creators', 'Creators'], ...(isSuper ? ([['admins', 'Admins']] as const) : [])] as const).map(([key, label]) => (
           <button
             key={key}
             type="button"
@@ -101,7 +102,7 @@ export default function AdminVenuesPage() {
           </button>
         ))}
       </div>
-      {view === 'schools' && token ? <AdminSchools token={token} /> : view === 'admins' && token && isSuper ? <AdminPeople token={token} /> : view === 'creators' && token ? <AdminCreators token={token} /> : view === 'claims' || view === 'add' ? <AdminClaims token={token} view={view} /> : null}
+      {view === 'schools' && token ? <AdminSchools token={token} /> : view === 'partners' && token ? <AdminPartners token={token} /> : view === 'admins' && token && isSuper ? <AdminPeople token={token} /> : view === 'creators' && token ? <AdminCreators token={token} /> : view === 'claims' || view === 'add' ? <AdminClaims token={token} view={view} /> : null}
       <div className="chips" role="tablist" aria-label="Venue status" hidden={view !== 'venues'}>
         {(['pending', 'approved', 'rejected'] as Tab[]).map((t) => (
           <button

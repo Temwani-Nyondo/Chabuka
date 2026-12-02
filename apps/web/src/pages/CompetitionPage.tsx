@@ -19,6 +19,11 @@ import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SP
 import type { Fixture } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { followCompetitionAction, runAction } from '../lib/api';
+import SpectatorTickets from '../components/SpectatorTickets';
+import Fundraising from '../components/Fundraising';
+import Sponsorship from '../components/Sponsorship';
+import ImpactTools from '../components/ImpactTools';
+import EventVenue from '../components/EventVenue';
 import { fetchCompetitionView, fetchOrganiserEntries } from '../lib/competitions';
 import type { CompetitionView, PrivateEntry } from '../lib/competitions';
 import { sportBackdrop, sportLabel } from '../components/GameCard';
@@ -224,6 +229,7 @@ export default function CompetitionPage() {
         <ErrorNote>{error}</ErrorNote>
 
         {tab === 'overview' ? <Overview view={view} open={open} closesAt={closesAt} /> : null}
+        {tab === 'overview' && token ? <Fundraising token={token} competitionId={c.id} manage={false} /> : null}
 
         {tab === 'table' ? (
           <div className="flex flex-col gap-5">
@@ -787,6 +793,11 @@ function Manage({
   const [entries, setEntries] = useState<PrivateEntry[] | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [sponsorsOpen, setSponsorsOpen] = useState(false);
+  const [ticketsOpen, setTicketsOpen] = useState(false);
+  const [fundOpen, setFundOpen] = useState(false);
+  const [sellOpen, setSellOpen] = useState(false);
+  const [impactOpen, setImpactOpen] = useState(false);
+  const [venueOpen, setVenueOpen] = useState(false);
   const [confirmDraw, setConfirmDraw] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
@@ -963,6 +974,21 @@ function Manage({
           {c.visibility !== 'private' ? (
             <ManageRow title="Open the public page" sub={`${window.location.origin}/e/${c.id}`} onClick={() => window.open(`/e/${c.id}`, '_blank', 'noopener')} />
           ) : null}
+          {c.kind === 'tournament' || c.kind === 'league' ? (
+            <ManageRow title="Spectator tickets" sub="Sell day passes or event tickets through WaitApp, and count the crowd" onClick={() => setTicketsOpen(true)} />
+          ) : null}
+          {c.kind === 'tournament' || c.kind === 'league' ? (
+            <ManageRow title="Fundraising" sub="Take donations toward your cause, with a goal and a team leaderboard" onClick={() => setFundOpen(true)} />
+          ) : null}
+          {c.kind === 'tournament' || c.kind === 'league' ? (
+            <ManageRow title="Sponsor packages" sub="Sell sponsorships; logos go up when paid" onClick={() => setSellOpen(true)} />
+          ) : null}
+          {c.kind === 'tournament' || c.kind === 'league' ? (
+            <ManageRow title="Book the venue" sub="Pitches or courts for every day of the event, in one go" onClick={() => setVenueOpen(true)} />
+          ) : null}
+          {c.kind === 'tournament' || c.kind === 'league' ? (
+            <ManageRow title="Impact, report and sharing" sub="Impact numbers, the impact report, a poster, a website widget and match write-ups" onClick={() => setImpactOpen(true)} />
+          ) : null}
           <ManageRow title="Edit details, banner, host and cause" sub="Everything on the Overview tab" onClick={() => setEditOpen(true)} />
           <ManageRow title={`Sponsors (${view.sponsors.length})`} sub="Logos and links by level" onClick={() => setSponsorsOpen(true)} />
           <Link to={`/rules/competition/${c.id}`} className="flex items-center gap-3 px-3.5 py-3 text-ink no-underline hover:bg-surface-2 [&+&]:border-t [&+&]:border-line">
@@ -1012,6 +1038,30 @@ function Manage({
             if (await act((t) => runAction('update_competition', { competitionId: c.id, ...patch }, t), 'Saved.')) setEditOpen(false);
           }}
         />
+      </Sheet>
+      <Sheet open={venueOpen} onClose={() => setVenueOpen(false)} title="Book the venue" wide>
+        {token ? <EventVenue token={token} competitionId={c.id} venueId={c.venue_id ?? null} venueName={view.venueName} startsOn={c.starts_on} endsOn={c.ends_on ?? null} /> : null}
+      </Sheet>
+      <Sheet open={impactOpen} onClose={() => setImpactOpen(false)} title="Impact, report and sharing" wide>
+        {token ? (
+          <ImpactTools
+            token={token}
+            competitionId={c.id}
+            isPublic={c.visibility !== 'private'}
+            fixtures={view.fixtures}
+            teamName={(tid) => (tid ? view.teams.get(tid)?.name ?? 'Team' : 'TBC')}
+            onPosted={() => void reload()}
+          />
+        ) : null}
+      </Sheet>
+      <Sheet open={sellOpen} onClose={() => setSellOpen(false)} title="Sponsor packages" wide>
+        {token ? <Sponsorship token={token} competitionId={c.id} /> : null}
+      </Sheet>
+      <Sheet open={fundOpen} onClose={() => setFundOpen(false)} title="Fundraising">
+        {token ? <Fundraising token={token} competitionId={c.id} manage /> : null}
+      </Sheet>
+      <Sheet open={ticketsOpen} onClose={() => setTicketsOpen(false)} title="Spectator tickets">
+        {token ? <SpectatorTickets token={token} competitionId={c.id} /> : null}
       </Sheet>
       <Sheet open={sponsorsOpen} onClose={() => setSponsorsOpen(false)} title="Sponsors">
         <SponsorManager competitionId={c.id} sponsors={view.sponsors} onChanged={() => void reload()} />

@@ -17,7 +17,7 @@ export const seasonRef = (seasonId: string, orgId: string) => `season:${seasonId
 export const teamRef = (competitionId: string, teamId: string) => `team:${competitionId}${teamId}`;
 
 /** WaitApp wants an event date in the future: the season start if it's ahead, otherwise tomorrow. */
-function saleDate(startsOn: string | null, now: Date): string {
+export function saleDate(startsOn: string | null, now: Date): string {
   const tomorrow = new Date(now.getTime() + 24 * 3600 * 1000).toISOString().slice(0, 10);
   const day = startsOn && startsOn > tomorrow ? startsOn : tomorrow;
   return `${day}T08:00:00+02:00`;
@@ -28,12 +28,31 @@ function withRef(checkoutUrl: string, ref: string): string {
   return `${checkoutUrl}${sep}cref=${encodeURIComponent(ref)}&qty=1`;
 }
 
-async function putOnSale(
+export async function putOnSale(
   svc: SupabaseClient,
   userId: string,
-  body: { id: string; kind: 'season' | 'team_entry'; title: string; date: string; tier: string; price: number; city?: string | null },
+  body: {
+    id: string;
+    kind: 'season' | 'team_entry' | 'spectator' | 'donation' | 'sponsor';
+    title: string;
+    date: string;
+    /** One tier (fees) ... */
+    tier?: string;
+    price?: number;
+    /** ... or several (spectator tickets). */
+    tiers?: { name: string; price: number; capacity?: number; donation?: { min: number; max?: number; suggested?: number[] } }[];
+    capacity?: number;
+    city?: string | null;
+    venue?: string | null;
+    imageUrl?: string | null;
+    /** Listed in WaitApp's Discover, with its category (lib/eventCategories.ts on WaitApp). */
+    listed?: boolean;
+    category?: string;
+    subcategory?: string;
+  },
   deps: Deps,
-): Promise<{ eventId: string; checkoutUrl: string; currency: string | null }> {
+): Promise<{ eventId: string; checkoutUrl: string; currency: string | null; status: string | null; tiers?: { id: string; name: string }[] }> {
+  const tiers = body.tiers ?? [{ name: body.tier ?? 'Ticket', price: body.price ?? 0, capacity: 2000 }];
   const { status, data } = await waitappCall(
     svc,
     userId,
@@ -42,13 +61,19 @@ async function putOnSale(
       method: 'POST',
       body: {
         chabukaMatchId: body.id,
-        // Sold only with a reference (who is paying): WaitApp refuses a bare ticket.
+        // Fees are sold only with a reference (who is paying): WaitApp refuses a bare ticket. Spectator tickets are
+        // ordinary tickets anyone can buy.
         entryKind: body.kind,
         title: body.title.slice(0, 120),
         date: body.date,
-        ...(body.city ? { city: body.city } : {}),
-        capacity: 2000,
-        tiers: [{ name: body.tier, price: body.price, capacity: 2000 }],
+        ...(body.city ? { city: body.city.slice(0, 80) } : {}),
+        ...(body.venue ? { venue: body.venue.slice(0, 160) } : {}),
+        ...(body.imageUrl ? { imageUrl: body.imageUrl } : {}),
+        ...(body.listed !== undefined ? { listed: body.listed } : {}),
+        ...(body.category ? { category: body.category } : {}),
+        ...(body.subcategory ? { subcategory: body.subcategory } : {}),
+        capacity: body.capacity ?? 2000,
+        tiers,
       },
     },
     deps,
@@ -58,7 +83,8 @@ async function putOnSale(
   }
   // WaitApp sells in the organiser's own account currency; keep it so Chabuka shows the same currency.
   const currency = typeof data['currency'] === 'string' && /^[A-Z]{3}$/.test(data['currency'] as string) ? (data['currency'] as string) : null;
-  return { eventId: data['eventId'] as string, checkoutUrl: String(data['checkoutUrl'] ?? ''), currency };
+  const soldTiers = Array.isArray(data['tiers']) ? (data['tiers'] as { id: string; name: string }[]).filter((t) => t && typeof t.id === 'string') : undefined;
+  return { eventId: data['eventId'] as string, checkoutUrl: String(data['checkoutUrl'] ?? ''), currency, status: typeof data['status'] === 'string' ? (data['status'] as string) : null, ...(soldTiers ? { tiers: soldTiers } : {}) };
 }
 
 // --- season registration fees -------------------------------------------------------------------------------------
@@ -97,7 +123,7 @@ export async function seasonPayLink(svc: SupabaseClient, userId: string, raw: un
 
 // --- team entry fees ----------------------------------------------------------------------------------------------
 async function competitionForFee(svc: SupabaseClient, competitionId: string) {
-  const { data } = await svc.from('competitions').select('id,name,kind,organiser_id,season_id,starts_on,area,team_entry_fee,waitapp_event_id,waitapp_checkout_url').eq('id', competitionId).maybeSingle();
+  const { data } = await svc.from('competitions').select('id,name,kind,organiser_id,season_id,org_id,starts_on,area,team_entry_fee,waitapp_event_id,waitapp_checkout_url').eq('id', competitionId).maybeSingle();
   const c = data as {
     id: string; name: string; kind: string; organiser_id: string; season_id: string | null; starts_on: string; area: string | null;
     team_entry_fee: number | string; waitapp_event_id: string | null; waitapp_checkout_url: string | null;
@@ -107,8 +133,14 @@ async function competitionForFee(svc: SupabaseClient, competitionId: string) {
   return c;
 }
 
-async function requireCompetitionAdmin(svc: SupabaseClient, c: { organiser_id: string; season_id: string | null }, userId: string) {
+export async function requireCompetitionAdmin(svc: SupabaseClient, c: { organiser_id: string; season_id: string | null; org_id?: string | null }, userId: string) {
   if (c.organiser_id === userId) return;
+  if (c.org_id) {
+    const { data } = await svc.from('org_staff').select('role').eq('org_id', c.org_id).eq('user_id', userId).maybeSingle();
+    const role = (data as { role?: string } | null)?.role;
+    if (role === 'director' || role === 'admin') return;
+    throw new ActionError(403, 'Only the organiser can do that.');
+  }
   if (!c.season_id) throw new ActionError(403, 'Only the organiser can do that.');
   const { data } = await svc.from('seasons').select('org_id').eq('id', c.season_id).maybeSingle();
   const orgId = (data as { org_id?: string } | null)?.org_id;

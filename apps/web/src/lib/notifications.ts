@@ -284,6 +284,16 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
         body: [text(p.title), text(p.note)].filter(Boolean).join(' - '),
         href: null,
       };
+    case 'sponsor_requested':
+      return { title: 'A company wants to sponsor your event', body: [text(p.company), text(p.package), text(p.name)].filter(Boolean).join(' · '), href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}?tab=manage` : null };
+    case 'sponsor_paid':
+      return { title: 'Sponsorship paid', body: [text(p.company), text(p.name)].filter(Boolean).join(' · '), href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}?tab=manage` : null };
+    case 'charity_submitted':
+      return { title: 'A charity registration is waiting to be checked', body: text(p.title), href: '/admin/venues' };
+    case 'charity_verified':
+      return { title: 'Your charity registration was verified', body: text(p.title), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
+    case 'charity_rejected':
+      return { title: 'Your charity registration was not verified', body: [text(p.title), text(p.note)].filter(Boolean).join(' - '), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
     case 'org_pending':
       return { title: 'A school or club is waiting for approval', body: text(p.title), href: '/admin/venues' };
     case 'org_approved':

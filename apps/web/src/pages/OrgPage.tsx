@@ -8,11 +8,12 @@ import * as api from '../lib/orgs';
 import type { OrgTeam, OrgView, RosterRow, StaffRole } from '../lib/orgs';
 import { Badge, Button, Card, Chip, EmptyState, ErrorNote, PageHeader, Section, Segmented, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+import OrgEventsPanel from '../components/OrgEventsPanel';
 
 // One organisation (school, club or academy), for its staff: the roster (upload, parent links), teams and squads,
 // and staff. Categories on teams are whatever the organisation calls them.
 
-type Tab = 'players' | 'teams' | 'staff';
+type Tab = 'events' | 'players' | 'teams' | 'staff';
 
 function copy(text: string, done: () => void) {
   void navigator.clipboard?.writeText(text).then(done);
@@ -152,7 +153,7 @@ export default function OrgPage() {
   const { session } = useAuth();
   const token = session?.access_token ?? '';
   const [view, setView] = useState<OrgView | null>(null);
-  const [tab, setTab] = useState<Tab>('players');
+  const [tab, setTab] = useState<Tab>('events');
   const [error, setError] = useState<string | null>(null);
   const [sports, setSports] = useState<Sport[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -220,6 +221,7 @@ export default function OrgPage() {
       <Segmented
         label="Sections"
         options={[
+          { value: 'events', label: `Events (${view.events.length})` },
           { value: 'players', label: `Players (${view.players.length})` },
           { value: 'teams', label: `Teams (${view.teams.length})` },
           { value: 'staff', label: `Staff (${view.staff.length})` },
@@ -227,6 +229,8 @@ export default function OrgPage() {
         value={tab}
         onChange={setTab}
       />
+
+      {tab === 'events' && token ? <OrgEventsPanel token={token} view={view} onChanged={load} /> : null}
 
       {tab === 'players' ? (
         <Section title="Roster" action={canRoster ? <Button size="sm" icon={<Upload size={15} />} onClick={() => setUploading(true)}>Upload</Button> : undefined}>

@@ -11,6 +11,11 @@ import * as guardians from './guardians.js';
 import * as orgs from './orgs.js';
 import * as adminTools from './adminTools.js';
 import * as publicEvents from './publicEvents.js';
+import * as spectators from './spectators.js';
+import * as donations from './donations.js';
+import * as sponsorship from './sponsorship.js';
+import * as impact from './impact.js';
+import * as eventVenue from './eventVenue.js';
 import * as pool from './pool.js';
 import * as seasons from './seasons.js';
 import * as billing from './billing.js';
@@ -80,7 +85,7 @@ import {
   transferOwnership,
   updateTeamSettings,
 } from './teamAdmin.js';
-import { cronAllowed, entriesForOrganiser, getSeries, topUpAllSeries } from './competitions.js';
+import { cronAllowed, entriesForOrganiser, getSeries, isEventAdmin, topUpAllSeries } from './competitions.js';
 import {
   availabilityResponseSchema,
   joinTeamSchema,
@@ -641,14 +646,19 @@ app.post('/api/admin/venues', async (req, res) => {
 // --- Public event pages (publicEvents.ts): anyone with the link, no sign-in ------------------------------------------
 app.get('/api/public/events/:id', async (req, res) => {
   try {
-    res.set('Cache-Control', 'public, max-age=30');
-    res.json(await publicEvents.getPublicEvent(createServiceClient(), uuidOr404(String(req.params['id'] ?? ''))));
+    // Not cached, so every visitor is counted (once a day) for the impact report.
+    res.set('Cache-Control', 'no-cache');
+    const svc = createServiceClient();
+    const id = uuidOr404(String(req.params['id'] ?? ''));
+    const body = await publicEvents.getPublicEvent(svc, id);
+    void impact.recordView(svc, id, { ip: req.header('cf-connecting-ip') ?? req.ip ?? '', agent: req.header('user-agent') ?? '' }).catch(() => undefined);
+    res.json(body);
   } catch (err) {
     sendError(res, err, 'public event');
   }
 });
 // The page itself, with this event's link-preview tags (WhatsApp and others don't run JavaScript). Hosting sends /e/** here.
-app.get('/e/:id', async (req, res) => {
+app.get(['/e/:id', '/e/:id/:page'], async (req, res) => {
   try {
     const id = String(req.params['id'] ?? '');
     const html = await publicEvents.eventPageHtml(createServiceClient(), /^[0-9a-f-]{36}$/i.test(id) ? id : '00000000-0000-0000-0000-000000000000');
@@ -656,6 +666,194 @@ app.get('/e/:id', async (req, res) => {
     res.type('html').send(html);
   } catch (err) {
     console.error('event page failed:', err);
+    res.redirect(302, '/');
+  }
+});
+
+// --- Spectator tickets for tournaments (spectators.ts) ---------------------------------------------------------------
+app.post('/api/competitions/spectators/open', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await spectators.openSpectatorTickets(createServiceClient(), userId, req.body ?? {}));
+  } catch (err) {
+    sendError(res, err, 'open spectator tickets');
+  }
+});
+app.get('/api/competitions/:id/spectators', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    const svc = createServiceClient();
+    const id = uuidOr404(String(req.params['id'] ?? ''));
+    const { data } = await svc.from('competitions').select('organiser_id,org_id').eq('id', id).maybeSingle();
+    if (!data || !(await isEventAdmin(svc, data as { organiser_id: string; org_id: string | null }, userId))) throw new ActionError(403, 'Only the organiser can see sales.');
+    res.set('Cache-Control', 'no-store');
+    res.json(await spectators.spectatorSummary(svc, id));
+  } catch (err) {
+    sendError(res, err, 'spectator summary');
+  }
+});
+
+// --- Donations for a cause (donations.ts) ----------------------------------------------------------------------------
+app.post('/api/competitions/donations/open', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await donations.openDonations(createServiceClient(), userId, req.body ?? {}));
+  } catch (err) {
+    sendError(res, err, 'open donations');
+  }
+});
+app.get('/api/competitions/:id/fundraising', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    const svc = createServiceClient();
+    const id = uuidOr404(String(req.params['id'] ?? ''));
+    const { data } = await svc.from('competitions').select('organiser_id,org_id').eq('id', id).maybeSingle();
+    if (!data) throw new ActionError(404, 'Competition not found.');
+    const admin = await isEventAdmin(svc, data as { organiser_id: string; org_id: string | null }, userId);
+    const summary = await donations.fundraisingSummary(svc, id);
+    // Captains get their team's own giving link; the organiser sees everything.
+    const { data: mine } = await svc.from('team_members').select('team_id,role').eq('user_id', userId);
+    const leadTeams = ((mine ?? []) as { team_id: string; role: string }[]).filter((m) => m.role === 'owner' || m.role === 'captain').map((m) => m.team_id);
+    const { data: entered } = leadTeams.length ? await svc.from('competition_entries').select('team_id').eq('competition_id', id).in('team_id', leadTeams) : { data: [] };
+    const teamLinks = summary ? ((entered ?? []) as { team_id: string }[]).map((e) => ({ teamId: e.team_id, link: donations.teamGiveLink(summary.checkoutUrl, e.team_id) })) : [];
+    res.set('Cache-Control', 'no-store');
+    res.json({ admin, summary, teamLinks });
+  } catch (err) {
+    sendError(res, err, 'fundraising');
+  }
+});
+
+// --- Sponsorship (sponsorship.ts) -------------------------------------------------------------------------------------
+const sponsorPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/competitions/sponsors/package', sponsorship.savePackage],
+  ['/api/competitions/sponsors/package/remove', sponsorship.removePackage],
+  ['/api/competitions/sponsors/open', sponsorship.openSponsorSales],
+  ['/api/competitions/sponsors/order', sponsorship.decideOrder],
+];
+for (const [path, run] of sponsorPosts) {
+  app.post(path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(createServiceClient(), userId, req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, path);
+    }
+  });
+}
+app.get('/api/competitions/:id/sponsorship', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await sponsorship.sponsorshipView(createServiceClient(), userId, uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'sponsorship');
+  }
+});
+// A company asks to sponsor from the public event page: no sign-in.
+app.post('/api/public/sponsor', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await sponsorship.requestSponsorship(createServiceClient(), req.body ?? {}));
+  } catch (err) {
+    sendError(res, err, 'sponsor request');
+  }
+});
+
+// --- Impact reports, impact numbers and match write-ups (impact.ts) ------------------------------------------------
+app.get('/api/public/events/:id/impact', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=60');
+    res.json(await impact.eventImpact(createServiceClient(), uuidOr404(String(req.params['id'] ?? '')), null));
+  } catch (err) {
+    sendError(res, err, 'event impact');
+  }
+});
+app.get('/api/competitions/:id/impact', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await impact.eventImpact(createServiceClient(), uuidOr404(String(req.params['id'] ?? '')), userId));
+  } catch (err) {
+    sendError(res, err, 'event impact');
+  }
+});
+app.get('/api/public/orgs/:id/impact', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=120');
+    res.json(await impact.orgImpact(createServiceClient(), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'organisation impact');
+  }
+});
+app.post('/api/competitions/impact-metrics', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.json(await impact.setImpactMetrics(createServiceClient(), userId, req.body ?? {}));
+  } catch (err) {
+    sendError(res, err, 'impact numbers');
+  }
+});
+app.post('/api/competitions/report-draft', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  if (modelRateLimited(userId, res)) return;
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await impact.draftMatchReport(createServiceClient(), userId, req.body ?? {}));
+  } catch (err) {
+    sendError(res, err, 'match report draft');
+  }
+});
+
+// --- Booking the venue for a whole event (eventVenue.ts) -------------------------------------------------------------
+app.post('/api/competitions/venue/book', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await eventVenue.bookEventVenue(createServiceClient(), userId, req.body ?? {}));
+  } catch (err) {
+    sendError(res, err, 'event venue booking');
+  }
+});
+app.get('/api/competitions/:id/venue-bookings', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await eventVenue.eventVenueBookings(createServiceClient(), userId, uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'event venue bookings');
+  }
+});
+
+app.get('/api/public/orgs/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=60');
+    res.json(await publicEvents.getPublicOrg(createServiceClient(), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'public organisation');
+  }
+});
+app.get('/o/:id', async (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '');
+    const html = await publicEvents.orgPageHtml(createServiceClient(), /^[0-9a-f-]{36}$/i.test(id) ? id : '00000000-0000-0000-0000-000000000000');
+    res.set('Cache-Control', 'public, max-age=60');
+    res.type('html').send(html);
+  } catch (err) {
+    console.error('organisation page failed:', err);
     res.redirect(302, '/');
   }
 });
@@ -1183,6 +1381,9 @@ const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string
   ['/api/orgs/teams/squad', orgs.setSquad],
   ['/api/orgs/teams/coach', orgs.addTeamCoach],
   ['/api/orgs/transfer-director', orgs.transferDirector],
+  ['/api/orgs/charity', orgs.submitCharityProof],
+  ['/api/admin/charity/review', adminTools.reviewCharity],
+  ['/api/admin/partners', adminTools.savePartner],
   ['/api/admin/orgs/review', adminTools.reviewOrg],
   ['/api/admin/admins', adminTools.setAdmin],
   ['/api/admin/admins/remove', adminTools.removeAdmin],
@@ -1200,6 +1401,8 @@ for (const [path, run] of orgPosts) {
   });
 }
 socialGet('/api/admin/orgs', 'organisations to review', (u, _p, q) => adminTools.listOrgsForReview(createServiceClient(), u, q['status'] ?? 'pending'));
+socialGet('/api/admin/partners', 'partner pipeline', (u) => adminTools.listPartners(createServiceClient(), u));
+socialGet('/api/admin/charity', 'charity reviews', (u, _p, q) => adminTools.listCharityForReview(createServiceClient(), u, q['status'] ?? 'submitted'));
 socialGet('/api/admin/admins', 'admins', (u) => adminTools.listAdmins(createServiceClient(), u));
 socialGet('/api/admin/audit', 'admin audit', (u) => adminTools.auditTrail(createServiceClient(), u));
 app.get('/api/orgs/join/:code', async (req, res) => {

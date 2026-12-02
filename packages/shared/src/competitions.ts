@@ -361,6 +361,8 @@ export const createCompetitionV2Schema = z
     pointsWin: z.number().int().min(0).max(10).optional(),
     pointsDraw: z.number().int().min(0).max(10).optional(),
     pointsLoss: z.number().int().min(0).max(10).optional(),
+    /** Hosted by this organisation: its directors and admins manage the event too. */
+    orgId: uuid.optional(),
     ...competitionDetails,
   })
   .refine((v) => v.format !== 'groups_knockout' || (v.groupCount ?? 0) >= 2, { message: 'Pick how many groups', path: ['groupCount'] })

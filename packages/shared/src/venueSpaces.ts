@@ -403,6 +403,8 @@ export const requestSpaceSchema = z.object({
   teamId: uuid.optional(),
   matchId: uuid.optional(),
   fixtureId: uuid.optional(),
+  /** Booked for a whole event (several spaces and days): the event's organisers can do this. */
+  competitionId: uuid.optional(),
   note: z.string().trim().max(300).optional(),
   // Linked (WaitApp) venues need a contact for the venue; native venues use the profile.
   name: z.string().trim().min(2).max(80).optional(),

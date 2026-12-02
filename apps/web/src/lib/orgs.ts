@@ -2,7 +2,8 @@ import { API_BASE } from './api';
 
 // Organisations: schools, clubs and academies (orgs.ts on the API).
 
-export type OrgKind = 'school' | 'club' | 'academy' | 'association';
+export type OrgKind = 'school' | 'club' | 'academy' | 'association' | 'ngo' | 'corporate' | 'faith' | 'community';
+export type CharityStatus = 'none' | 'submitted' | 'verified' | 'rejected';
 export type StaffRole = 'director' | 'coach' | 'admin';
 
 export interface MyOrg {
@@ -41,8 +42,11 @@ export interface OrgTeam {
 }
 
 export interface OrgView {
-  org: { id: string; kind: OrgKind; name: string; area: string | null; city: string | null; logo_url: string | null; verified: boolean; review_status: 'pending' | 'approved' | 'rejected'; review_note: string | null };
+  org: { id: string; kind: OrgKind; name: string; area: string | null; city: string | null; logo_url: string | null; verified: boolean; review_status: 'pending' | 'approved' | 'rejected'; review_note: string | null;
+    about?: string | null; website?: string | null; charity_status?: CharityStatus; charity_note?: string | null;
+  };
   role: StaffRole;
+  events: { id: string; name: string; kind: string; status: string; startsOn: string | null; visibility: string; category: string | null }[];
   staff: { userId: string; name: string; role: StaffRole; title: string | null }[];
   players: OrgPlayer[];
   teams: OrgTeam[];
@@ -79,6 +83,8 @@ export const fetchOrg = (token: string, orgId: string) => call<OrgView>(`/api/or
 export const createOrg = (token: string, body: { kind: OrgKind; name: string; area?: string }) => post<{ orgId: string }>('/api/orgs', token, body, 'Could not create it.');
 export const inviteStaff = (token: string, orgId: string, role: StaffRole) => post<{ url: string }>('/api/orgs/staff/invite', token, { orgId, role }, 'Could not make the link.');
 export const claimStaffInvite = (token: string, code: string) => post<{ orgId: string }>('/api/orgs/staff/claim', token, { code }, 'Could not join.');
+export const updateOrgDetails = (token: string, body: { orgId: string; about?: string; website?: string; area?: string; logoUrl?: string }) => post('/api/orgs/update', token, body, 'Could not save.');
+export const submitCharity = (token: string, body: { orgId: string; registrar: string; registrationNumber: string; documentUrl: string }) => post('/api/orgs/charity', token, body, 'Could not send it.');
 export const transferDirector = (token: string, orgId: string, toUserId: string) => post('/api/orgs/transfer-director', token, { orgId, toUserId }, 'Could not hand over.');
 export const removeStaff = (token: string, orgId: string, staffUserId: string) => post('/api/orgs/staff/remove', token, { orgId, staffUserId }, 'Could not remove.');
 export const importRoster = (token: string, orgId: string, rows: RosterRow[]) =>
@@ -94,7 +100,17 @@ export const staffInvitePreview = (code: string) =>
 export const rosterClaimPreview = (code: string) =>
   call<{ state: 'open' | 'used' | 'expired' | 'not_found'; orgName?: string; kind?: string; childFirstName?: string }>(`/api/orgs/roster-claim/${encodeURIComponent(code)}`, null);
 
-export const ORG_KIND_LABEL: Record<OrgKind, string> = { school: 'School', club: 'Club', academy: 'Academy', association: 'Association' };
+export const ORG_KIND_LABEL: Record<OrgKind, string> = {
+  school: 'School',
+  club: 'Club',
+  academy: 'Academy',
+  association: 'Association',
+  ngo: 'NGO or charity',
+  corporate: 'Company',
+  faith: 'Church or faith group',
+  community: 'Community group',
+};
+export const ORG_KINDS: OrgKind[] = ['school', 'club', 'academy', 'association', 'ngo', 'corporate', 'faith', 'community'];
 export const ROLE_LABEL: Record<StaffRole, string> = { director: 'Director', coach: 'Coach', admin: 'Admin' };
 
 // --- roster spreadsheet (CSV; Excel and Google Sheets save as CSV) -------------------------------------------------

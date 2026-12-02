@@ -138,6 +138,13 @@ export async function fetchCompetitionView(id: string, userId: string): Promise<
       }
     : null;
 
+  // Directors and admins of the hosting organisation run the event too (their own org_staff row is readable).
+  let orgAdmin = false;
+  if (competition.org_id && competition.organiser_id !== userId) {
+    const { data: st } = await db.from('org_staff').select('role').eq('org_id', competition.org_id).eq('user_id', userId).maybeSingle();
+    const role = (st as { role?: string } | null)?.role;
+    orgAdmin = role === 'director' || role === 'admin';
+  }
   const myCaptainTeamIds = myTeams.filter((m) => isCaptainRole(m.role)).map((m) => m.team.id);
   const mine = entries.find((e) => myTeams.some((m) => m.team.id === e.team_id) && e.status !== 'rejected') ?? entries.find((e) => myTeams.some((m) => m.team.id === e.team_id));
   return {
@@ -149,7 +156,7 @@ export async function fetchCompetitionView(id: string, userId: string): Promise<
     sponsors: (sponsorRes.data ?? []) as Sponsor[],
     announcements: parseAll<Announcement>(annRes.data, announcementSchema),
     following: Boolean(followRes.data),
-    isOrganiser: competition.organiser_id === userId,
+    isOrganiser: competition.organiser_id === userId || orgAdmin,
     organiserName: (organiserRes.data as { name: string | null } | null)?.name ?? null,
     myTeams,
     myCaptainTeamIds,

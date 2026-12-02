@@ -82,6 +82,9 @@ export async function addVenueAction(token: string, input: unknown): Promise<{ v
 export interface OrgReviewRow { id: string; kind: string; name: string; area: string | null; city: string | null; createdAt: string; status: string; note: string | null; createdBy: string }
 export interface AdminRow { userId: string; name: string; level: 'admin' | 'super'; since: string }
 export interface AuditRow { id: string; by: string; action: string; target: string | null; detail: Record<string, unknown>; at: string }
+export interface CharityRow { id: string; kind: string; name: string; area: string | null; status: string; registrar: string | null; registrationNumber: string | null; documentUrl: string | null; note: string | null }
+export const fetchCharityForReview = (token: string, status: string) => adminCall<{ orgs: CharityRow[] }>(`/api/admin/charity?status=${status}`, 'GET', token).then((r) => r.orgs);
+export const reviewCharityAction = (token: string, orgId: string, decision: 'verify' | 'reject', note?: string) => adminCall('/api/admin/charity/review', 'POST', token, { orgId, decision, note });
 export const fetchAdminMe = (token: string) => adminCall<{ admin: boolean; super: boolean }>('/api/admin/me', 'GET', token);
 export const fetchOrgsForReview = (token: string, status: string) => adminCall<{ orgs: OrgReviewRow[] }>(`/api/admin/orgs?status=${status}`, 'GET', token).then((r) => r.orgs);
 export const reviewOrgAction = (token: string, orgId: string, decision: 'approve' | 'reject', note?: string) => adminCall('/api/admin/orgs/review', 'POST', token, { orgId, decision, note });

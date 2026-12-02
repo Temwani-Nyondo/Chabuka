@@ -4,7 +4,7 @@ import { Building2, Plus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import * as api from '../lib/orgs';
 import type { MyOrg, OrgKind } from '../lib/orgs';
-import { Badge, Button, EmptyState, ErrorNote, ListRow, PageHeader, Segmented, Sheet } from '../components/ui';
+import { Badge, Button, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 
 // The schools, clubs and academies you help run, and setting up a new one.
@@ -70,7 +70,11 @@ export default function OrgsPage() {
       </div>
       <Sheet open={creating} onClose={() => setCreating(false)} title="Set up a school or club">
         <div className="flex flex-col gap-3">
-          <Segmented label="Kind" options={[{ value: 'school', label: 'School' }, { value: 'club', label: 'Club' }, { value: 'academy', label: 'Academy' }, { value: 'association', label: 'Association' }]} value={kind} onChange={setKind} />
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Kind">
+            {api.ORG_KINDS.map((k) => (
+              <Chip key={k} on={kind === k} onClick={() => setKind(k)}>{api.ORG_KIND_LABEL[k]}</Chip>
+            ))}
+          </div>
           <Field label="Name">
             <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Kabulonga Primary School" />
           </Field>
