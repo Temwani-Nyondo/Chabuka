@@ -1156,6 +1156,7 @@ function raceGet<T>(path: string, label: string, run: (userId: string, id: strin
     }
   });
 }
+socialGet('/api/my/race-details', 'my race details', (u) => races.myRaceDetails(createServiceClient(), u));
 raceGet('/api/races/:id', 'race view', (u, id) => races.getRaceView(createServiceClient(), u, id));
 raceGet('/api/races/:id/entries', 'race entries', (u, id) => races.getRaceEntries(createServiceClient(), u, id));
 raceGet('/api/races/:id/results', 'race results', (u, id) => races.getRaceResults(createServiceClient(), u, id));

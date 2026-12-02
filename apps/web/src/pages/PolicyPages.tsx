@@ -50,18 +50,72 @@ export function PrivacyPage() {
   return (
     <Shell title="Privacy">
       <div className="card">
-        <p>Chabuka stores what it needs to arrange games, and nothing else:</p>
+        <p>
+          Chabuka is run by WaitApp Online Orders, a business registered in Zambia, Plot 1177, New Avondale, Lusaka. This
+          page says what Chabuka keeps, why, who can see it, and how to have it removed.
+        </p>
+      </div>
+      <div className="card">
+        <h2>What we keep, and why</h2>
         <p className="muted">
-          Your profile (name, photo, town and locality, sports and level), optional year of birth
-          shown only as an age band, optional gender, your matches, teams, bookings and tickets.
+          <strong>Your account:</strong> your name, how you sign in, and the profile you choose to fill in (photo, town and
+          area, sports and level, an optional year of birth shown only as an age band, optional gender). It lets people find
+          games and teams.
         </p>
         <p className="muted">
-          There is no chat in Chabuka, so there are no messages to store. Agent access tokens are
-          stored only as a hash; every AI call runs as you, under the same rules as the app.
+          <strong>What you do:</strong> the games, teams, tournaments, results and bookings you take part in, so they show on
+          your record and your teams&apos; records.
         </p>
         <p className="muted">
-          We never sell personal data. Deleting your account deletes your profile and tokens.
-          Questions: ask through your team organiser or venue contact.
+          <strong>Race and event entries:</strong> when you enter a race we ask for the runner&apos;s date of birth and
+          category, to check the race&apos;s age limit and place the runner in an age group for the results, plus a phone
+          number and an emergency contact for race day. Entering yourself, you can keep your date of birth on your profile so
+          you are not asked again. The organisers of that event see the entry details they need to run it safely.
+        </p>
+        <p className="muted">
+          <strong>Children:</strong> a child&apos;s name, date of birth and sex, the parent or guardian linked to them, the
+          school or club roster they are on, and the consent choices their parent or guardian makes. See Community &amp;
+          safety for how children are protected.
+        </p>
+        <p className="muted">
+          <strong>Organisations:</strong> the staff of a school, club or charity, and, for a charity that wants to raise
+          money, its registration details and a copy of its certificate, which Chabuka admins check.
+        </p>
+        <p className="muted">
+          <strong>Payments:</strong> tickets, entry fees, donations and sponsorships are paid on WaitApp. Chabuka keeps a
+          record that a payment was made and its amount, never card or mobile money details. A company that orders a
+          sponsorship gives a contact name, email and phone, which the event&apos;s organisers see.
+        </p>
+        <p className="muted">
+          <strong>Public pages:</strong> we count how many people open an event&apos;s public page, once per visitor per day,
+          using a one-way code that cannot be turned back into who you are or where you were.
+        </p>
+        <p className="muted">
+          <strong>Gaffer, the assistant:</strong> what you ask Gaffer is sent to the AI service that answers it. Gaffer acts
+          as you, under the same rules as the app. We keep only the short notes you ask Gaffer to remember, and you can ask it
+          to forget them. Agent access tokens are stored only as a one-way hash.
+        </p>
+        <p className="muted">There is no chat between users in Chabuka, so there are no private messages to store.</p>
+      </div>
+      <div className="card">
+        <h2>Who can see it</h2>
+        <p className="muted">
+          Public event and organisation pages show events, fixtures, results, team names, sponsors and totals, never players,
+          contact details or anything about individual children. Your teammates, the organisers of what you join and the
+          venues you book see what they need for that. Payments go through WaitApp, which receives the buyer&apos;s name and
+          email to issue tickets and receipts. We never sell personal data or use it for advertising.
+        </p>
+      </div>
+      <div className="card">
+        <h2>Keeping it and removing it</h2>
+        <p className="muted">
+          We keep your information while your account is open. You can change your profile at any time, and ask us to delete
+          your account: we delete your profile, photo, settings, team memberships, sign-ups and booking requests, and games or
+          results you organised for other people may stay without your name. A parent or guardian can remove their
+          child&apos;s profile from Family at any time. See{' '}
+          <Link to="/data-deletion">Delete my data</Link>, or email{' '}
+          <a href={`mailto:${DELETION_EMAIL}?subject=My%20Chabuka%20data`}>{DELETION_EMAIL}</a> to see, correct or remove
+          what we hold about you.
         </p>
       </div>
     </Shell>
@@ -72,15 +126,19 @@ export function TermsPage() {
   return (
     <Shell title="Terms">
       <div className="card">
-        <p>Chabuka arranges real-life grassroots sport. By using it you agree to:</p>
+        <p>Chabuka helps people organise and follow grassroots sport. By using it you agree to:</p>
         <p className="muted">
-          Show up for games you join, or withdraw in time. Organisers keep fixture details
-          (time, place, capacity) accurate. All bookings and tickets are free during the demo;
-          there are no payments in Chabuka.
+          Show up for games you join, or withdraw in time. Give true details about yourself, and only enter or manage
+          someone else (a child, a teammate) when you have the right to. Follow the community rules.
         </p>
         <p className="muted">
-          Standings are calculated from results organisers post. Chabuka is provided as-is for
-          the hackathon demo; schedules can change, so confirm with your organiser on the day.
+          Tickets, entry fees, donations, sponsorships and venue bookings are paid on WaitApp, under WaitApp&apos;s terms,
+          fees and refund rules. Chabuka never holds the money.
+        </p>
+        <p className="muted">
+          Fixtures, results and standings come from what organisers and captains record. Schedules can change, so confirm
+          with your organiser on the day. Chabuka is provided as it is; we work to keep it running and accurate but cannot
+          promise it will always be available. We may suspend an account that breaks these terms or the community rules.
         </p>
       </div>
       <div className="card">

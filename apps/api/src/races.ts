@@ -448,6 +448,18 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
     medical_note: input.medicalNote || null,
   });
   const entry = { ...row, bib: null, paid_ref: null, ticket_ids: [], checked_in_at: null } as EntryRow;
+  // Entering themselves and happy to keep it: fill in what their profile is missing, so the next entry does not ask.
+  if (userId && input.forSelf && input.saveToProfile) {
+    const { data: p } = await svc.from('profiles').select('birth_date,gender').eq('id', userId).maybeSingle();
+    const prof = p as { birth_date: string | null; gender: string | null } | null;
+    const patch: Record<string, unknown> = {};
+    if (!prof?.birth_date) {
+      patch['birth_date'] = input.birthDate;
+      patch['birth_year'] = Number(input.birthDate.slice(0, 4));
+    }
+    if (!prof?.gender) patch['gender'] = input.gender;
+    if (Object.keys(patch).length) await svc.from('profiles').update(patch).eq('id', userId);
+  }
 
   if (distance.price <= 0) {
     const bib = await assignBib(svc, entry, distance);
@@ -987,5 +999,32 @@ export async function raceEntryForm(svc: SupabaseClient, raceId: string, now = n
     tshirtSizes: TSHIRT_SIZES,
     waiverText: settings.waiverText,
     questions: (race.registration_questions ?? []).map((q) => ({ label: q.label, required: q.required })),
+  };
+}
+
+/**
+ * What an entry form can fill in for the person entering themselves: date of birth and gender from their profile, and
+ * the phone, emergency contact, club and T-shirt from their own most recent race entry. Theirs only, never anyone else's.
+ */
+export async function myRaceDetails(svc: SupabaseClient, userId: string) {
+  const { data: p } = await svc.from('profiles').select('birth_date,birth_year,gender').eq('id', userId).maybeSingle();
+  const prof = p as { birth_date: string | null; birth_year: number | null; gender: string | null } | null;
+  const g = (prof?.gender ?? '').trim().toLowerCase();
+  const gender = g.startsWith('f') || g.startsWith('w') ? 'female' : g.startsWith('m') ? 'male' : null;
+  const { data: mine } = await svc.from('race_entries').select('id,created_at,club,tshirt').eq('user_id', userId);
+  const last = ((mine ?? []) as { id: string; created_at: string; club: string | null; tshirt: string | null }[]).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  type Contact = { phone: string | null; emergency_name: string | null; emergency_phone: string | null };
+  const contact: Contact | null = last
+    ? (((await svc.from('race_entry_private').select('phone,emergency_name,emergency_phone').eq('entry_id', last.id).maybeSingle()).data ?? null) as Contact | null)
+    : null;
+  return {
+    birthDate: prof?.birth_date ?? null,
+    birthYear: prof?.birth_year ?? null,
+    gender,
+    phone: contact?.phone ?? null,
+    emergencyName: contact?.emergency_name ?? null,
+    emergencyPhone: contact?.emergency_phone ?? null,
+    club: last?.club ?? null,
+    tshirt: last?.tshirt ?? null,
   };
 }

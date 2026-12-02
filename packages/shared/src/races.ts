@@ -541,6 +541,9 @@ export const enterRaceSchema = z.object({
   medicalNote: z.string().trim().max(500).optional(),
   answers: z.array(z.object({ label: z.string().max(120), answer: z.string().trim().max(1000) })).max(12).default([]),
   acceptWaiver: z.literal(true, { message: 'Accept the waiver to enter' }),
+  /** Entering themselves: their date of birth and gender can be kept on their profile, so they are not asked again. */
+  forSelf: z.boolean().optional(),
+  saveToProfile: z.boolean().optional(),
 });
 export type EnterRaceInput = z.infer<typeof enterRaceSchema>;
 

@@ -3,7 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
 import { TSHIRT_SIZES, ageOn, formatDuration, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
-import { runAction } from '../lib/api';
+import { API_BASE, runAction } from '../lib/api';
 import { fetchRace } from '../lib/races';
 import type { RaceView } from '../lib/races';
 import { Badge, Button, ButtonLink, Card, Chip, ErrorNote, PageHeader, Segmented, Skeleton, cx } from '../components/ui';
@@ -37,6 +37,35 @@ export default function RaceEnterPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Result | null>(null);
+  // What Chabuka already knows about me (profile, and my last race entry), so entering myself asks only once.
+  const [mine, setMine] = useState<{ birthDate: string | null; birthYear: number | null; gender: 'female' | 'male' | null; phone: string | null; emergencyName: string | null; emergencyPhone: string | null; club: string | null; tshirt: string | null } | null>(null);
+  const [editBirth, setEditBirth] = useState(false);
+  const [remember, setRemember] = useState(true);
+
+  useEffect(() => {
+    if (!token) return;
+    fetch(`${API_BASE}/api/my/race-details`, { headers: { authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((m) => setMine(m))
+      .catch(() => setMine(null));
+  }, [token]);
+
+  useEffect(() => {
+    if (forMe !== 'me' || !mine) {
+      if (forMe === 'other') {
+        setGender('');
+        setBirth('');
+      }
+      return;
+    }
+    if (mine.gender) setGender(mine.gender);
+    if (mine.birthDate) setBirth(mine.birthDate);
+    setPhone((v) => v || mine.phone || '');
+    setIceName((v) => v || mine.emergencyName || '');
+    setIcePhone((v) => v || mine.emergencyPhone || '');
+    setClub((v) => v || mine.club || '');
+    setTshirt((v) => v || mine.tshirt || '');
+  }, [forMe, mine]);
 
   useEffect(() => {
     if (!token) return;
@@ -73,6 +102,8 @@ export default function RaceEnterPage() {
           runnerName: name.trim(),
           gender,
           birthDate: birth,
+          forSelf: forMe === 'me',
+          saveToProfile: forMe === 'me' && remember,
           phone: phone.trim(),
           emergencyName: iceName.trim(),
           emergencyPhone: icePhone.trim(),
@@ -144,14 +175,34 @@ export default function RaceEnterPage() {
         <Field label="Runner's full name" hint="As it should appear in the results">
           <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} autoComplete={forMe === 'me' ? 'name' : 'off'} />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Category">
-            <Segmented<'female' | 'male' | ''> label="Category" value={gender} onChange={setGender} options={[{ value: 'female', label: 'Women' }, { value: 'male', label: 'Men' }]} />
-          </Field>
-          <Field label="Date of birth">
-            <input type="date" className={fieldCls} value={birth} onChange={(e) => setBirth(e.target.value)} />
-          </Field>
-        </div>
+        {forMe === 'me' && mine?.birthDate && mine.gender && !editBirth ? (
+          // Already on my profile: shown, not asked again. The race needs them for its age limit and age-group results.
+          <p className="m-0 text-[14px]">
+            {mine.gender === 'female' ? 'Women' : 'Men'} · born {new Date(`${mine.birthDate}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}{' '}
+            <span className="text-muted">(from your profile, used for the age limit and age-group results)</span>{' '}
+            <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-[14px] font-semibold underline" onClick={() => setEditBirth(true)}>Change</button>
+          </p>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Category">
+                <Segmented<'female' | 'male' | ''> label="Category" value={gender} onChange={setGender} options={[{ value: 'female', label: 'Women' }, { value: 'male', label: 'Men' }]} />
+              </Field>
+              <Field label="Date of birth" hint="For the age limit and age-group results">
+                <input type="date" className={fieldCls} value={birth} onChange={(e) => setBirth(e.target.value)} />
+              </Field>
+            </div>
+            {forMe === 'me' && mine?.birthYear && birth && Number(birth.slice(0, 4)) !== mine.birthYear ? (
+              <p className="m-0 text-[13px] text-muted">Your profile says you were born in {mine.birthYear}. Check the year.</p>
+            ) : null}
+            {forMe === 'me' && (!mine?.birthDate || !mine?.gender) ? (
+              <label className="flex items-center gap-2 text-[13px]">
+                <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                Keep these on my profile so I am not asked again
+              </label>
+            ) : null}
+          </>
+        )}
         {tooYoung ? <ErrorNote>The {d?.name} is for runners aged {d?.min_age} and over on race day.</ErrorNote> : null}
         <Field label="Phone for race-day messages">
           <input className={fieldCls} value={phone} maxLength={30} inputMode="tel" onChange={(e) => setPhone(e.target.value)} />
