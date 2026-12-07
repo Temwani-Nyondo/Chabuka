@@ -62,6 +62,36 @@ export function routeLength(points: RoutePoint[]): number {
   return c[c.length - 1] ?? 0;
 }
 
+/**
+ * Thins a freehand stroke (a finger or mouse drag on the map) to points at least `minGapM` metres apart, keeping the
+ * first and last. Rounded to 6 decimals. The result is what gets snapped to the roads.
+ */
+export function thinStroke(points: RoutePoint[], minGapM = 250): RoutePoint[] {
+  const round = (p: RoutePoint): RoutePoint => [Math.round(p[0] * 1e6) / 1e6, Math.round(p[1] * 1e6) / 1e6];
+  if (points.length <= 2) return points.map(round);
+  const out: RoutePoint[] = [round(points[0]!)];
+  for (let i = 1; i < points.length - 1; i += 1) {
+    if (haversine(out[out.length - 1]!, points[i]!) >= minGapM) out.push(round(points[i]!));
+  }
+  const last = round(points[points.length - 1]!);
+  if (out.length > 1 && haversine(out[out.length - 1]!, last) < minGapM / 4) out.pop();
+  out.push(last);
+  return out;
+}
+
+/** Splits points into overlapping runs of at most `size` (each run starts where the last ended), for API batches. */
+export function chunkPath<T>(points: T[], size: number): T[][] {
+  if (points.length <= size) return [points];
+  const out: T[][] = [];
+  for (let i = 0; i < points.length - 1; i += size - 1) out.push(points.slice(i, i + size));
+  return out.filter((c) => c.length >= 2);
+}
+
+/** Route markers that make sense for the discipline: sponges are a running thing, a mechanic a cycling one. */
+export function poiTypesFor(d: 'run' | 'ride' | null | undefined): PoiType[] {
+  return POI_TYPES.filter((t) => (d === 'ride' ? t !== 'sponge' : t !== 'mechanic'));
+}
+
 /** A point `metres` along the route (interpolated), or null past the end. */
 export function pointAt(points: RoutePoint[], metres: number, cum = cumulative(points)): [number, number] | null {
   if (points.length === 0) return null;
@@ -472,6 +502,22 @@ export function raceWords(d: RaceDiscipline | null | undefined): RaceWords {
     : { participant: 'runner', Participant: 'Runner', participants: 'runners', Participants: 'Runners', doing: 'running', who: 'Who is running', tempo: pace, tempoLabel: 'Pace' };
 }
 
+/** Ready-made poster colours: a main colour and an accent that read well together. */
+export const POSTER_SCHEMES = [
+  { key: 'chabuka', label: 'Chabuka', primary: '#14181F', accent: '#F5A524' },
+  { key: 'road', label: 'Road', primary: '#262A30', accent: '#FFD23F' },
+  { key: 'track', label: 'Track', primary: '#C8102E', accent: '#FFFFFF' },
+  { key: 'savanna', label: 'Savanna', primary: '#1F4D3A', accent: '#D9962B' },
+  { key: 'lake', label: 'Lake', primary: '#0F4C81', accent: '#F28C28' },
+  { key: 'night', label: 'Night', primary: '#101B3D', accent: '#B8E62E' },
+] as const;
+export type PosterScheme = (typeof POSTER_SCHEMES)[number];
+
+/** The scheme a race starts with when the organiser hasn't picked colours: Road for rides, Chabuka for runs. */
+export function defaultScheme(d: RaceDiscipline | null | undefined): PosterScheme {
+  return POSTER_SCHEMES.find((x) => x.key === (d === 'ride' ? 'road' : 'chabuka'))!;
+}
+
 /** Distances an organiser can add in one tap, for a ride. */
 export const RIDE_PRESETS = [
   { key: 'fun_ride', label: 'Fun ride', km: 20 },
@@ -484,7 +530,7 @@ export const RIDE_PRESETS = [
 ] as const;
 
 export const DEFAULT_RIDE_WAIVER =
-  'I am fit to take part and take part at my own risk. I will wear a helmet, ride a roadworthy bike, follow the marshals, the road rules and the race rules, and I allow the organiser to use photos taken on the day.';
+  'I am fit to take part, and I do so at my own risk. I will wear a helmet, ride a roadworthy bike, follow the marshals, the road rules and the race rules, and I allow the organiser to use photos taken on the day.';
 
 export interface CsvResultRow {
   line: number;
@@ -608,6 +654,8 @@ export const raceSettingsSchema = z.object({
   lateStartMinutes: z.number().int().min(1).max(120).nullable().optional(),
   /** An organiser's own designed route map, per distance id (used instead of the drawn map on the race page and poster). */
   routeImages: z.record(z.string().uuid(), z.string().url().max(500)).optional(),
+  /** Where the course map opens: the race's area, looked up once. */
+  mapCentre: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).nullable().optional(),
   /** The race's look on its posters and page. */
   brand: z
     .object({
@@ -659,6 +707,16 @@ export const saveRouteSchema = z.object({
   pois: z.array(poiSchema).max(80).default([]),
 });
 export type SaveRouteInput = z.infer<typeof saveRouteSchema>;
+
+/** Follow roads for part of a course: 'tap' joins taps that may be far apart, 'stroke' traces a drawn line. */
+export const snapRouteSchema = z.object({
+  competitionId: uuid,
+  mode: z.enum(['tap', 'stroke']),
+  points: z.array(pointSchema).min(2).max(1000),
+});
+export type SnapRouteInput = z.infer<typeof snapRouteSchema>;
+export const raceIdSchema = z.object({ competitionId: uuid });
+export const setRaceMapCentreSchema = z.object({ competitionId: uuid, lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) });
 
 export const enterRaceSchema = z.object({
   competitionId: uuid,

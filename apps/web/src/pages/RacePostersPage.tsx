@@ -13,7 +13,7 @@ import { buildRouteMap } from '../components/posters/routeMap';
 import type { RouteMap } from '../components/posters/routeMap';
 import { runAction } from '../lib/api';
 import { uploadImage } from '../lib/upload';
-import { DEFAULT_BRAND } from '../components/RaceDay';
+import { SchemeSwatches, defaultBrand } from '../components/RaceDay';
 import { Button, Card, ErrorNote, PageHeader, Segmented, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 
@@ -27,6 +27,9 @@ export default function RacePostersPage() {
   const [view, setView] = useState<RaceView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [kind, setKind] = useState<PosterKind>('start');
+  // Colours being tried on this page (not saved until "Keep these colours").
+  const [tryColours, setTryColours] = useState<{ primary: string; accent: string } | null>(null);
+  const [colourNote, setColourNote] = useState<string | null>(null);
   const [layout, setLayout] = useState<PosterLayout>('bold');
   const [size, setSize] = useState<PosterSize>('square');
   const [images, setImages] = useState<{ logo: string | null; sponsors: (string | null)[] }>({ logo: null, sponsors: [] });
@@ -85,7 +88,7 @@ export default function RacePostersPage() {
   const data: PosterData | null = useMemo(() => {
     if (!view) return null;
     const s = view.settings as RaceSettings;
-    const brand = s.brand ?? { ...DEFAULT_BRAND, logoUrl: null };
+    const brand = { ...(s.brand ?? { ...defaultBrand(view), logoUrl: null }), ...(tryColours ?? {}) };
     const sponsors = [...view.sponsors].sort((a, b) => SPONSOR_TIERS.indexOf(a.tier as never) - SPONSOR_TIERS.indexOf(b.tier as never));
     const rows = [...view.distances]
       .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
@@ -131,7 +134,7 @@ export default function RacePostersPage() {
       })(),
       footer: edits.footer || null,
     };
-  }, [view, images, edits, rowEdits, kind, distanceId, routeMap, ownData]);
+  }, [view, images, edits, rowEdits, kind, distanceId, routeMap, ownData, tryColours]);
 
   if (!view || !data) return <div className="mx-auto max-w-3xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <Skeleton className="h-96" />}</div>;
   if (!view.isOrganiser) return <div className="mx-auto max-w-3xl px-4 pt-4"><ErrorNote>Only the race organisers make its posters.</ErrorNote></div>;
@@ -183,6 +186,33 @@ export default function RacePostersPage() {
           {notice ? <p className="m-0 text-center text-[14px]">{notice}</p> : null}
         </div>
         <div className="flex flex-col gap-3">
+          <Card className="flex flex-col gap-2 p-3">
+            <span className="text-[13px] font-semibold">Colours</span>
+            <SchemeSwatches primary={data.primary} accent={data.accent} onPick={(p, a) => { setTryColours({ primary: p, accent: a }); setColourNote(null); }} />
+            {tryColours ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={async () => {
+                    const s = view.settings as RaceSettings;
+                    try {
+                      await runAction('update_race_settings', { competitionId: view.race.id, settings: { ...s, brand: { primary: tryColours.primary, accent: tryColours.accent, logoUrl: s.brand?.logoUrl ?? null } } }, token);
+                      setView(await fetchRace(token, view.race.id));
+                      setTryColours(null);
+                      setColourNote('Saved as the race colours.');
+                    } catch (e) {
+                      setColourNote(e instanceof Error ? e.message : 'Could not save the colours.');
+                    }
+                  }}
+                >
+                  Keep these colours
+                </Button>
+                <Button size="sm" onClick={() => setTryColours(null)}>Undo</Button>
+              </div>
+            ) : null}
+            {colourNote ? <span className="text-[13px] text-muted">{colourNote}</span> : null}
+          </Card>
           <Segmented<PosterKind> label="Poster" value={kind} onChange={(k) => { setKind(k); setEdits((e) => ({ ...e, script: '', block: '' })); }} options={[{ value: 'start', label: 'Start times' }, { value: 'pack', label: 'Race pack' }, { value: 'route', label: 'Route' }]} />
           {kind === 'route' ? (
             <Card className="flex flex-col gap-2 p-3">

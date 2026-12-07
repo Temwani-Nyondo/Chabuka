@@ -99,7 +99,7 @@ export const emptyDetails: EventDetails = {
 };
 
 // Everything that makes it an event: story, banner, host, cause, fee note.
-export function EventDetailsFields({ value, onChange, category, folder }: { value: EventDetails; onChange: (v: EventDetails) => void; category: CompetitionCategory; folder: string }) {
+export function EventDetailsFields({ value, onChange, category, folder, perDistancePrices }: { value: EventDetails; onChange: (v: EventDetails) => void; category: CompetitionCategory; folder: string; perDistancePrices?: boolean }) {
   const set = (patch: Partial<EventDetails>) => onChange({ ...value, ...patch });
   const showCause = category === 'charity' || !!value.causeName;
   return (
@@ -148,9 +148,12 @@ export function EventDetailsFields({ value, onChange, category, folder }: { valu
         </Card>
       ) : null}
 
-      <Field label="Entry fee (optional)" hint="Shown to teams. Collect it your way for now; Chabuka does not take payments for entries yet.">
-        <input className={fieldCls} maxLength={160} value={value.entryFeeNote} onChange={(e) => set({ entryFeeNote: e.target.value })} placeholder="K500 per team, paid on the day" />
-      </Field>
+      {/* Races price each distance (and sell paid entries on WaitApp), so the team fee note is for leagues and cups only. */}
+      {perDistancePrices ? null : (
+        <Field label="Entry fee (optional)" hint="Shown to teams. Collect it your way for now; Chabuka does not take payments for entries yet.">
+          <input className={fieldCls} maxLength={160} value={value.entryFeeNote} onChange={(e) => set({ entryFeeNote: e.target.value })} placeholder="K500 per team, paid on the day" />
+        </Field>
+      )}
     </div>
   );
 }

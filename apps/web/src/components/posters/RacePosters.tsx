@@ -96,12 +96,12 @@ function Logo({ src, x, y, size, ring }: { src: string | null; x: number; y: num
 }
 
 /** The race's name set as a wordmark: bold name, accent year, chevrons. */
-function Wordmark({ name, year, x, y, color, accent, align = 'end', size = 64 }: { name: string; year: string | null; x: number; y: number; color: string; accent: string; align?: 'start' | 'end'; size?: number }) {
+function Wordmark({ name, year, x, y, color, accent, align = 'end', size = 64, maxWidth = 470 }: { name: string; year: string | null; x: number; y: number; color: string; accent: string; align?: 'start' | 'end'; size?: number; maxWidth?: number }) {
   const words = name.toUpperCase().split(/\s+/);
   const first = words.slice(0, Math.ceil(words.length / 2)).join(' ');
   const rest = words.slice(Math.ceil(words.length / 2)).join(' ');
-  const s1 = fit(first, 470, size);
-  const s2 = fit(rest || ' ', 470, size);
+  const s1 = fit(first, maxWidth, size);
+  const s2 = fit(rest || ' ', maxWidth, size);
   return (
     <g fontFamily={D} fontWeight={900} textAnchor={align} fontStyle="italic">
       <text x={x} y={y} fontSize={s1} fill={color} letterSpacing={1}>{first}</text>
@@ -421,7 +421,7 @@ function MapBox({ data, x, y, w, h }: { data: PosterData; x: number; y: number; 
           </>
         )}
       </g>
-      <rect x={x + w - 330} y={y + h - 26} width={330} height={26} fill="#FFFFFF" opacity={0.8} />
+      <rect x={x + w - 230} y={y + h - 26} width={230} height={26} fill="#FFFFFF" opacity={0.8} />
       <text x={x + w - 8} y={y + h - 8} textAnchor="end" fontFamily={B} fontSize={14} fill="#4A4F57">{MAP_CREDIT}</text>
     </g>
   );
@@ -461,7 +461,7 @@ function routeLayout({ data, w, h, story }: LayoutArgs) {
       <g>
         <rect x={0} y={0} width={w} height={h} fill={data.primary} />
         <Logo src={data.logo} x={50} y={50} size={110} ring={data.accent} />
-        <Wordmark name={data.raceName} year={data.year} x={50} y={data.logo ? 238 : 110} color={text} accent={data.accent} align="start" size={44} />
+        <Wordmark name={data.raceName} year={data.year} x={50} y={data.logo ? 238 : 110} color={text} accent={data.accent} align="start" size={44} maxWidth={panel - 90} />
         <text x={50} y={data.logo ? 430 : 330} fontFamily={D} fontWeight={900} fontSize={fit(title, panel - 80, 92)} fill={text}>{title}</text>
         <text x={56} y={data.logo ? 500 : 400} fontFamily={S} fontSize={64} fill={data.accent}>{data.headline.script || 'Route'}</text>
         <Chevrons x={230} y={data.logo ? 462 : 362} color={data.accent} scale={0.9} />

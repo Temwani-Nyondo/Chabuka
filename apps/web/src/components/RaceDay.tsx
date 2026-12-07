@@ -1,17 +1,48 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Clock, DoorOpen, Image as ImageIcon, Package, Timer } from 'lucide-react';
-import { packLine, venueTime } from '@chabuka/shared';
+import { POSTER_SCHEMES, defaultScheme, packLine, venueTime } from '@chabuka/shared';
 import type { RaceSettings } from '@chabuka/shared';
 import { runAction } from '../lib/api';
 import type { RaceView } from '../lib/races';
-import { Button, Card, ErrorNote, Section } from './ui';
+import { Button, Card, ErrorNote, Section, cx } from './ui';
 import { Field, ImageField, fieldCls } from './CompetitionForms';
 
 // Race day at a glance (gates, each distance's start, the late-start rule, race-pack collection), and the organiser's
 // editor for those details and the race's brand colours, which the posters use.
 
-export const DEFAULT_BRAND = { primary: '#0E8F45', accent: '#F28C1B' };
+/** Poster colours when the organiser hasn't chosen any: Road for rides, Chabuka for runs. */
+export function defaultBrand(view: Pick<RaceView, 'discipline'>): { primary: string; accent: string } {
+  const sc = defaultScheme(view.discipline);
+  return { primary: sc.primary, accent: sc.accent };
+}
+
+/** Ready-made colour pairs: one tap fills both colours (the pickers stay for custom colours). */
+export function SchemeSwatches({ primary, accent, onPick }: { primary: string; accent: string; onPick: (primary: string, accent: string) => void }) {
+  return (
+    <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Colour schemes">
+      {POSTER_SCHEMES.map((sc) => {
+        const on = sc.primary.toLowerCase() === primary.toLowerCase() && sc.accent.toLowerCase() === accent.toLowerCase();
+        return (
+          <button
+            key={sc.key}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            onClick={() => onPick(sc.primary, sc.accent)}
+            className={cx('flex cursor-pointer items-center gap-2 rounded-full border bg-surface py-1 pl-1 pr-3 text-[13px] font-semibold text-ink', on ? 'border-ink' : 'border-line hover:bg-surface-2')}
+          >
+            <span className="flex h-7 w-7 overflow-hidden rounded-full border border-line">
+              <span className="h-full w-1/2" style={{ background: sc.primary }} />
+              <span className="h-full w-1/2" style={{ background: sc.accent }} />
+            </span>
+            {sc.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export function RaceDayPanel({ view }: { view: RaceView }) {
   const s = view.settings as RaceSettings;
@@ -52,8 +83,8 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
   const [packTo, setPackTo] = useState(s.pack?.to ?? '');
   const [packPlace, setPackPlace] = useState(s.pack?.place ?? '');
   const [packNote, setPackNote] = useState(s.pack?.note ?? '');
-  const [primary, setPrimary] = useState(s.brand?.primary ?? DEFAULT_BRAND.primary);
-  const [accent, setAccent] = useState(s.brand?.accent ?? DEFAULT_BRAND.accent);
+  const [primary, setPrimary] = useState(s.brand?.primary ?? defaultBrand(view).primary);
+  const [accent, setAccent] = useState(s.brand?.accent ?? defaultBrand(view).accent);
   const [logo, setLogo] = useState<string | null>(s.brand?.logoUrl ?? view.race.host_logo_url ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -113,6 +144,7 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
         <Field label="Place"><input className={fieldCls} value={packPlace} maxLength={120} onChange={(e) => setPackPlace(e.target.value)} placeholder="East Park Mall, main entrance" /></Field>
         <Field label="What to bring (optional)"><input className={fieldCls} value={packNote} maxLength={300} onChange={(e) => setPackNote(e.target.value)} placeholder="Your ID and entry confirmation" /></Field>
         <strong className="text-[14px]">Look of your posters</strong>
+        <SchemeSwatches primary={primary} accent={accent} onPick={(p, a) => { setPrimary(p); setAccent(a); }} />
         <div className="flex flex-wrap items-end gap-4">
           <label className="flex flex-col gap-1 text-[13px] font-semibold">Main colour<input type="color" value={primary} onChange={(e) => setPrimary(e.target.value)} className="h-10 w-16 cursor-pointer rounded-lg border border-line" /></label>
           <label className="flex flex-col gap-1 text-[13px] font-semibold">Accent<input type="color" value={accent} onChange={(e) => setAccent(e.target.value)} className="h-10 w-16 cursor-pointer rounded-lg border border-line" /></label>

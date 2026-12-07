@@ -37,7 +37,9 @@ export async function fetchCompetitions(): Promise<CompetitionListing[]> {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { data, error } = await supabase.from('competitions').select('*').order('created_at', { ascending: false }).limit(60);
   if (error) throw new Error(error.message);
-  const competitions = parseAll<Competition>(data, competitionSchema);
+  // Private events (and races not published yet) are listed only for their organiser.
+  const me = (await supabase.auth.getSession()).data.session?.user.id ?? null;
+  const competitions = parseAll<Competition>(data, competitionSchema).filter((c) => c.visibility !== 'private' || c.organiser_id === me);
   if (competitions.length === 0) return [];
   const { data: entryRows } = await supabase
     .from('competition_entries')

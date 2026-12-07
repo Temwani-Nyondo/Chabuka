@@ -1,5 +1,5 @@
 import type { RaceDiscipline, RaceSettings, ResultStatus, RoutePoi, RoutePoint } from '@chabuka/shared';
-import { API_BASE } from './api';
+import { API_BASE, runAction } from './api';
 import { loadGoogleMaps } from './googleMaps';
 
 // Race events: reads for the race page, the organiser, the finish line and My races, plus the browser-side
@@ -56,9 +56,11 @@ export interface RaceEntry {
 export interface RaceView {
   /** Run or ride (cycling): decides the wording, pace or speed. */
   discipline?: RaceDiscipline;
+  sportName?: string | null;
   race: {
     id: string;
     name: string;
+    visibility?: string | null;
     organiser_id: string;
     organiser_name: string | null;
     status: string;
@@ -149,37 +151,39 @@ export const fetchLine = (token: string, distanceId: string) => get<LineState>(`
 export const fetchMyRaces = (token: string) => get<{ races: MyRace[] }>('/api/my/races', token, 'Could not load your races.').then((r) => r.races);
 
 /**
- * Follow roads between the drawn points (walking directions), up to 25 points per lookup. Returns null when Google
- * isn't available (no key, or the Directions service isn't switched on for it): the planner then keeps straight lines.
+ * Follow roads for part of a course, through the API (it holds the Google key and the daily caps). 'tap' joins taps,
+ * 'stroke' traces a line drawn on the map. Null points means keep the line as drawn; `message` says why.
  */
-export async function snapToRoads(points: RoutePoint[]): Promise<RoutePoint[] | null> {
-  if (points.length < 2) return points;
-  const g = await loadGoogleMaps();
-  if (!g?.maps?.DirectionsService) return null;
-  const svc = new g.maps.DirectionsService();
-  const out: RoutePoint[] = [];
-  const CHUNK = 25;
-  for (let i = 0; i < points.length - 1; i += CHUNK - 1) {
-    const part = points.slice(i, i + CHUNK);
-    if (part.length < 2) break;
-    try {
-      const res = await svc.route({
-        origin: { lat: part[0]![0], lng: part[0]![1] },
-        destination: { lat: part[part.length - 1]![0], lng: part[part.length - 1]![1] },
-        waypoints: part.slice(1, -1).map((p) => ({ location: { lat: p[0], lng: p[1] }, stopover: false })),
-        travelMode: g.maps.TravelMode.WALKING,
-      });
-      const path = res.routes[0]?.overview_path ?? [];
-      for (const ll of path) {
-        const p: RoutePoint = [Math.round(ll.lat() * 1e6) / 1e6, Math.round(ll.lng() * 1e6) / 1e6];
-        const last = out[out.length - 1];
-        if (!last || last[0] !== p[0] || last[1] !== p[1]) out.push(p);
-      }
-    } catch {
-      return null;
-    }
+export async function snapToRoads(
+  token: string,
+  competitionId: string,
+  mode: 'tap' | 'stroke',
+  points: RoutePoint[],
+): Promise<{ points: RoutePoint[] | null; message: string | null }> {
+  if (points.length < 2) return { points, message: null };
+  try {
+    return await runAction<{ points: RoutePoint[] | null; message: string | null }>('snap_route', { competitionId, mode, points }, token);
+  } catch {
+    return { points: null, message: 'Following roads is not available right now, so the line is kept as drawn.' };
   }
-  return out.length >= 2 ? out : null;
+}
+
+/** Where a race's area is ("Avondale" -> a point in Lusaka), via the Maps key's geocoding. Null if unknown. */
+export async function geocodeArea(area: string): Promise<{ lat: number; lng: number } | null> {
+  const g = await loadGoogleMaps();
+  if (!g?.maps?.Geocoder || !area.trim()) return null;
+  return new Promise((resolve) => {
+    new g.maps.Geocoder().geocode({ address: area, componentRestrictions: { country: 'ZM' } }, (res, status) => {
+      const loc = status === 'OK' ? res?.[0]?.geometry?.location : null;
+      resolve(loc ? { lat: Math.round(loc.lat() * 1e6) / 1e6, lng: Math.round(loc.lng() * 1e6) / 1e6 } : null);
+    });
+  });
+}
+
+/** The race's picture when the organiser hasn't uploaded a banner: a road ride, a trail, or a road run. */
+export function raceBannerFallback(view: Pick<RaceView, 'discipline' | 'sportName'>): string {
+  if (view.discipline === 'ride') return '/sports/road-cycling.jpg';
+  return /hik|trail/i.test(view.sportName ?? '') ? '/sports/trail.jpg' : '/sports/road-run.jpg';
 }
 
 export function downloadText(filename: string, text: string, type = 'application/gpx+xml') {

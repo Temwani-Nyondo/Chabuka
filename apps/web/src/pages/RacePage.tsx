@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { CalendarDays, Download, Flag, HandHeart, MapPin, Search, Timer, Upload, Users } from 'lucide-react';
+import { CalendarDays, Download, EyeOff, Flag, HandHeart, MapPin, Search, Timer, Upload, Users } from 'lucide-react';
 import { CATEGORY_LABELS, POI_LABELS, packLine, RESULT_STATUS_LABELS, formatDuration, parseResultsCsv, raceWords, toGpx, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import type { CompetitionCategory, CsvResultRow } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
-import { downloadText, fetchRace, fetchRaceEntries, fetchRaceResults } from '../lib/races';
+import { downloadText, fetchRace, fetchRaceEntries, fetchRaceResults, geocodeArea, raceBannerFallback } from '../lib/races';
 import type { RaceDistance, RaceEntry, RaceView, ResultRow } from '../lib/races';
 import RouteMap from '../components/RouteMap';
 import { FollowButton } from '../components/Social';
@@ -88,7 +88,7 @@ export default function RacePage() {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 pb-24">
       <header className="relative overflow-hidden text-white lg:mt-4 lg:rounded-3xl">
-        <img src={race.banner_url || '/sports/trail.jpg'} alt="" className="absolute inset-0 h-full w-full object-cover" />
+        <img src={race.banner_url || raceBannerFallback(view)} onError={(e) => { if (!e.currentTarget.src.endsWith('/sports/trail.jpg')) e.currentTarget.src = '/sports/trail.jpg'; }} alt="" className="absolute inset-0 h-full w-full object-cover" />
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/40 to-black/10" />
         <div className="relative flex flex-col gap-2 px-4 pb-5 pt-16">
           <div className="flex flex-wrap gap-1.5">
@@ -128,6 +128,18 @@ export default function RacePage() {
             ...(official ? [{ value: 'manage' as Tab, label: 'Manage' }] : []),
           ]}
         />
+        {view.isOrganiser && race.visibility === 'private' ? (
+          <Card className="flex flex-wrap items-center gap-3 p-3.5">
+            <EyeOff size={20} className="shrink-0 text-muted" />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="text-[14px] font-bold">Not published yet</span>
+              <span className="text-[13px] text-muted">Only you can see this {view.discipline === 'ride' ? 'ride' : 'race'}. Set up the course, prices and posters, then publish to open entries.</span>
+            </div>
+            <Button size="sm" variant="primary" onClick={() => void act(() => runAction('publish_race', { competitionId: race.id }, token), 'Published. Entries are open.')}>
+              Publish
+            </Button>
+          </Card>
+        ) : null}
         {notice ? <p className="m-0 rounded-xl bg-brand-soft px-3 py-2 text-[14px] font-semibold text-brand-text">{notice}</p> : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
 
@@ -284,7 +296,11 @@ function RouteTab({ view }: { view: RaceView }) {
           <div className="grid grid-cols-3 gap-2">
             <StatTile value={`${(route.distance_m / 1000).toFixed(2)} km`} label="Distance" />
             <StatTile value={route.climb_m ? `${route.climb_m} m` : '–'} label="Climb" />
-            <StatTile value={route.pois.filter((p) => p.type === 'water').length} label="Water points" />
+            {view.discipline === 'ride' ? (
+              <StatTile value={route.pois.filter((p) => p.type === 'feed' || p.type === 'water').length} label="Feed zones" />
+            ) : (
+              <StatTile value={route.pois.filter((p) => p.type === 'water').length} label="Water points" />
+            )}
           </div>
           <RouteMap points={route.points} pois={route.pois} laps={d?.laps ?? 1} height={420} />
           <ElevationChart points={route.points} />
@@ -296,7 +312,7 @@ function RouteTab({ view }: { view: RaceView }) {
             </Card>
           ) : null}
           <Button size="sm" icon={<Download size={15} />} className="self-start" onClick={() => downloadText(`${view.race.name} ${d?.name ?? ''}.gpx`, toGpx(`${view.race.name} ${d?.name ?? ''}`, route.points, route.pois))}>
-            Download GPX for your watch
+            {view.discipline === 'ride' ? 'Download GPX for your bike computer' : 'Download GPX for your watch'}
           </Button>
         </>
       )}
@@ -443,15 +459,33 @@ function Courses({ view, reload }: { view: RaceView; reload: () => Promise<void>
   const d = view.distances.find((x) => x.id === distanceId);
   const route = view.routes.find((r) => r.distance_id === distanceId) ?? null;
   const other = view.routes.find((r) => r.distance_id !== distanceId && r.points.length > 1);
+  const { session } = useAuth();
+  const token = session?.access_token ?? '';
+  // Where the map opens: another distance's start, else the race's area (looked up once and kept on the race).
+  const [areaCentre, setAreaCentre] = useState<{ lat: number; lng: number } | null>(view.settings.mapCentre ?? null);
+  useEffect(() => {
+    if (areaCentre || other || !view.race.area) return;
+    let gone = false;
+    void geocodeArea(view.race.location || view.race.area).then((c) => {
+      if (gone || !c) return;
+      setAreaCentre(c);
+      void runAction('set_race_map_centre', { competitionId: view.race.id, lat: c.lat, lng: c.lng }, token).catch(() => undefined);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [areaCentre, other, view.race.area, view.race.location, view.race.id, token]);
   if (!d) return null;
   return (
     <div className="flex flex-col gap-3">
       <DistanceSwitch distances={view.distances} value={distanceId} onChange={setDistanceId} />
       <RoutePlanner
         key={d.id}
+        raceId={view.race.id}
+        discipline={view.discipline}
         distance={{ id: d.id, name: d.name, distance_km: Number(d.distance_km), laps: d.laps }}
         initial={route}
-        centre={other ? { lat: other.points[0]![0], lng: other.points[0]![1] } : null}
+        centre={other ? { lat: other.points[0]![0], lng: other.points[0]![1] } : areaCentre}
         onSaved={() => void reload()}
       />
     </div>
@@ -696,7 +730,7 @@ function DetailsEditor({ view, token, act }: { view: RaceView; token: string; ac
   });
   return (
     <Card className="flex flex-col gap-4 p-4">
-      <EventDetailsFields value={details} onChange={setDetails} category={r.category as CompetitionCategory} folder={`competitions/${r.id}`} />
+      <EventDetailsFields value={details} onChange={setDetails} category={r.category as CompetitionCategory} folder={`competitions/${r.id}`} perDistancePrices />
       <Button variant="primary" onClick={() => void act(() => runAction('update_competition', { competitionId: r.id, ...detailsToInput(details) }, token), 'Details saved.')}>
         Save details
       </Button>

@@ -15,6 +15,9 @@ import {
   openRaceEntriesSchema,
   publishResultsSchema,
   raceEntryIdSchema,
+  raceIdSchema,
+  setRaceMapCentreSchema,
+  snapRouteSchema,
   raceOfficialSchema,
   raceSettingsSchema,
   rankResults,
@@ -41,6 +44,7 @@ import { ActionError, notifyUsers } from './actions.js';
 import { detailColumns } from './competitions.js';
 import { waitappCall } from './waitapp.js';
 import { eventNewsToCircle } from './social.js';
+import { checkSnapCaps, followRoads, planSnap, recordSnapUse } from './googleRoutes.js';
 
 // Race events (marathons, fun runs, trail runs, walks). A race is a competition with kind 'race'. Individual runners
 // enter a distance; paid distances are WaitApp ticket tiers (WaitApp takes the money and sends ticket.issued with
@@ -67,6 +71,8 @@ interface RaceRow {
   waitapp_checkout_url: string | null;
   registration_questions: { label: string; required: boolean }[] | null;
   sport_id?: string | null;
+  visibility?: string | null;
+  circle_id?: string | null;
 }
 
 export interface DistanceRow {
@@ -215,6 +221,8 @@ export async function createRace(svc: SupabaseClient, userId: string, raw: unkno
     starts_on: input.startsOn,
     max_entries: Math.max(2, input.distances.reduce((n, d) => n + d.fieldLimit, 0)),
     status: 'registration',
+    // Hidden until the organiser publishes it: set up the course, prices and posters first.
+    visibility: 'private',
     requires_approval: false,
     race_settings: input.settings,
     ...detailColumns(input),
@@ -224,6 +232,58 @@ export async function createRace(svc: SupabaseClient, userId: string, raw: unkno
   const { data, error: dErr } = await svc.from('race_distances').insert(rows).select('id');
   if (dErr) throw new ActionError(500, 'Could not save the distances.');
   return { competitionId: id, distanceIds: ((data ?? []) as { id: string }[]).map((r) => r.id) };
+}
+
+/** Publish: the race shows in lists and takes entries. Tells its circle, if it has one. */
+export async function publishRace(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { competitionId } = raceIdSchema.parse(raw);
+  const race = await loadRace(svc, competitionId);
+  requireOrganiser(race, userId);
+  if (race.visibility !== 'private') return { state: 'published' };
+  const { count } = await svc.from('race_distances').select('id', { count: 'exact', head: true }).eq('competition_id', race.id);
+  if (!count) throw new ActionError(400, 'Add at least one distance before publishing.');
+  await svc.from('competitions').update({ visibility: 'public' }).eq('id', race.id);
+  await eventNewsToCircle(svc, race.id, `${race.name}: entries are open.`);
+  return { state: 'published' };
+}
+
+/** Unpublish: hidden from lists and closed to new entries. Entries already made stay. */
+export async function unpublishRace(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { competitionId } = raceIdSchema.parse(raw);
+  const race = await loadRace(svc, competitionId);
+  requireOrganiser(race, userId);
+  await svc.from('competitions').update({ visibility: 'private' }).eq('id', race.id);
+  return { state: 'unpublished' };
+}
+
+/** Where the course map opens (the race's area, looked up once in the browser). */
+export async function setRaceMapCentre(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = setRaceMapCentreSchema.parse(raw);
+  const race = await loadRace(svc, input.competitionId);
+  requireOrganiser(race, userId);
+  const settings = { ...settingsOf(race), mapCentre: { lat: input.lat, lng: input.lng } };
+  await svc.from('competitions').update({ race_settings: settings }).eq('id', race.id);
+  return { state: 'saved' };
+}
+
+/**
+ * Follow roads for part of a course (organiser only). Capped per race, per user and app-wide each day; over the cap,
+ * or when Google is unavailable, it returns no points and the planner keeps the line as drawn.
+ */
+export async function snapRoute(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps & { key?: string } = {}) {
+  const input = snapRouteSchema.parse(raw);
+  const race = await loadRace(svc, input.competitionId);
+  requireOrganiser(race, userId);
+  const day = venueYmd(deps.now ?? new Date());
+  const points = input.points as RoutePoint[];
+  const over = await checkSnapCaps(svc, day, race.id, userId, planSnap(input.mode, points.length));
+  if (over) {
+    return { points: null, reason: 'cap' as const, message: 'Road-following is used up for today. Lines will be straight; you can tidy them tomorrow.' };
+  }
+  const r = await followRoads(input.mode, points, { fetch: deps.fetch, key: deps.key });
+  await recordSnapUse(svc, day, race.id, userId, r.used);
+  if (!r.points) return { points: null, reason: 'unavailable' as const, message: 'Following roads is not available right now, so the line is kept as drawn.' };
+  return { points: r.points, reason: null, message: null };
 }
 
 export async function updateRaceSettings(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -328,6 +388,7 @@ export async function openRaceEntries(svc: SupabaseClient, userId: string, raw: 
   const distances = await distancesOf(svc, race.id);
   const paid = distances.filter((d) => d.price > 0);
   if (paid.length === 0) return { state: 'free', checkoutUrl: null };
+  if (race.visibility === 'private') throw new ActionError(409, 'Publish the race before putting entries on sale.');
   if (race.waitapp_event_id) return { state: 'open', checkoutUrl: race.waitapp_checkout_url };
   const first = [...distances].sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0]!;
   const { status, data } = await waitappCall(
@@ -393,6 +454,7 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
   const now = deps.now ?? new Date();
   const race = await loadRace(svc, input.competitionId);
   if (race.status !== 'registration') throw new ActionError(409, 'Entries for this race are closed.');
+  if (race.visibility === 'private' && race.organiser_id !== userId) throw new ActionError(409, 'This race is not open for entries yet.');
   if (race.registration_closes_at && new Date(race.registration_closes_at) < now) throw new ActionError(409, 'Entries for this race have closed.');
   const { distance } = await loadDistance(svc, input.distanceId);
   if (distance.competition_id !== race.id) throw new ActionError(400, 'That distance belongs to another race.');
@@ -822,10 +884,14 @@ export async function publishResults(svc: SupabaseClient, userId: string, raw: u
 // --- Reads ------------------------------------------------------------------------------------
 
 /** Run or ride, from the race's sport (cycling rides). */
-export async function disciplineOf(svc: SupabaseClient, sportId: string | null | undefined): Promise<RaceDiscipline> {
-  if (!sportId) return 'run';
+async function sportNameOf(svc: SupabaseClient, sportId: string | null | undefined): Promise<string | null> {
+  if (!sportId) return null;
   const { data } = await svc.from('sports').select('name').eq('id', sportId).maybeSingle();
-  return disciplineOfSport((data as { name?: string } | null)?.name);
+  return (data as { name?: string } | null)?.name ?? null;
+}
+
+export async function disciplineOf(svc: SupabaseClient, sportId: string | null | undefined): Promise<RaceDiscipline> {
+  return disciplineOfSport(await sportNameOf(svc, sportId));
 }
 
 export async function getRaceView(svc: SupabaseClient, userId: string, raceId: string, deps: Deps = {}) {
@@ -846,6 +912,7 @@ export async function getRaceView(svc: SupabaseClient, userId: string, raceId: s
   return {
     race: { ...race, organiser_name: (orgProfile as { name?: string } | null)?.name ?? null },
     discipline: await disciplineOf(svc, race.sport_id),
+    sportName: await sportNameOf(svc, race.sport_id),
     settings: settingsOf(race),
     isOrganiser: race.organiser_id === userId,
     roles,

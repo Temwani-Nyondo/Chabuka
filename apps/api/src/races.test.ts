@@ -34,12 +34,14 @@ function world() {
     competition_sponsors: new Map(),
     profiles: new Map(),
     sports: new Map(),
+    route_snap_usage: new Map(),
   };
   const keys: Record<string, (row: Row) => string> = {
     race_routes: (x) => String(x['distance_id']),
     race_entry_private: (x) => String(x['entry_id']),
     race_results: (x) => String(x['entry_id']),
     race_officials: (x) => `${String(x['competition_id'])}:${String(x['user_id'])}:${String(x['role'])}`,
+    route_snap_usage: (x) => `${String(x['day'])}:${String(x['race_id'])}:${String(x['user_id'])}`,
   };
   const client = {
     from(table: string) {
@@ -62,9 +64,11 @@ const dist = (name: string, km: number, bibFrom: number, extra: Record<string, u
   ...extra,
 });
 
+/** A race as runners meet it: created, then published by the organiser. */
 async function race(distances = [dist('5K', 5, 1), dist('10K', 10, 500)]) {
   const w = world();
   const made = await r.createRace(w.client, ORG, { name: 'Lusaka Fun Run', sportId: SPORT, area: 'Lusaka', startsOn: '2026-12-06', distances });
+  await r.publishRace(w.client, ORG, { competitionId: made.competitionId });
   return { ...w, ...made };
 }
 
@@ -255,5 +259,110 @@ describe('race day', () => {
     expect((await r.myRaces(w.client, RUNNER)).find((x) => x.bib === 1)!.result).toBeNull();
     await r.publishResults(w.client, ORG, { distanceId: w.distanceIds[0] });
     expect((await r.myRaces(w.client, RUNNER)).find((x) => x.bib === 1)!.result).toMatchObject({ seconds: 1500, overall: 1 });
+  });
+});
+
+describe('publishing a race', () => {
+  it('a new race is hidden; only the organiser can enter it until it is published', async () => {
+    const w = world();
+    const made = await r.createRace(w.client, ORG, { name: 'Quiet Ride', sportId: SPORT, area: 'Lusaka', startsOn: '2026-12-06', distances: [dist('50 km', 50, 1)] });
+    expect(w.t.competitions!.get(made.competitionId)).toMatchObject({ visibility: 'private' });
+    await expect(r.enterRace(w.client, RUNNER, runner(made.competitionId, made.distanceIds[0]!), { now: NOW })).rejects.toThrow(/not open for entries yet/);
+    await expect(r.publishRace(w.client, STRANGER, { competitionId: made.competitionId })).rejects.toThrow(/organiser/);
+    await r.enterRace(w.client, ORG, runner(made.competitionId, made.distanceIds[0]!, { runnerName: 'Test Entry' }), { now: NOW });
+    await r.publishRace(w.client, ORG, { competitionId: made.competitionId });
+    expect(w.t.competitions!.get(made.competitionId)).toMatchObject({ visibility: 'public' });
+    await r.enterRace(w.client, RUNNER, runner(made.competitionId, made.distanceIds[0]!), { now: NOW });
+    await r.unpublishRace(w.client, ORG, { competitionId: made.competitionId });
+    expect(w.t.competitions!.get(made.competitionId)).toMatchObject({ visibility: 'private' });
+  });
+
+  it('paid entries go on sale only once the race is published', async () => {
+    const w = world();
+    const made = await r.createRace(w.client, ORG, { name: 'Paid Ride', sportId: SPORT, area: 'Lusaka', startsOn: '2026-12-06', distances: [dist('100 km', 100, 1, { price: 300 })] });
+    await expect(r.openRaceEntries(w.client, ORG, { competitionId: made.competitionId })).rejects.toThrow(/Publish the race/);
+    expect(waCalls).toHaveLength(0);
+  });
+
+  it('keeps the map centre on the race settings', async () => {
+    const w = await race();
+    await r.setRaceMapCentre(w.client, ORG, { competitionId: w.competitionId, lat: -15.4, lng: 28.31 });
+    expect((w.t.competitions!.get(w.competitionId)!['race_settings'] as { mapCentre: unknown }).mapCentre).toEqual({ lat: -15.4, lng: 28.31 });
+  });
+});
+
+describe('following roads (Google, capped)', () => {
+  const line = (n: number, step = 0.002): number[][] => Array.from({ length: n }, (_, i) => [-15.4 + i * step, 28.3]);
+  // Google's encoded polyline for two points, enough for the planner to join.
+  const POLY = '_p~iF~ps|U_ulLnnqC';
+
+  function google(opts: { roadsOk?: boolean } = {}) {
+    const calls: { url: string; body?: unknown }[] = [];
+    const f = (async (url: string, init?: { body?: string }) => {
+      calls.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
+      if (url.includes('roads.googleapis.com')) {
+        const path = decodeURIComponent(url.split('path=')[1]!.split('&')[0]!).split('|');
+        const snappedPoints = opts.roadsOk === false
+          ? [{ location: { latitude: -15.4, longitude: 28.3 }, originalIndex: 0 }, { location: { latitude: -10, longitude: 28.3 }, originalIndex: 1 }]
+          : path.map((p, i) => { const [a, b] = p.split(','); return { location: { latitude: Number(a), longitude: Number(b) + 0.0001 }, originalIndex: i }; });
+        return { ok: true, json: async () => ({ snappedPoints }) };
+      }
+      return { ok: true, json: async () => ({ routes: [{ polyline: { encodedPolyline: POLY } }] }) };
+    }) as unknown as typeof fetch;
+    return { calls, f };
+  }
+
+  it('joins taps with the Routes API, 12 points a request, and counts the use', async () => {
+    const w = await race();
+    const g = google();
+    const out = await r.snapRoute(w.client, ORG, { competitionId: w.competitionId, mode: 'tap', points: line(23) }, { fetch: g.f, key: 'k', now: NOW });
+    expect(out.points!.length).toBeGreaterThanOrEqual(2);
+    expect(g.calls).toHaveLength(2);
+    expect((g.calls[0]!.body as { intermediates: unknown[] }).intermediates).toHaveLength(10);
+    expect([...w.t.route_snap_usage!.values()][0]).toMatchObject({ routes_calls: 2, roads_calls: 0, user_id: ORG });
+  });
+
+  it('traces a drawn line with the Roads API, 100 points a request', async () => {
+    const w = await race();
+    const g = google();
+    const out = await r.snapRoute(w.client, ORG, { competitionId: w.competitionId, mode: 'stroke', points: line(150) }, { fetch: g.f, key: 'k', now: NOW });
+    expect(out.points!.length).toBeGreaterThan(100);
+    expect(g.calls.filter((c) => c.url.includes('roads.googleapis.com'))).toHaveLength(2);
+    expect([...w.t.route_snap_usage!.values()][0]).toMatchObject({ roads_calls: 2, routes_calls: 0 });
+  });
+
+  it('a drawn line the Roads API gets wrong is routed instead', async () => {
+    const w = await race();
+    const g = google({ roadsOk: false });
+    const out = await r.snapRoute(w.client, ORG, { competitionId: w.competitionId, mode: 'stroke', points: line(5) }, { fetch: g.f, key: 'k', now: NOW });
+    expect(out.points).not.toBeNull();
+    expect(g.calls.map((c) => (c.url.includes('roads') ? 'roads' : 'routes'))).toEqual(['roads', 'routes']);
+  });
+
+  it('stops at the daily cap per race, and starts again the next day', async () => {
+    const w = await race();
+    const g = google();
+    const day = '2026-11-20';
+    w.t.route_snap_usage!.set(`${day}:${w.competitionId}:${ORG}`, { day, race_id: w.competitionId, user_id: ORG, routes_calls: 150, roads_calls: 0 });
+    const out = await r.snapRoute(w.client, ORG, { competitionId: w.competitionId, mode: 'tap', points: line(2) }, { fetch: g.f, key: 'k', now: NOW });
+    expect(out).toMatchObject({ points: null, reason: 'cap' });
+    expect(g.calls).toHaveLength(0);
+    const tomorrow = await r.snapRoute(w.client, ORG, { competitionId: w.competitionId, mode: 'tap', points: line(2) }, { fetch: g.f, key: 'k', now: new Date('2026-11-21T08:00:00Z') });
+    expect(tomorrow.points).not.toBeNull();
+  });
+
+  it('stops at the per-person cap across races', async () => {
+    const w = await race();
+    const day = '2026-11-20';
+    w.t.route_snap_usage!.set(`${day}:other:${ORG}`, { day, race_id: 'other', user_id: ORG, routes_calls: 200, roads_calls: 100 });
+    const out = await r.snapRoute(w.client, ORG, { competitionId: w.competitionId, mode: 'tap', points: line(2) }, { fetch: google().f, key: 'k', now: NOW });
+    expect(out).toMatchObject({ points: null, reason: 'cap' });
+  });
+
+  it('only the organiser can use it, and no key means lines stay as drawn', async () => {
+    const w = await race();
+    await expect(r.snapRoute(w.client, STRANGER, { competitionId: w.competitionId, mode: 'tap', points: line(2) }, { fetch: google().f, key: 'k', now: NOW })).rejects.toThrow(/organiser/);
+    const out = await r.snapRoute(w.client, ORG, { competitionId: w.competitionId, mode: 'tap', points: line(2) }, { fetch: google().f, key: '', now: NOW });
+    expect(out).toMatchObject({ points: null, reason: 'unavailable' });
   });
 });

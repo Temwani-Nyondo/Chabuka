@@ -1,12 +1,11 @@
-import { useMemo, useState } from 'react';
-import { MapContainer, Marker, Polyline, TileLayer, useMapEvents } from 'react-leaflet';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { MapContainer, Marker, Polyline, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
-import { Download, MapPin, Redo2, Repeat, Route, Trash2, Undo2, Upload } from 'lucide-react';
-import { DEFAULT_MAP_CENTER, POI_LABELS, POI_TYPES, climb, parseRouteFile, routeLength, snapToRoute, toGpx } from '@chabuka/shared';
-import type { PoiType, RoutePoi, RoutePoint } from '@chabuka/shared';
+import { Download, MapPin, PenLine, Redo2, Repeat, Route, Trash2, Undo2, Upload } from 'lucide-react';
+import { DEFAULT_MAP_CENTER, POI_LABELS, climb, parseRouteFile, poiTypesFor, routeLength, snapToRoute, thinStroke, toGpx } from '@chabuka/shared';
+import type { PoiType, RaceDiscipline, RoutePoi, RoutePoint } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
-import { googleMapsKey } from '../lib/googleMaps';
 import { downloadText, snapToRoads } from '../lib/races';
 import type { RaceRoute } from '../lib/races';
 import ElevationChart from './ElevationChart';
@@ -14,25 +13,97 @@ import { FitBounds, KmLayer, POI_COLOURS, PoiLayer } from './RouteMap';
 import { Badge, Button, Card, Chip, ErrorNote, cx } from './ui';
 import 'leaflet/dist/leaflet.css';
 
-// Route planner for one race distance. Click the map to draw the course (straight lines, or following roads when that
-// is on), drag the dots to adjust, or upload a GPX file from Strava, Garmin or Komoot. Add water, medical, toilets and
-// other points; each gets its km along the course. The course is saved to the race and shown to runners.
+// Route planner for one race distance. Draw the course with a finger or mouse (Draw: the line is traced onto the
+// roads it follows), or tap point to point (straight, or following roads when that is on), drag the dots to adjust, or
+// upload a GPX file from Strava, Garmin or Komoot. Add water, medical, feed zones and other points; each gets its km
+// along the course. Road-following goes through the API, which holds the Google key and a daily cap.
 
 const anchorIcon = L.divIcon({ className: 'route-anchor', iconSize: [14, 14] });
 
 type Mode = 'draw' | PoiType;
 
-function ClickLayer({ onClick }: { onClick: (lat: number, lng: number) => void }) {
-  useMapEvents({ click: (e) => onClick(Math.round(e.latlng.lat * 1e6) / 1e6, Math.round(e.latlng.lng * 1e6) / 1e6) });
+function ClickLayer({ onClick, off }: { onClick: (lat: number, lng: number) => void; off: boolean }) {
+  useMapEvents({ click: (e) => { if (!off) onClick(Math.round(e.latlng.lat * 1e6) / 1e6, Math.round(e.latlng.lng * 1e6) / 1e6); } });
   return null;
 }
 
+/** Moves the map to the race's area when it is found after the map opened (and nothing is drawn yet). */
+function Recentre({ centre, empty }: { centre: { lat: number; lng: number } | null | undefined; empty: boolean }) {
+  const map = useMap();
+  useEffect(() => {
+    if (centre && empty) map.setView([centre.lat, centre.lng], map.getZoom());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [centre?.lat, centre?.lng]);
+  return null;
+}
+
+/**
+ * Freehand drawing: while active the map stops panning and a press-and-drag draws a line (shown live). On release the
+ * stroke is handed over. Pointer events cover mouse, pen and touch alike.
+ */
+function DrawLayer({ active, onStroke }: { active: boolean; onStroke: (points: RoutePoint[]) => void }) {
+  const map = useMap();
+  const [live, setLive] = useState<RoutePoint[]>([]);
+  const stroke = useRef<RoutePoint[] | null>(null);
+  const done = useRef(onStroke);
+  done.current = onStroke;
+  useEffect(() => {
+    if (!active) return;
+    const el = map.getContainer();
+    map.dragging.disable();
+    map.doubleClickZoom.disable();
+    map.touchZoom.disable();
+    const prevTouch = el.style.touchAction;
+    el.style.touchAction = 'none';
+    const at = (e: PointerEvent): RoutePoint => {
+      const ll = map.mouseEventToLatLng(e as unknown as MouseEvent);
+      return [ll.lat, ll.lng];
+    };
+    const down = (e: PointerEvent) => {
+      if ((e.target as HTMLElement).closest('.leaflet-control')) return;
+      stroke.current = [at(e)];
+      el.setPointerCapture(e.pointerId);
+      setLive(stroke.current);
+    };
+    const move = (e: PointerEvent) => {
+      if (!stroke.current) return;
+      stroke.current = [...stroke.current, at(e)];
+      setLive(stroke.current);
+    };
+    const up = () => {
+      const pts = stroke.current;
+      stroke.current = null;
+      setLive([]);
+      if (pts && pts.length >= 2) done.current(pts);
+    };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    return () => {
+      el.removeEventListener('pointerdown', down);
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      el.style.touchAction = prevTouch;
+      map.dragging.enable();
+      map.doubleClickZoom.enable();
+      map.touchZoom.enable();
+    };
+  }, [active, map]);
+  return live.length >= 2 ? <Polyline positions={live.map((p) => [p[0], p[1]] as [number, number])} pathOptions={{ color: '#F5A524', weight: 4, opacity: 0.85 }} /> : null;
+}
+
 export default function RoutePlanner({
+  raceId,
+  discipline,
   distance,
   initial,
   centre,
   onSaved,
 }: {
+  raceId: string;
+  discipline?: RaceDiscipline | null;
   distance: { id: string; name: string; distance_km: number; laps: number };
   initial: RaceRoute | null;
   centre?: { lat: number; lng: number } | null;
@@ -50,11 +121,11 @@ export default function RoutePlanner({
   const [pois, setPois] = useState<RoutePoi[]>(initial?.pois ?? []);
   const [roads, setRoads] = useState(false);
   const [mode, setMode] = useState<Mode>('draw');
+  const [freehand, setFreehand] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [fitKey, setFitKey] = useState(0);
-  const canRoads = !!googleMapsKey();
 
   const path = useMemo(() => segments.flat(), [segments]);
   const lapM = useMemo(() => routeLength(path), [path]);
@@ -71,14 +142,39 @@ export default function RoutePlanner({
   const segmentTo = async (from: RoutePoint | undefined, to: RoutePoint): Promise<RoutePoint[]> => {
     if (!from) return [to];
     if (!roads) return [to];
-    const snapped = await snapToRoads([from, to]);
-    if (!snapped) {
+    const r = await snapToRoads(token, raceId, 'tap', [from, to]);
+    if (!r.points) {
       setRoads(false);
-      setNotice('Following roads is not available right now, so the line is drawn straight.');
+      setNotice(r.message ?? 'Following roads is not available right now, so the line is drawn straight.');
       return [to];
     }
     setSource('roads');
-    return snapped.slice(1);
+    return r.points.slice(1);
+  };
+
+  // A drawn stroke: joined to the end of the course so far, traced onto the roads, added as one segment (Undo removes
+  // it whole). If road-following is unavailable or used up, the stroke is kept as drawn, lightly thinned.
+  const addStroke = async (raw: RoutePoint[]) => {
+    setError(null);
+    const from = anchors[anchors.length - 1];
+    const drawn = thinStroke(from ? [from, ...raw] : raw, 200);
+    if (drawn.length < 2) return;
+    setBusy(true);
+    const r = await snapToRoads(token, raceId, 'stroke', drawn);
+    setBusy(false);
+    let seg: RoutePoint[];
+    if (r.points) {
+      setSource('roads');
+      seg = r.points;
+    } else {
+      setNotice(r.message);
+      seg = thinStroke(from ? [from, ...raw] : raw, 25);
+    }
+    if (from) seg = seg.slice(1);
+    if (seg.length === 0) return;
+    setAnchors((a) => [...a, seg[seg.length - 1]!]);
+    setSegments((s) => [...s, seg]);
+    setRedo([]);
   };
 
   const addPoint = async (lat: number, lng: number) => {
@@ -195,17 +291,20 @@ export default function RoutePlanner({
           </label>
           <Button size="sm" icon={<Download size={15} />} disabled={path.length < 2} onClick={() => downloadText(`${distance.name}.gpx`, toGpx(distance.name, path, pois))}>Download</Button>
           <Button size="sm" variant="danger" icon={<Trash2 size={15} />} onClick={clear} disabled={path.length === 0 && pois.length === 0}>Clear</Button>
-          {canRoads ? (
-            <label className="ml-auto inline-flex items-center gap-2 text-[13px] font-semibold">
-              <input type="checkbox" checked={roads} onChange={(e) => setRoads(e.target.checked)} className="h-4 w-4" />
-              Follow roads
-            </label>
-          ) : null}
+          <Button size="sm" variant={freehand ? 'primary' : undefined} icon={<PenLine size={15} />} onClick={() => { setFreehand((f) => !f); setMode('draw'); }} aria-pressed={freehand}>
+            {freehand ? 'Drawing' : 'Draw'}
+          </Button>
+          <label className="ml-auto inline-flex items-center gap-2 text-[13px] font-semibold">
+            <input type="checkbox" checked={roads} onChange={(e) => setRoads(e.target.checked)} className="h-4 w-4" />
+            Taps follow roads
+          </label>
         </div>
         <div className={cx('relative overflow-hidden rounded-2xl border border-line', mode !== 'draw' && 'ring-2 ring-[var(--hl-text)]')} style={{ height: 'min(62vh, 520px)' }}>
           <MapContainer center={start} zoom={14} style={{ height: '100%', width: '100%' }}>
             <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <ClickLayer onClick={(lat, lng) => void addPoint(lat, lng)} />
+            <ClickLayer off={freehand && mode === 'draw'} onClick={(lat, lng) => void addPoint(lat, lng)} />
+            <DrawLayer active={freehand && mode === 'draw' && !busy} onStroke={(pts) => void addStroke(pts)} />
+            <Recentre centre={centre} empty={path.length === 0} />
             {path.length >= 2 ? <Polyline positions={path.map((p) => [p[0], p[1]] as [number, number])} pathOptions={{ color: '#0B6B3A', weight: 5 }} /> : null}
             {anchors.map((a, i) => i < locked ? null : (
               <Marker
@@ -223,8 +322,10 @@ export default function RoutePlanner({
           {busy ? <span className="absolute right-3 top-3 z-[1000] rounded-full bg-surface px-3 py-1 text-[12px] font-bold shadow">Working…</span> : null}
           {mode !== 'draw' ? (
             <span className="absolute left-3 top-3 z-[1000] rounded-full bg-hl px-3 py-1 text-[12px] font-bold text-hl-text">Tap the map to place: {POI_LABELS[mode]}</span>
+          ) : freehand ? (
+            <span className="absolute left-3 top-3 z-[1000] rounded-full bg-surface px-3 py-1 text-[12px] font-bold shadow">Drag along the roads you want. It follows them when you let go. Tap Drawing to move the map.</span>
           ) : path.length === 0 ? (
-            <span className="absolute left-3 top-3 z-[1000] rounded-full bg-surface px-3 py-1 text-[12px] font-bold shadow">Tap the map at the start line, then along the course</span>
+            <span className="absolute left-3 top-3 z-[1000] rounded-full bg-surface px-3 py-1 text-[12px] font-bold shadow">Tap Draw and trace the course, or tap the map at the start line, then along the course</span>
           ) : null}
         </div>
       </div>
@@ -243,9 +344,9 @@ export default function RoutePlanner({
         <Card className="flex flex-col gap-2 p-3.5">
           <span className="inline-flex items-center gap-1.5 text-[13px] font-bold"><MapPin size={15} />Add to the course</span>
           <div className="flex flex-wrap gap-1.5">
-            {POI_TYPES.map((t) => (
+            {poiTypesFor(discipline).map((t) => (
               <Chip key={t} on={mode === t} onClick={() => setMode(mode === t ? 'draw' : t)}>
-                <span className="mr-1 inline-block h-2.5 w-2.5 rounded-full" style={{ background: POI_COLOURS[t] }} />
+                <span className="mr-1 inline-block h-2.5 w-2.5 rounded-full ring-1 ring-white/40" style={{ background: POI_COLOURS[t] }} />
                 {POI_LABELS[t]}
               </Chip>
             ))}
@@ -254,7 +355,7 @@ export default function RoutePlanner({
             <ul className="m-0 flex list-none flex-col p-0">
               {pois.map((p, i) => (
                 <li key={`${p.type}-${i}`} className="flex items-center gap-2 border-line py-1.5 text-[13px] [&+&]:border-t">
-                  <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: POI_COLOURS[p.type] }} />
+                  <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/40" style={{ background: POI_COLOURS[p.type] }} />
                   <span className="flex-1">{POI_LABELS[p.type]}</span>
                   <span className="text-muted">km {p.km}</span>
                   <button type="button" className="cursor-pointer border-0 bg-transparent p-1 text-muted" aria-label={`Remove ${POI_LABELS[p.type]}`} onClick={() => setPois((l) => l.filter((_, j) => j !== i))}>

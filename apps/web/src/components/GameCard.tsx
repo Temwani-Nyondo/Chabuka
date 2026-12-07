@@ -22,7 +22,9 @@ const BACKDROPS: [RegExp, string][] = [
   [/netball/i, '/sports/netball.jpg'],
   [/padel/i, '/sports/padel.jpg'],
   [/tennis/i, '/sports/tennis.jpg'],
-  [/hik|trail|run|walk|marathon|cycl/i, '/sports/trail.jpg'],
+  [/cycl|bike/i, '/sports/road-cycling.jpg'],
+  [/hik|trail/i, '/sports/trail.jpg'],
+  [/run|walk|marathon/i, '/sports/road-run.jpg'],
 ];
 export function sportBackdrop(name: string | null | undefined, format?: string | null): string {
   const key = `${format ?? ''} ${name ?? ''}`;

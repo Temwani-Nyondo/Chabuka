@@ -2277,6 +2277,14 @@ export async function runAction(
       return races.removeDistance(privilegedClient(db), userId, body);
     case 'save_route':
       return races.saveRoute(privilegedClient(db), userId, body);
+    case 'snap_route':
+      return races.snapRoute(privilegedClient(db), userId, body);
+    case 'publish_race':
+      return races.publishRace(privilegedClient(db), userId, body);
+    case 'unpublish_race':
+      return races.unpublishRace(privilegedClient(db), userId, body);
+    case 'set_race_map_centre':
+      return races.setRaceMapCentre(privilegedClient(db), userId, body);
     case 'open_race_entries':
       return races.openRaceEntries(privilegedClient(db), userId, body);
     case 'enter_race':

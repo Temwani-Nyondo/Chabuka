@@ -1,11 +1,12 @@
-// A still map of a race route for posters: muted street tiles (CARTO "light", OpenStreetMap data) stitched on a canvas,
-// with a projector so the route and its points can be drawn on top in the poster's SVG. Credit as the terms require.
+// A still map of a race route for posters: OpenStreetMap street tiles stitched on a canvas, then faded (mostly
+// desaturated and washed pale) so the route and its points, drawn on top in the poster's SVG, stand out. OpenStreetMap
+// data and tiles may be used in a saved image with the credit below. (CARTO's tiles, used before, now need a paid key.)
 
 import type { RoutePoint, RoutePoi } from '@chabuka/shared';
 
 const TILE = 256;
-const tileUrl = (z: number, x: number, y: number) => `https://${'abcd'[(x + y) % 4]}.basemaps.cartocdn.com/light_all/${z}/${x}/${y}.png`;
-export const MAP_CREDIT = '© OpenStreetMap contributors © CARTO';
+const tileUrl = (z: number, x: number, y: number) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+export const MAP_CREDIT = '© OpenStreetMap contributors';
 
 function world(lat: number, lng: number, z: number) {
   const scale = TILE * 2 ** z;
@@ -64,6 +65,15 @@ export async function buildRouteMap(points: RoutePoint[], pois: RoutePoi[], widt
     }
   }
   await Promise.all(tiles);
+  // Fade the street map: take most of the colour out, then wash it pale.
+  ctx.globalCompositeOperation = 'saturation';
+  ctx.globalAlpha = 0.75;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, width, height);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = 'rgba(248, 248, 245, 0.5)';
+  ctx.fillRect(0, 0, width, height);
   const at = (lat: number, lng: number): [number, number] => {
     const p = world(lat, lng, z);
     return [Math.round((p.x - left) * 10) / 10, Math.round((p.y - top) * 10) / 10];

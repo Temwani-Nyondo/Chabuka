@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  POSTER_SCHEMES,
+  chunkPath,
+  defaultScheme,
+  poiTypesFor,
+  thinStroke,
   ageGroup,
   ageOn,
   climb,
@@ -191,5 +196,44 @@ describe('cycling races', () => {
     expect(speed(null, 100)).toBe('');
     expect(raceWords('ride').tempo(3600, 30)).toBe('30.0 km/h');
     expect(RIDE_PRESETS.map((p) => p.km)).toContain(100);
+  });
+});
+
+describe('drawing a course by hand', () => {
+  it('thins a drawn stroke to points about the gap apart, keeping both ends', () => {
+    const stroke = Array.from({ length: 200 }, (_, i) => [-15.4 + i * 0.0001, 28.3] as [number, number]); // ~11 m apart
+    const thin = thinStroke(stroke, 200);
+    expect(thin[0]).toEqual([-15.4, 28.3]);
+    expect(thin[thin.length - 1]![0]).toBeCloseTo(-15.4 + 199 * 0.0001, 6);
+    expect(thin.length).toBeGreaterThan(8);
+    expect(thin.length).toBeLessThan(13);
+    for (let i = 1; i < thin.length - 1; i += 1) expect(haversine(thin[i - 1]!, thin[i]!)).toBeGreaterThanOrEqual(200);
+  });
+
+  it('splits a long line into overlapping batches for the routing service', () => {
+    const pts = Array.from({ length: 23 }, (_, i) => i);
+    const parts = chunkPath(pts, 12);
+    expect(parts).toEqual([pts.slice(0, 12), pts.slice(11, 23)]);
+    expect(chunkPath([1, 2, 3], 12)).toEqual([[1, 2, 3]]);
+  });
+
+  it('offers the markers that suit the discipline', () => {
+    expect(poiTypesFor('ride')).toContain('feed');
+    expect(poiTypesFor('ride')).toContain('mechanic');
+    expect(poiTypesFor('ride')).not.toContain('sponge');
+    expect(poiTypesFor('run')).toContain('sponge');
+    expect(poiTypesFor('run')).not.toContain('mechanic');
+  });
+});
+
+describe('poster colour schemes', () => {
+  it('every scheme has two valid colours, and rides and runs get their own default', () => {
+    for (const sc of POSTER_SCHEMES) {
+      expect(sc.primary).toMatch(/^#[0-9A-F]{6}$/i);
+      expect(sc.accent).toMatch(/^#[0-9A-F]{6}$/i);
+    }
+    expect(defaultScheme('ride').key).toBe('road');
+    expect(defaultScheme('run').key).toBe('chabuka');
+    expect(defaultScheme(null).key).toBe('chabuka');
   });
 });

@@ -17,7 +17,7 @@ import {
   Swords,
   Trophy,
   Flag,
-  Footprints,
+  Route as RouteIcon,
   Users,
   Volleyball,
   LogOut,
@@ -230,7 +230,7 @@ export default function AppShell() {
             <CreateGroup label="Organise">
               <CreateItem icon={<Shield size={20} />} title="Start a team" sub="Squad, captains and fixtures" onClick={() => setMode('team')} />
               <CreateItem icon={<Trophy size={20} />} title="Run a league or tournament" sub="Entries, fixtures and a live table" onClick={() => go('/competitions/new')} />
-              <CreateItem icon={<Footprints size={20} />} title="Organise a race" sub="Marathons, fun runs, a mapped course and results" onClick={() => go('/races/new')} />
+              <CreateItem icon={<RouteIcon size={20} />} title="Organise a race or ride" sub="Runs, rides and fun runs: a mapped course and results" onClick={() => go('/races/new')} />
               <CreateItem icon={<CircleDot size={20} />} title="Pool and billiards" sub="Challenge a player or run a tournament, with rankings" onClick={() => go('/pool')} />
           <CreateItem icon={<Flag size={20} />} title="Organise a golf day" sub="Flights, tee times, live Stableford or stroke play scores" onClick={() => go('/golf/new')} />
               <CreateItem icon={<Users size={20} />} title="Start a circle" sub="A channel for a sport and a place" onClick={() => go('/circles?create=1')} />

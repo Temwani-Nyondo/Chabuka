@@ -30,7 +30,7 @@ interface DistanceDraft {
 const STEPS = ['Race', 'Distances', 'Details', 'Registration', 'Review'];
 
 const DEFAULT_RUN_WAIVER =
-  'I am fit to take part and take part at my own risk. I agree to follow the marshals and the race rules, and I allow the organiser to use photos taken on the day.';
+  'I am fit to take part, and I do so at my own risk. I agree to follow the marshals and the race rules, and I allow the organiser to use photos taken on the day.';
 
 type Preset = (typeof RACE_PRESETS)[number] | (typeof RIDE_PRESETS)[number];
 
@@ -269,7 +269,7 @@ export default function RaceCreatePage() {
         </div>
       ) : null}
 
-      {step === 2 ? <EventDetailsFields value={details} onChange={setDetails} category={category} folder={`competitions/new-${profile?.id ?? 'me'}`} /> : null}
+      {step === 2 ? <EventDetailsFields value={details} onChange={setDetails} category={category} folder={`competitions/new-${profile?.id ?? 'me'}`} perDistancePrices /> : null}
 
       {step === 3 ? (
         <div className="flex flex-col gap-4">
@@ -316,7 +316,7 @@ export default function RaceCreatePage() {
         <Card className="flex flex-col gap-2 p-4 text-[14px]">
           <strong className="text-[17px]">{name || 'Untitled race'}</strong>
           <span className="text-muted">
-            {date} · {area} · {CATEGORY_LABELS[category]}
+            {date ? new Date(`${date}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : ''} · {area} · {CATEGORY_LABELS[category]}
           </span>
           {distances.map((d, i) => (
             <div key={i} className="flex items-center justify-between border-t border-line pt-2">
