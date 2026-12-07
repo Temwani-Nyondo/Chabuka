@@ -39,6 +39,7 @@ import ScoreboardButton from '../components/scoreboard/ScoreboardButton';
 import { AvailabilityCard, LineupsPanel } from '../components/MatchDay';
 import SeriesPanel from '../components/SeriesPanel';
 import { ShareInvite } from '../components/ShareInvite';
+import ShareToCircle from '../components/ShareToCircle';
 import { dayLabel, placeLabel, sportBackdrop, sportLabel, statusBadge, timeLabel } from '../components/GameCard';
 import {
   Avatar,
@@ -296,6 +297,12 @@ export default function GamePage() {
             </span>
             <ShareInvite matchId={match.id} canNotify={isOrganiser || isParticipant} size="sm" variant={isOrganiser ? 'primary' : 'secondary'} />
           </Card>
+        ) : null}
+        {/* Not in a circle yet: its organiser or a player can post it into one of their circles. */}
+        {!match.circle_id && !cancelled && (isOrganiser || isParticipant) && token ? (
+          <div className="flex justify-end">
+            <ShareToCircle matchId={match.id} token={token} onDone={() => void reload()} />
+          </div>
         ) : null}
         {cancelled ? (
           <Card className="border-live p-3.5 text-[14px]">

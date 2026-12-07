@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, Download, Flag, HandHeart, MapPin, Search, Timer, Upload, Users } from 'lucide-react';
-import { CATEGORY_LABELS, POI_LABELS, RESULT_STATUS_LABELS, formatDuration, pace, parseResultsCsv, toGpx, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
+import { CATEGORY_LABELS, POI_LABELS, packLine, RESULT_STATUS_LABELS, formatDuration, pace, parseResultsCsv, toGpx, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import type { CompetitionCategory, CsvResultRow } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
@@ -15,6 +15,7 @@ import { EventDetailsFields, SponsorManager, detailsToInput, emptyDetails } from
 import type { EventDetails } from '../components/CompetitionForms';
 import { Badge, Button, ButtonLink, Card, Chip, EmptyState, ErrorNote, ListRow, Section, Segmented, Skeleton, StatTile, cx } from '../components/ui';
 import PublishToCircle from '../components/PublishToCircle';
+import { RaceDayEditor, RaceDayPanel } from '../components/RaceDay';
 import { fieldCls } from '../components/CompetitionForms';
 
 // A race: the event page runners see (distances, course maps, start list, results) and, for the organiser, everything
@@ -171,9 +172,11 @@ function Overview({ view }: { view: RaceView }) {
               );
             })}
           </Card>
-          {settings.packCollection ? <p className="m-0 text-[13px] text-muted">Race-pack collection: {settings.packCollection}</p> : null}
+          {packLine(settings) ? <p className="m-0 text-[13px] text-muted">Race-pack collection: {packLine(settings)}</p> : null}
         </Section>
       ) : null}
+
+      <RaceDayPanel view={view} />
 
       <Section title="Distances">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -624,6 +627,7 @@ function SalesStaff({ view, token, act, reload }: { view: RaceView; token: strin
   const paid = view.distances.filter((d) => d.price > 0);
   return (
     <div className="flex flex-col gap-5">
+      <RaceDayEditor view={view} token={token} onSaved={() => void reload()} />
       <Section title="Paid entry">
         <Card className="flex flex-col gap-2 p-4 text-[14px]">
           {paid.length === 0 ? (

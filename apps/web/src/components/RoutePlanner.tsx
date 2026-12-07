@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { MapContainer, Marker, Polyline, TileLayer, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { Download, MapPin, Redo2, Repeat, Route, Trash2, Undo2, Upload } from 'lucide-react';
-import { DEFAULT_MAP_CENTER, POI_LABELS, POI_TYPES, climb, parseGpx, routeLength, snapToRoute, toGpx } from '@chabuka/shared';
+import { DEFAULT_MAP_CENTER, POI_LABELS, POI_TYPES, climb, parseRouteFile, routeLength, snapToRoute, toGpx } from '@chabuka/shared';
 import type { PoiType, RoutePoi, RoutePoint } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
@@ -153,7 +153,7 @@ export default function RoutePlanner({
   const onGpx = async (file: File) => {
     setError(null);
     try {
-      const { points } = parseGpx(await file.text());
+      const { points } = parseRouteFile(await file.text());
       setSegments([points]);
       setAnchors([points[points.length - 1]!]);
       setLocked(1);
@@ -190,8 +190,8 @@ export default function RoutePlanner({
           <Button size="sm" icon={<Repeat size={15} />} onClick={() => void closeLoop()} disabled={path.length < 2}>Close loop</Button>
           <Button size="sm" icon={<Route size={15} />} onClick={reverse} disabled={path.length < 2}>Reverse</Button>
           <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 text-[13px] font-bold hover:bg-surface-2">
-            <Upload size={15} /> GPX
-            <input type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void onGpx(f); }} />
+            <Upload size={15} /> GPX or KML
+            <input type="file" accept=".gpx,.kml,application/gpx+xml,application/vnd.google-earth.kml+xml,application/xml,text/xml" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void onGpx(f); }} />
           </label>
           <Button size="sm" icon={<Download size={15} />} disabled={path.length < 2} onClick={() => downloadText(`${distance.name}.gpx`, toGpx(distance.name, path, pois))}>Download</Button>
           <Button size="sm" variant="danger" icon={<Trash2 size={15} />} onClick={clear} disabled={path.length === 0 && pois.length === 0}>Clear</Button>

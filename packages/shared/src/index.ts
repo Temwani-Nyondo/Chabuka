@@ -772,8 +772,38 @@ export const circleSchema = z.object({
   photo_url: z.string().url().nullable().optional(),
   cover_url: z.string().url().nullable().optional(),
   created_by: z.string().uuid(),
+  archived_at: z.string().nullable().optional(),
+  whatsapp_url: z.string().nullable().optional(),
+  privacy: z.enum(['public', 'private', 'invite_only']).default('public').optional(),
+  rules: z.array(z.string()).default([]).optional(),
+  welcome: z.string().nullable().optional(),
+  category: z.string().nullable().optional(),
 });
 export type Circle = z.infer<typeof circleSchema>;
+
+/** Who can join: anyone (public), by request (private), or only with an invite or invite link (invite_only). */
+export const CIRCLE_PRIVACY = ['public', 'private', 'invite_only'] as const;
+export type CirclePrivacy = (typeof CIRCLE_PRIVACY)[number];
+export const CIRCLE_PRIVACY_LABEL: Record<CirclePrivacy, string> = {
+  public: 'Public: anyone can join',
+  private: 'Private: people ask, admins let them in',
+  invite_only: 'Invite only: by invite or invite link',
+};
+/** Discover categories. */
+export const CIRCLE_CATEGORIES = ['Social games', 'Training', 'Competitive', 'Running', 'Fitness', 'Community', 'Workplace', 'Neighbourhood'] as const;
+/** Rules a creator can tap to add. */
+export const SUGGESTED_CIRCLE_RULES = [
+  'Be respectful on and off the pitch.',
+  'Show up when you say you will, or drop out early.',
+  'No hate speech, harassment or bullying.',
+  'Keep posts about the sport and the circle.',
+  'No selling or spam.',
+  'Pay your share of pitch costs on time.',
+] as const;
+
+const circleRulesSchema = z.array(z.string().trim().min(1).max(200)).max(10);
+const circleWelcomeSchema = z.string().trim().max(500);
+const circleCategorySchema = z.string().trim().max(40);
 
 export const createCircleSchema = z.object({
   name: z.string().trim().min(1, 'Circle name is required').max(80),
@@ -785,6 +815,10 @@ export const createCircleSchema = z.object({
   levels: z.array(levelSchema).max(3).default([]),
   photoUrl: z.string().url().max(2000).nullable().optional(),
   coverUrl: z.string().url().max(2000).nullable().optional(),
+  privacy: z.enum(CIRCLE_PRIVACY).default('public'),
+  rules: circleRulesSchema.default([]),
+  welcome: circleWelcomeSchema.optional(),
+  category: circleCategorySchema.optional(),
 });
 export type CreateCircleInput = z.infer<typeof createCircleSchema>;
 
@@ -795,6 +829,18 @@ export const updateCircleSchema = z.object({
   area: z.string().trim().max(80).optional(),
   photoUrl: z.string().url().max(2000).nullable().optional(),
   coverUrl: z.string().url().max(2000).nullable().optional(),
+  /** The circle's WhatsApp community or group link, where its conversation happens. Members only see it. */
+  whatsappUrl: z
+    .string()
+    .trim()
+    .regex(/^https:\/\/(chat\.whatsapp\.com|wa\.me|whatsapp\.com\/channel)\//, 'Paste the WhatsApp invite link (https://chat.whatsapp.com/...)')
+    .max(300)
+    .nullable()
+    .optional(),
+  privacy: z.enum(CIRCLE_PRIVACY).optional(),
+  rules: circleRulesSchema.optional(),
+  welcome: circleWelcomeSchema.nullable().optional(),
+  category: circleCategorySchema.nullable().optional(),
 });
 export type UpdateCircleInput = z.infer<typeof updateCircleSchema>;
 
@@ -1234,9 +1280,10 @@ export interface InvitePreview {
   valid: boolean;
   /** Why it can't be used: revoked, expired, used, or not_found. */
   reason?: 'revoked' | 'expired' | 'used' | 'not_found';
-  kind: 'platform' | 'team' | 'match';
+  kind: 'platform' | 'team' | 'match' | 'circle';
   inviter: { firstName: string; avatarUrl: string | null } | null;
   team?: { id: string; name: string } | null;
+  circle?: { id: string; name: string; description: string | null; sport: string | null; area: string | null; photoUrl: string | null; members: number; upcomingGames: number } | null;
   game?: {
     id: string;
     title: string;

@@ -237,3 +237,25 @@ export async function orgPageHtml(svc: SupabaseClient, id: string, fetcher: type
     return html;
   }
 }
+
+// --- invite link previews (/i/:code) ----------------------------------------------------------------------------------
+/** A shared invite (a circle or a game) shows its name in the WhatsApp card. Nothing beyond what the invite page shows. */
+export async function invitePageHtml(svc: SupabaseClient, code: string, fetcher: typeof fetch = fetch): Promise<string> {
+  const html = await appIndexHtml(fetcher);
+  try {
+    const { invitePreview } = await import('./invites.js');
+    const p = await invitePreview(svc, code);
+    if (!p.valid) return html;
+    const who = p.inviter?.firstName ? `${p.inviter.firstName} invited you` : 'You are invited';
+    if (p.kind === 'circle' && p.circle) {
+      const about = p.circle.description ? (p.circle.description.length > 140 ? `${p.circle.description.slice(0, 137)}...` : p.circle.description) : null;
+      return withEventMeta(html, { title: `Join ${p.circle.name} on Chabuka`, description: [`${who} to ${p.circle.name}.`, about].filter(Boolean).join(' '), image: p.circle.photoUrl, url: `${APP_URL()}/i/${code}` });
+    }
+    if (p.kind === 'match' && p.game) {
+      return withEventMeta(html, { title: `${p.game.title} | Chabuka`, description: `${who} to a game${p.game.area ? ` in ${p.game.area}` : ''}. Tap to join.`, image: null, url: `${APP_URL()}/i/${code}` });
+    }
+    return withEventMeta(html, { title: 'Join me on Chabuka', description: `${who} to Chabuka: find games, teams and places to play near you.`, image: null, url: `${APP_URL()}/i/${code}` });
+  } catch {
+    return html;
+  }
+}

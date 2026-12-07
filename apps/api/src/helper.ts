@@ -1070,6 +1070,7 @@ const TOOL_GROUPS: { words: RegExp; tools: string[] }[] = [
   { words: /\b(season|zone|term|association|qualif\w*|progress\w*|eligib\w*|registration fee)\b/i, tools: ['season'] },
   { words: /\b(pool|billiard\w*|snooker|8[- ]?ball|9[- ]?ball|blackball|frames?|cue)\b/i, tools: ['pool'] },
   { words: /\b(tournament|league|cup|fixture|competition|knockout|draw|organi[sz]e)\w*/i, tools: ['tournaments'] },
+  { words: /\b(circles?|community|whatsapp group|invite link)\b/i, tools: ['circles'] },
   { words: /\b(cause|charity|donat\w*|fundrais\w*|sponsor\w*|spectator\w*|tickets?|impact|report|poster|public page|awareness|book the (?:venue|ground|pitch))\b/i, tools: ['cause_events', 'tournaments'] },
   // "What have I got on this week?": the schedule and brief are core tools, so this group only marks the message as
   // understood instead of falling back to every tool.

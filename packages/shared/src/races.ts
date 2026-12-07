@@ -233,6 +233,54 @@ export function parseGpx(xml: string): { name: string | null; points: RoutePoint
   return { name, points: simple };
 }
 
+/**
+ * A route from a KML file (Google Earth, Google My Maps): the longest LineString, or a gx:Track. KML lists coordinates
+ * as "lng,lat[,ele]", the other way round from GPX.
+ */
+export function parseKml(xml: string): { name: string | null; points: RoutePoint[] } {
+  if (typeof xml !== 'string' || xml.length === 0) throw new Error('That file is empty.');
+  if (xml.length > 15_000_000) throw new Error('That file is too big (15 MB at most).');
+  if (!/<kml[\s>]/i.test(xml)) throw new Error('That is not a KML file.');
+  const name = /<name>\s*(?:<!\[CDATA\[)?([^<\]]{1,120})/i.exec(xml)?.[1]?.trim() ?? null;
+  const lines: RoutePoint[][] = [];
+  const coordRe = /<coordinates>([\s\S]*?)<\/coordinates>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = coordRe.exec(xml))) {
+    const pts: RoutePoint[] = [];
+    for (const tuple of (m[1] ?? '').trim().split(/\s+/)) {
+      const [lng, lat, ele] = tuple.split(',').map(Number);
+      if (lat === undefined || lng === undefined || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+      pts.push(ele !== undefined && Number.isFinite(ele) ? [lat, lng, Math.round(ele * 10) / 10] : [lat, lng]);
+    }
+    if (pts.length >= 2) lines.push(pts);
+  }
+  // gx:Track: <gx:coord>lng lat ele</gx:coord>
+  const track: RoutePoint[] = [];
+  const gxRe = /<gx:coord>\s*([-\d.eE+]+)\s+([-\d.eE+]+)(?:\s+([-\d.eE+]+))?\s*<\/gx:coord>/gi;
+  while ((m = gxRe.exec(xml)) && track.length < 200_000) {
+    const lng = Number(m[1]);
+    const lat = Number(m[2]);
+    const ele = m[3] !== undefined ? Number(m[3]) : NaN;
+    if (Number.isFinite(lat) && Number.isFinite(lng)) track.push(Number.isFinite(ele) ? [lat, lng, ele] : [lat, lng]);
+  }
+  if (track.length >= 2) lines.push(track);
+  if (!lines.length) throw new Error('No route found in that file.');
+  const points = lines.sort((a, b) => b.length - a.length)[0]!;
+  if (points.length <= MAX_ROUTE_POINTS) return { name, points };
+  let tol = 2;
+  let simple = simplify(points, tol);
+  while (simple.length > MAX_ROUTE_POINTS && tol < 200) {
+    tol *= 2;
+    simple = simplify(points, tol);
+  }
+  return { name, points: simple };
+}
+
+/** GPX or KML, decided by what is in the file. */
+export function parseRouteFile(text: string): { name: string | null; points: RoutePoint[] } {
+  return /<kml[\s>]/i.test(text) ? parseKml(text) : parseGpx(text);
+}
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 export function toGpx(name: string, points: RoutePoint[], pois: RoutePoi[] = []): string {
@@ -491,9 +539,44 @@ export const raceSettingsSchema = z.object({
   ageBands: z.array(z.object({ label: z.string().trim().min(1).max(20), min: z.number().int().min(0), max: z.number().int().max(150) })).max(20).default(DEFAULT_AGE_BANDS),
   waves: z.array(z.object({ label: z.string().trim().min(1).max(30), maxMinutes: z.number().int().min(1).nullable() })).max(12).default([]),
   tshirts: z.boolean().default(true),
+  /** Free-text pack note (older races). New races use `pack` below. */
   packCollection: z.string().trim().max(500).default(''),
+  /** Race-pack collection: its own day, time window and place. */
+  pack: z
+    .object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      from: z.string().regex(/^\d{2}:\d{2}$/),
+      to: z.string().regex(/^\d{2}:\d{2}$/),
+      place: z.string().trim().min(1).max(120),
+      note: z.string().trim().max(300).optional(),
+    })
+    .nullable()
+    .optional(),
+  /** Race day: when the gates open (HH:MM, race day) and how late a runner may still start. */
+  gatesOpenAt: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  lateStartMinutes: z.number().int().min(1).max(120).nullable().optional(),
+  /** An organiser's own designed route map, per distance id (used instead of the drawn map on the race page and poster). */
+  routeImages: z.record(z.string().uuid(), z.string().url().max(500)).optional(),
+  /** The race's look on its posters and page. */
+  brand: z
+    .object({
+      primary: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+      accent: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+      logoUrl: z.string().url().max(500).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 export type RaceSettings = z.infer<typeof raceSettingsSchema>;
+
+/** One line for the pack collection: structured if set, else the old free text. */
+export function packLine(s: Pick<RaceSettings, 'pack' | 'packCollection'>): string | null {
+  if (s.pack) {
+    const d = new Date(`${s.pack.date}T12:00:00+02:00`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Lusaka' });
+    return `${d}, ${s.pack.from} to ${s.pack.to}, ${s.pack.place}${s.pack.note ? `. ${s.pack.note}` : ''}`;
+  }
+  return s.packCollection ? s.packCollection : null;
+}
 
 export const createRaceSchema = z.object({
   name: z.string().trim().min(1, 'Name the race').max(80),

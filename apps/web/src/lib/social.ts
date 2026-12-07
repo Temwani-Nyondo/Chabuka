@@ -12,6 +12,11 @@ export interface CircleSummary {
   /** Set when the viewer runs this circle. */
   role?: 'owner' | 'admin' | null;
   removed: boolean;
+  moderator?: boolean;
+  requested?: boolean;
+  invited?: boolean;
+  /** Posts in the last 30 days (Trending). */
+  activity?: number;
   notify: NotifyLevel | null;
   unread: number;
   last: { body: string; at: string; kind: string } | null;
@@ -20,6 +25,11 @@ export interface CircleSummary {
 export interface CircleView {
   circle: Circle;
   role: 'owner' | 'admin' | null;
+  /** Moderators remove posts and members, ban, and answer join requests. */
+  moderator?: boolean;
+  requested?: boolean;
+  invited?: boolean;
+  requestCount?: number;
   isMember: boolean;
   removed: boolean;
   notify: NotifyLevel;
@@ -29,6 +39,11 @@ export interface CircleView {
   pinnedPostId: string | null;
   games: { id: string; title: string; starts_at: string; status: string; venue_name: string | null; area: string | null }[];
   events: { id: string; name: string; kind: string; starts_on: string; status: string; banner_url: string | null }[];
+  teams?: { id: string; name: string; logoUrl: string | null }[];
+  results?: { type: 'match' | 'fixture'; id: string; title: string; at: string; home: string | null; away: string | null; homeScore: number | null; awayScore: number | null }[];
+  myTeamsToAdd?: { id: string; name: string }[];
+  whatsappUrl?: string | null;
+  archived?: boolean;
 }
 
 export interface CirclePost {
@@ -107,7 +122,7 @@ async function get<T>(path: string, token: string, fallback: string): Promise<T>
   return data as T;
 }
 
-export const fetchCircleList = (token: string) => get<{ yours: CircleSummary[]; discover: CircleSummary[] }>('/api/circles', token, 'Could not load circles.');
+export const fetchCircleList = (token: string) => get<{ yours: CircleSummary[]; discover: CircleSummary[]; trending?: CircleSummary[] }>('/api/circles', token, 'Could not load circles.');
 export const fetchCircleView = (token: string, id: string) => get<CircleView>(`/api/circles/${id}`, token, 'Could not load the circle.');
 export const fetchCirclePosts = (token: string, id: string, before?: string) =>
   get<{ posts: CirclePost[]; hasMore: boolean }>(`/api/circles/${id}/posts${before ? `?before=${encodeURIComponent(before)}` : ''}`, token, 'Could not load posts.');

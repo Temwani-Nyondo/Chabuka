@@ -31,6 +31,7 @@ function world() {
     'circles', 'circle_members', 'circle_admins', 'circle_posts', 'circle_poll_votes', 'post_reactions', 'creator_profiles', 'creator_posts',
     'user_follows', 'follows', 'profiles', 'blocks', 'team_members', 'match_participants', 'race_entries', 'user_sports', 'sports', 'teams',
     'matches', 'race_results', 'race_distances', 'competitions', 'announcements', 'fixtures', 'platform_admins', 'player_stats',
+    'circle_join_requests', 'circle_invites', 'circle_moderators',
   ];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(tables.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (r: Row) => string> = {
@@ -43,6 +44,9 @@ function world() {
     team_members: (r) => `${String(r['team_id'])}:${String(r['user_id'])}`,
     blocks: (r) => `${String(r['blocker_id'])}:${String(r['blocked_user_id'])}`,
     platform_admins: (r) => String(r['user_id']),
+    circle_join_requests: (r) => `${String(r['circle_id'])}:${String(r['user_id'])}`,
+    circle_invites: (r) => `${String(r['circle_id'])}:${String(r['user_id'])}`,
+    circle_moderators: (r) => `${String(r['circle_id'])}:${String(r['user_id'])}`,
   };
   const client = {
     from(table: string) {

@@ -5,12 +5,13 @@
 // - invitePreview: what a link shows before sign-in (public, trimmed: the inviter's first name and photo only).
 // - claimInvite: claiming as a signed-in player. Game links join the game, team links join the team, and the first
 //   link a player ever uses records who brought them (profiles.invited_by). Old single-use team links still work.
+// - circleInviteLink: a circle's link for WhatsApp; claiming it joins the circle under the circle's own rules.
 // - inviteToMatch: nudge one of your circles or teams about a game you're in (once per game per audience).
 //
 // Writes use the service client: invite rows belong to their creator under RLS, so a claimer can't update them.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { inviteCodeSchema, inviteToMatchSchema, shareLinkSchema, type InvitePreview } from '@chabuka/shared';
-import { ActionError, joinMatch, notifyUsers } from './actions.js';
+import { ActionError, joinCircle, joinMatch, notifyUsers } from './actions.js';
 
 type Deps = { now?: Date };
 
@@ -19,6 +20,7 @@ interface LinkRow {
   created_by: string;
   team_id: string | null;
   match_id: string | null;
+  circle_id?: string | null;
   multi_use: boolean | null;
   use_count: number | null;
   expires_at: string | null;
@@ -108,7 +110,7 @@ export async function shareLink(svc: SupabaseClient, userId: string, raw: unknow
   }
   const live = async () => {
     const base = svc.from('invite_links').select('*').eq('created_by', userId).eq('multi_use', true).is('revoked_at', null);
-    const { data } = await (input.matchId ? base.eq('match_id', input.matchId) : base.is('match_id', null).is('team_id', null)).maybeSingle();
+    const { data } = await (input.matchId ? base.eq('match_id', input.matchId) : base.is('match_id', null).is('team_id', null).is('circle_id', null)).maybeSingle();
     return data as LinkRow | null;
   };
   const existing = await live();
@@ -147,6 +149,34 @@ export async function invitePreview(svc: SupabaseClient, code: string, deps: Dep
   const { data: who } = await svc.from('profiles').select('name,photo_url').eq('id', row.created_by).maybeSingle();
   const p = who as { name?: string | null; photo_url?: string | null } | null;
   base.inviter = { firstName: (p?.name ?? '').trim().split(/\s+/)[0] || 'A player', avatarUrl: p?.photo_url ?? null };
+  if (row.circle_id) {
+    const { data: c } = await svc.from('circles').select('id,name,description,sport_id,area,photo_url,archived_at').eq('id', row.circle_id).maybeSingle();
+    const circle = c as { id: string; name: string; description: string | null; sport_id: string | null; area: string | null; photo_url: string | null; archived_at: string | null } | null;
+    base.kind = 'circle';
+    if (circle) {
+      const [{ data: members }, { data: sport }, { data: games }] = await Promise.all([
+        svc.from('circle_members').select('user_id,removed_at').eq('circle_id', circle.id),
+        circle.sport_id ? svc.from('sports').select('name').eq('id', circle.sport_id).maybeSingle() : Promise.resolve({ data: null }),
+        svc.from('matches').select('id').eq('circle_id', circle.id).gt('starts_at', now.toISOString()),
+      ]);
+      base.circle = {
+        id: circle.id,
+        name: circle.name,
+        description: circle.description,
+        sport: (sport as { name?: string } | null)?.name ?? null,
+        area: circle.area,
+        photoUrl: circle.photo_url,
+        members: ((members ?? []) as { removed_at: string | null }[]).filter((m) => !m.removed_at).length,
+        upcomingGames: ((games ?? []) as unknown[]).length,
+      };
+      if (circle.archived_at) {
+        base.valid = false;
+        base.reason = 'revoked';
+      }
+    } else {
+      base.circle = null;
+    }
+  }
   if (row.team_id) {
     const { data: t } = await svc.from('teams').select('id,name').eq('id', row.team_id).maybeSingle();
     base.kind = 'team';
@@ -213,7 +243,7 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
     if (firstTime) await svc.from('profiles').update({ invited_by: row.created_by }).eq('id', userId).is('invited_by', null);
     const { data: meName } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
     const name = ((meName as { name?: string | null } | null)?.name ?? '').trim().split(/\s+/)[0] || 'Someone';
-    if (!row.match_id && !row.team_id && firstTime) {
+    if (!row.match_id && !row.team_id && !row.circle_id && firstTime) {
       await notifyUsers([row.created_by], 'invite_joined', { name });
     }
   }
@@ -223,10 +253,20 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
       .from('team_members')
       .upsert({ team_id: row.team_id, user_id: userId, role: 'player' }, { onConflict: 'team_id,user_id', ignoreDuplicates: true });
     if (error) throw new ActionError(500, 'Could not add you to the team.');
+    const { syncNewTeamMember } = await import('./circles.js');
+    await syncNewTeamMember(svc, row.team_id, userId);
   }
 
   let joined: string | null = null;
   let joinError: string | null = null;
+  if (row.circle_id) {
+    try {
+      await joinCircle(svc, userId, row.circle_id, 'link'); // a link counts as an invite, even for invite-only circles
+      joined = 'joined';
+    } catch (err) {
+      joinError = err instanceof ActionError ? err.message : 'Could not add you to the circle.';
+    }
+  }
   if (row.match_id) {
     try {
       const out = (await joinMatch(svc, userId, row.match_id)) as { state?: string };
@@ -235,7 +275,7 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
       joinError = err instanceof ActionError ? err.message : 'Could not add you to the game.';
     }
   }
-  return { state: 'claimed', teamId: row.team_id, matchId: row.match_id, joined, joinError };
+  return { state: 'claimed', teamId: row.team_id, matchId: row.match_id, circleId: row.circle_id ?? null, joined, joinError };
 }
 
 /** Tell one of your circles or teams about a game you're in. Once per game per circle/team. */
@@ -286,4 +326,38 @@ export async function inviteToMatch(svc: SupabaseClient, userId: string, raw: un
   }
   const link = await shareLink(svc, userId, { matchId: match.id }, { now });
   return { state: 'sent', matchId: match.id, audience: audienceName, recipients: recipients.length, url: link.url };
+}
+
+/**
+ * The circle's invite link, to share on WhatsApp. Any member can get it; it is one link per member per circle, reusable,
+ * until an admin turns the circle's links off (or the circle is archived).
+ */
+export async function circleInviteLink(svc: SupabaseClient, userId: string, raw: unknown) {
+  const circleId = String((raw as { circleId?: unknown } | null)?.circleId ?? '');
+  if (!/^[0-9a-f-]{36}$/i.test(circleId)) throw new ActionError(400, 'Pick a circle.');
+  const { data: c } = await svc.from('circles').select('id,name,archived_at').eq('id', circleId).maybeSingle();
+  const circle = c as { id: string; name: string; archived_at: string | null } | null;
+  if (!circle) throw new ActionError(404, 'Circle not found.');
+  if (circle.archived_at) throw new ActionError(409, 'This circle is archived.');
+  const { data: m } = await svc.from('circle_members').select('removed_at').eq('circle_id', circle.id).eq('user_id', userId).maybeSingle();
+  if (!m || (m as { removed_at: string | null }).removed_at) throw new ActionError(403, 'Join the circle to invite people.');
+  const live = async () =>
+    ((await svc.from('invite_links').select('*').eq('created_by', userId).eq('circle_id', circle.id).eq('multi_use', true).is('revoked_at', null).maybeSingle()).data as LinkRow | null) ?? null;
+  let row = await live();
+  if (!row) {
+    const { data, error } = await svc.from('invite_links').insert({ code: mintCode(), created_by: userId, circle_id: circle.id, multi_use: true }).select('*').single();
+    row = error ? await live() : (data as LinkRow);
+    if (!row) throw new ActionError(500, 'Could not make the link. Try again.');
+  }
+  const url = inviteUrl(row.code);
+  return { code: row.code, url, text: `Join ${circle.name} on Chabuka. ${url}`, uses: row.use_count ?? 0 };
+}
+
+/** Admins turn off every invite link to the circle (new ones can be made after). */
+export async function revokeCircleLinks(svc: SupabaseClient, userId: string, raw: unknown) {
+  const circleId = String((raw as { circleId?: unknown } | null)?.circleId ?? '');
+  const { data: a } = await svc.from('circle_admins').select('role').eq('circle_id', circleId).eq('user_id', userId).maybeSingle();
+  if (!a) throw new ActionError(403, 'Only the circle admins can do that.');
+  await svc.from('invite_links').update({ revoked_at: new Date().toISOString() }).eq('circle_id', circleId).is('revoked_at', null);
+  return { state: 'revoked' };
 }

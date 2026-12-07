@@ -234,6 +234,13 @@ export async function createMatch(
   userId: string,
   input: CreateMatchInput,
 ): Promise<ActionResult & { matchId: string }> {
+  // Sharing a new game to a circle: only into a circle you are in, and not an archived one.
+  if (input.circleId) {
+    const { data: cm } = await privilegedClient(db).from('circle_members').select('removed_at').eq('circle_id', input.circleId).eq('user_id', userId).maybeSingle();
+    if (!cm || (cm as { removed_at: string | null }).removed_at) throw new ActionError(403, 'You can only share a game to a circle you are in.');
+    const { data: cc } = await privilegedClient(db).from('circles').select('archived_at').eq('id', input.circleId).maybeSingle();
+    if ((cc as { archived_at?: string | null } | null)?.archived_at) throw new ActionError(409, 'That circle is archived.');
+  }
   let venueName: string | null = null;
   if (input.venueId) {
     const venue = await loadVenue(db, input.venueId);
@@ -1577,6 +1584,10 @@ export async function createCircle(
       levels: input.levels,
       photo_url: input.photoUrl ?? null,
       cover_url: input.coverUrl ?? null,
+      privacy: input.privacy ?? 'public',
+      rules: input.rules ?? [],
+      welcome: input.welcome?.trim() || null,
+      category: input.category?.trim() || null,
       created_by: userId,
     })
     .select('id')
@@ -1592,13 +1603,22 @@ export async function createCircle(
   return { state: 'created', actions: ['join_circle'], circle };
 }
 
+/**
+ * How someone got here decides whether the circle's privacy applies: an invite link, a team the circle took in, or an
+ * admin letting a request in all count as being invited. Otherwise public circles join straight away, private ones
+ * take a request, and invite-only ones need a personal invite.
+ */
+export type CircleJoinVia = 'self' | 'link' | 'team' | 'approved';
+
 export async function joinCircle(
   db: SupabaseClient,
   userId: string,
   circleId: string,
+  via: CircleJoinVia = 'self',
 ): Promise<unknown> {
   await refuseIfMinor(privilegedClient(db), userId, 'Circles are open communities for adults. Under-18s play through their team, school or club.');
   const circle = await loadCircle(db, circleId);
+  if (circle.archived_at) throw new ActionError(409, 'This circle is archived and not taking new members.');
   const { data: profileRow } = await db
     .from('profiles')
     .select('birth_year,gender')
@@ -1632,8 +1652,30 @@ export async function joinCircle(
     .maybeSingle();
   if ((existing as { removed_at?: string | null } | null)?.removed_at) throw new ActionError(403, 'The admins removed you from this circle.');
   if (existing) return { state: 'joined', actions: ['leave_circle'], circle };
+  const svc = privilegedClient(db);
+  const privacy = (circle as { privacy?: string }).privacy ?? 'public';
+  if (via === 'self' && privacy !== 'public') {
+    const { data: invite } = await svc.from('circle_invites').select('user_id').eq('circle_id', circle.id).eq('user_id', userId).maybeSingle();
+    if (!invite) {
+      if (privacy === 'invite_only') throw new ActionError(403, 'This circle is invite only. Ask a member for an invite link.');
+      const { data: asked } = await svc.from('circle_join_requests').select('user_id').eq('circle_id', circle.id).eq('user_id', userId).maybeSingle();
+      if (!asked) {
+        await svc.from('circle_join_requests').insert({ circle_id: circle.id, user_id: userId });
+        const mods = await social.circleStaff(svc, circle.id);
+        const { data: me } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
+        await notifyUsers(mods.map((m) => m.user_id), 'circle_join_request', {
+          circleId: circle.id,
+          title: circle.name,
+          from: ((me as { name?: string | null } | null)?.name ?? '').split(/\s+/)[0] || 'A player',
+        });
+      }
+      return { state: 'requested', actions: ['leave_circle'], circle };
+    }
+  }
   const { error } = await db.from('circle_members').insert({ circle_id: circle.id, user_id: userId });
   if (error) throw dbError(error);
+  await svc.from('circle_invites').delete().eq('circle_id', circle.id).eq('user_id', userId);
+  await svc.from('circle_join_requests').delete().eq('circle_id', circle.id).eq('user_id', userId);
   return { state: 'joined', actions: ['leave_circle'], circle };
 }
 
@@ -1647,6 +1689,9 @@ export async function leaveCircle(
     throw new ActionError(409, 'Hand the circle over to another member before you leave.');
   }
   await privilegedClient(db).from('circle_admins').delete().eq('circle_id', circle.id).eq('user_id', userId);
+  await privilegedClient(db).from('circle_moderators').delete().eq('circle_id', circle.id).eq('user_id', userId);
+  // Leaving also withdraws a pending request.
+  await privilegedClient(db).from('circle_join_requests').delete().eq('circle_id', circle.id).eq('user_id', userId);
   const { error } = await db
     .from('circle_members')
     .delete()
@@ -1670,6 +1715,11 @@ export async function updateCircle(
   if (input.area !== undefined) patch.area = input.area;
   if (input.photoUrl !== undefined) patch.photo_url = input.photoUrl;
   if (input.coverUrl !== undefined) patch.cover_url = input.coverUrl;
+  if (input.whatsappUrl !== undefined) patch.whatsapp_url = input.whatsappUrl || null;
+  if (input.privacy !== undefined) patch.privacy = input.privacy;
+  if (input.rules !== undefined) patch.rules = input.rules;
+  if (input.welcome !== undefined) patch.welcome = input.welcome?.trim() || null;
+  if (input.category !== undefined) patch.category = input.category?.trim() || null;
   if (Object.keys(patch).length === 0) throw new ActionError(400, 'Nothing to update.');
   const { data, error } = await privilegedClient(db)
     .from('circles')
@@ -2047,6 +2097,7 @@ export async function claimInviteLink(
       .from('team_members')
       .upsert({ team_id: row.team_id, user_id: userId, role: 'player' }, { onConflict: 'team_id,user_id' });
     if (joinError) throw dbError(joinError);
+    await (await import('./circles.js')).syncNewTeamMember(privilegedClient(db), row.team_id, userId);
   }
   return { state: 'claimed', teamId: row.team_id };
 }

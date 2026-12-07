@@ -56,6 +56,7 @@ const RaceCreatePage = lazy(() => import('./pages/RaceCreatePage'));
 const CreatorStudioPage = lazy(() => import('./pages/CreatorStudioPage'));
 const PlayerPage = lazy(() => import('./pages/PlayerPage'));
 const RacePage = lazy(() => import('./pages/RacePage'));
+const RacePostersPage = lazy(() => import('./pages/RacePostersPage'));
 const RaceEnterPage = lazy(() => import('./pages/RaceEnterPage'));
 const FinishLinePage = lazy(() => import('./pages/FinishLinePage'));
 const CompetitionRegisterPage = lazy(() => import('./pages/CompetitionRegisterPage'));
@@ -126,6 +127,7 @@ export default function App() {
           <Route path="studio" element={<CreatorStudioPage />} />
           <Route path="players/:id" element={<PlayerPage />} />
           <Route path="races/:id" element={<RacePage />} />
+          <Route path="races/:id/posters" element={<RacePostersPage />} />
           <Route path="golf/new" element={<GolfDayCreatePage />} />
           <Route path="golf/:id" element={<GolfDayPage />} />
           <Route path="races/:id/enter" element={<RaceEnterPage />} />

@@ -13,6 +13,7 @@ import { fetchForYouProfile, pickForYou } from '../lib/forYou';
 import { peekPendingInvite } from '../lib/pendingInvite';
 import { useMatchActions } from '../lib/useMatchActions';
 import { fetchCircleUpdates, fetchNeedsYou, fetchTeamSummaries } from '../lib/today';
+import NeedsYouList from '../components/NeedsYouList';
 import { fetchFollowing } from '../lib/social';
 import type { FeedItem } from '../lib/social';
 import { FeedCard } from './CirclesPage';
@@ -149,22 +150,7 @@ export default function HomePage() {
         )}
       </Section>
 
-      {needs.length > 0 ? (
-        <Section title="Needs you" count={needs.length}>
-          <Card className="overflow-hidden">
-            {needs.map((n) => (
-              <ListRow
-                key={n.id}
-                to={n.to}
-                chevron={false}
-                title={n.title}
-                sub={n.sub}
-                trailing={<span className="shrink-0 rounded-[10px] bg-brand px-3 py-2 text-[13px] font-bold text-on-brand">{n.cta}</span>}
-              />
-            ))}
-          </Card>
-        </Section>
-      ) : null}
+      {needs.length > 0 && token ? <NeedsYouList items={needs} token={token} onChange={setNeeds} /> : null}
 
       {teamsLoading ? (
         <Skeleton className="h-28" />

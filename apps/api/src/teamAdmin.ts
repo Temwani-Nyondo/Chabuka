@@ -488,6 +488,7 @@ export async function requestJoinTeam(service: SupabaseClient, userId: string, i
   if (team.join_policy === 'open') {
     const { error } = await service.from('team_members').insert({ team_id: team.id, user_id: userId, role: 'player' });
     if (error) throw new ActionError(500, 'Could not join the team.');
+    await (await import('./circles.js')).syncNewTeamMember(service, team.id, userId);
     await notifyUsers(leaders, 'team_joined', { teamId: team.id, teamName: team.name, userId });
     return { state: 'joined' };
   }
@@ -515,6 +516,7 @@ export async function respondJoinRequest(service: SupabaseClient, userId: string
   if (input.decision === 'accept' && !(await roleIn(service, req.team_id, req.user_id))) {
     const { error } = await service.from('team_members').insert({ team_id: req.team_id, user_id: req.user_id, role: 'player' });
     if (error) throw new ActionError(500, 'Could not add the player.');
+    await (await import('./circles.js')).syncNewTeamMember(service, req.team_id, req.user_id);
   }
   const state = input.decision === 'accept' ? 'accepted' : 'declined';
   const { error } = await service

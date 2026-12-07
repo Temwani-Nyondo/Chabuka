@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 import {
   REACTIONS,
   applyCreatorSchema,
@@ -50,6 +51,8 @@ interface CircleRow {
   age_bands: string[];
   genders: string[];
   levels: string[];
+  archived_at?: string | null;
+  whatsapp_url?: string | null;
 }
 
 interface MemberRow {
@@ -78,35 +81,76 @@ interface PostRow {
   deleted_at: string | null;
 }
 
-async function loadCircle(svc: SupabaseClient, id: string): Promise<CircleRow> {
+export async function loadCircle(svc: SupabaseClient, id: string): Promise<CircleRow> {
   const { data } = await svc.from('circles').select('*').eq('id', id).maybeSingle();
   if (!data) throw new ActionError(404, 'Circle not found.');
   return data as CircleRow;
 }
 
+/** Owner or admin: runs the circle (settings, posting, admins). Moderators are not included; see circleModRole. */
 export async function circleRole(svc: SupabaseClient, circleId: string, userId: string): Promise<'owner' | 'admin' | null> {
-  const { data } = await svc.from('circle_admins').select('role').eq('circle_id', circleId).eq('user_id', userId).maybeSingle();
-  return ((data as { role?: 'owner' | 'admin' } | null)?.role ?? null) as 'owner' | 'admin' | null;
+  const role = await circleModRole(svc, circleId, userId);
+  return role === 'moderator' ? null : role;
 }
 
-async function requireCircleAdmin(svc: SupabaseClient, circleId: string, userId: string) {
+export type CircleStaffRole = 'owner' | 'admin' | 'moderator';
+
+/** Owner, admin or moderator: anyone who keeps the circle tidy (removes posts and members, bans, answers requests). */
+export async function circleModRole(svc: SupabaseClient, circleId: string, userId: string): Promise<CircleStaffRole | null> {
+  const { data } = await svc.from('circle_admins').select('role').eq('circle_id', circleId).eq('user_id', userId).maybeSingle();
+  const role = (data as { role?: 'owner' | 'admin' } | null)?.role;
+  if (role) return role;
+  // Moderators live in their own table (circle_admins is owner/admin only).
+  const { data: mod } = await svc.from('circle_moderators').select('user_id').eq('circle_id', circleId).eq('user_id', userId).maybeSingle();
+  return mod ? 'moderator' : null;
+}
+
+/** Everyone who runs or moderates a circle, with their role. */
+export async function circleStaff(svc: SupabaseClient, circleId: string): Promise<{ user_id: string; role: CircleStaffRole }[]> {
+  const [{ data: a }, { data: m }] = await Promise.all([
+    svc.from('circle_admins').select('user_id,role').eq('circle_id', circleId),
+    svc.from('circle_moderators').select('user_id').eq('circle_id', circleId),
+  ]);
+  const admins = (a ?? []) as { user_id: string; role: 'owner' | 'admin' }[];
+  const taken = new Set(admins.map((x) => x.user_id));
+  return [...admins, ...((m ?? []) as { user_id: string }[]).filter((x) => !taken.has(x.user_id)).map((x) => ({ user_id: x.user_id, role: 'moderator' as const }))];
+}
+
+export async function requireCircleModerator(svc: SupabaseClient, circleId: string, userId: string) {
+  const role = await circleModRole(svc, circleId, userId);
+  if (!role) throw new ActionError(403, 'Only the circle owner, admins or moderators can do that.');
+  return role;
+}
+
+const RANK: Record<CircleStaffRole | 'member', number> = { owner: 3, admin: 2, moderator: 1, member: 0 };
+
+/** Staff act only on people ranked below them: moderators on members, admins on moderators and members. */
+async function requireOutranks(svc: SupabaseClient, circleId: string, userId: string, targetId: string) {
+  const mine = await requireCircleModerator(svc, circleId, userId);
+  const theirs = (await circleModRole(svc, circleId, targetId)) ?? 'member';
+  if (theirs === 'owner') throw new ActionError(409, 'The owner cannot be removed.');
+  if (RANK[theirs] >= RANK[mine]) throw new ActionError(403, theirs === 'admin' ? 'Only the owner can remove an admin.' : 'Only the owner or an admin can do that to a moderator.');
+  return mine;
+}
+
+export async function requireCircleAdmin(svc: SupabaseClient, circleId: string, userId: string) {
   const role = await circleRole(svc, circleId, userId);
   if (!role) throw new ActionError(403, 'Only the circle admins can do that.');
   return role;
 }
 
-async function membership(svc: SupabaseClient, circleId: string, userId: string): Promise<MemberRow | null> {
+export async function membership(svc: SupabaseClient, circleId: string, userId: string): Promise<MemberRow | null> {
   const { data } = await svc.from('circle_members').select('*').eq('circle_id', circleId).eq('user_id', userId).maybeSingle();
   const m = data as MemberRow | null;
   return m && !m.removed_at ? m : null;
 }
 
-async function activeMembers(svc: SupabaseClient, circleId: string): Promise<MemberRow[]> {
+export async function activeMembers(svc: SupabaseClient, circleId: string): Promise<MemberRow[]> {
   const { data } = await svc.from('circle_members').select('*').eq('circle_id', circleId);
   return ((data ?? []) as MemberRow[]).filter((m) => !m.removed_at);
 }
 
-async function namesOf(svc: SupabaseClient, ids: string[]): Promise<Map<string, { name: string; photo: string | null }>> {
+export async function namesOf(svc: SupabaseClient, ids: string[]): Promise<Map<string, { name: string; photo: string | null }>> {
   const map = new Map<string, { name: string; photo: string | null }>();
   const unique = [...new Set(ids.filter(Boolean))];
   if (!unique.length) return map;
@@ -133,6 +177,7 @@ async function notifyMembers(svc: SupabaseClient, circle: CircleRow, post: { id:
 export async function postToCircle(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = circlePostSchema.parse(raw);
   const circle = await loadCircle(svc, input.circleId);
+  if (circle.archived_at) throw new ActionError(409, 'This circle is archived. The owner can bring it back.');
   await requireCircleAdmin(svc, circle.id, userId);
   const kind = input.poll ? 'poll' : input.images.length && !input.body ? 'photo' : 'update';
   const { data, error } = await svc
@@ -166,6 +211,7 @@ export async function autoPost(
 ) {
   try {
     const circle = await loadCircle(svc, circleId);
+    if (circle.archived_at) return;
     const { data } = await svc
       .from('circle_posts')
       .insert({ circle_id: circleId, author_id: null, kind, body, images: [], link_type: link.type, link_id: link.id, important: false, created_at: new Date().toISOString() })
@@ -196,7 +242,7 @@ export async function editCirclePost(svc: SupabaseClient, userId: string, raw: u
 export async function deleteCirclePost(svc: SupabaseClient, userId: string, raw: unknown) {
   const { postId } = circlePostIdSchema.parse(raw);
   const post = await loadPost(svc, postId);
-  if (post.author_id !== userId && !(await circleRole(svc, post.circle_id, userId))) throw new ActionError(403, 'Only the author or a circle admin can delete it.');
+  if (post.author_id !== userId && !(await circleModRole(svc, post.circle_id, userId))) throw new ActionError(403, 'Only the author, a circle admin or a moderator can delete it.');
   await svc.from('circle_posts').update({ deleted_at: new Date().toISOString(), pinned: false }).eq('id', post.id);
   return { state: 'deleted' };
 }
@@ -284,33 +330,62 @@ export async function markCircleRead(svc: SupabaseClient, userId: string, raw: u
 // --- Circle admin -----------------------------------------------------------------------------
 
 export async function addCircleAdmin(svc: SupabaseClient, userId: string, raw: unknown) {
-  const input = circleMemberSchema.parse(raw);
+  const input = circleMemberSchema.extend({ role: z.enum(['admin', 'moderator']).default('admin') }).parse(raw);
   const circle = await loadCircle(svc, input.circleId);
-  if ((await circleRole(svc, circle.id, userId)) !== 'owner') throw new ActionError(403, 'Only the circle owner can add admins.');
+  const mine = await circleRole(svc, circle.id, userId);
+  if (input.role === 'admin' && mine !== 'owner') throw new ActionError(403, 'Only the circle owner can add admins.');
+  if (input.role === 'moderator' && !mine) throw new ActionError(403, 'Only the circle owner or admins can add moderators.');
   if (!(await membership(svc, circle.id, input.userId))) throw new ActionError(409, 'They need to be a member first.');
-  if (await circleRole(svc, circle.id, input.userId)) return { state: 'already_admin' };
-  await svc.from('circle_admins').insert({ circle_id: circle.id, user_id: input.userId, role: 'admin' });
-  await notifyUsers([input.userId], 'circle_admin_added', { circleId: circle.id, title: circle.name });
+  const theirs = await circleModRole(svc, circle.id, input.userId);
+  if (theirs === input.role || theirs === 'owner') return { state: 'already_admin' };
+  if (theirs === 'admin' && mine !== 'owner') throw new ActionError(403, 'Only the owner can change an admin.');
+  if (input.role === 'admin') {
+    await svc.from('circle_admins').upsert({ circle_id: circle.id, user_id: input.userId, role: 'admin' });
+    await svc.from('circle_moderators').delete().eq('circle_id', circle.id).eq('user_id', input.userId);
+  } else {
+    await svc.from('circle_admins').delete().eq('circle_id', circle.id).eq('user_id', input.userId);
+    await svc.from('circle_moderators').upsert({ circle_id: circle.id, user_id: input.userId, added_by: userId });
+  }
+  await notifyUsers([input.userId], input.role === 'admin' ? 'circle_admin_added' : 'circle_moderator_added', { circleId: circle.id, title: circle.name });
   return { state: 'added' };
 }
 
+/** Takes away an admin or moderator role (they stay a member). The owner for admins; owner or admins for moderators. */
 export async function removeCircleAdmin(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = circleMemberSchema.parse(raw);
-  if ((await circleRole(svc, input.circleId, userId)) !== 'owner') throw new ActionError(403, 'Only the circle owner can remove admins.');
-  if ((await circleRole(svc, input.circleId, input.userId)) === 'owner') throw new ActionError(409, 'Hand over ownership first.');
+  const mine = await circleRole(svc, input.circleId, userId);
+  const theirs = await circleModRole(svc, input.circleId, input.userId);
+  if (theirs === 'owner') throw new ActionError(409, 'Hand over ownership first.');
+  if (theirs === 'admin' && mine !== 'owner') throw new ActionError(403, 'Only the circle owner can remove admins.');
+  if (theirs === 'moderator' && !mine) throw new ActionError(403, 'Only the circle owner or admins can remove moderators.');
   await svc.from('circle_admins').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
+  await svc.from('circle_moderators').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
   return { state: 'removed' };
 }
 
+/** Takes someone out of the circle. They may join again under its privacy rules; ban them to keep them out. */
 export async function removeCircleMember(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = circleMemberSchema.parse(raw);
-  const mine = await requireCircleAdmin(svc, input.circleId, userId);
-  const theirs = await circleRole(svc, input.circleId, input.userId);
-  if (theirs === 'owner') throw new ActionError(409, 'The owner cannot be removed.');
-  if (theirs === 'admin' && mine !== 'owner') throw new ActionError(403, 'Only the owner can remove an admin.');
+  await requireOutranks(svc, input.circleId, userId, input.userId);
   await svc.from('circle_admins').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
-  await svc.from('circle_members').update({ removed_at: new Date().toISOString(), removed_by: userId }).eq('circle_id', input.circleId).eq('user_id', input.userId);
+  await svc.from('circle_moderators').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
+  await svc.from('circle_members').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
   return { state: 'removed' };
+}
+
+/** Bans someone: out of the circle, and they cannot join again, even with an invite link, until let back in. */
+export async function banCircleMember(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = circleMemberSchema.extend({ reason: z.string().trim().max(200).optional() }).parse(raw);
+  await requireOutranks(svc, input.circleId, userId, input.userId);
+  await svc.from('circle_admins').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
+  await svc.from('circle_moderators').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
+  await svc.from('circle_join_requests').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
+  await svc.from('circle_invites').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
+  const row = { removed_at: new Date().toISOString(), removed_by: userId, banned_reason: input.reason || null };
+  const { data: existing } = await svc.from('circle_members').select('user_id').eq('circle_id', input.circleId).eq('user_id', input.userId).maybeSingle();
+  if (existing) await svc.from('circle_members').update(row).eq('circle_id', input.circleId).eq('user_id', input.userId);
+  else await svc.from('circle_members').insert({ circle_id: input.circleId, user_id: input.userId, ...row });
+  return { state: 'banned' };
 }
 
 export async function transferCircleOwnership(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -318,6 +393,7 @@ export async function transferCircleOwnership(svc: SupabaseClient, userId: strin
   if ((await circleRole(svc, input.circleId, userId)) !== 'owner') throw new ActionError(403, 'Only the owner can hand over the circle.');
   if (!(await membership(svc, input.circleId, input.userId))) throw new ActionError(409, 'The new owner must be a member.');
   await svc.from('circle_admins').upsert({ circle_id: input.circleId, user_id: input.userId, role: 'owner' });
+  await svc.from('circle_moderators').delete().eq('circle_id', input.circleId).eq('user_id', input.userId);
   await svc.from('circle_admins').update({ role: 'admin' }).eq('circle_id', input.circleId).eq('user_id', userId);
   await svc.from('circles').update({ created_by: input.userId }).eq('id', input.circleId);
   return { state: 'transferred' };
@@ -356,8 +432,23 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
   const allMembers = ((members ?? []) as MemberRow[]).filter((m) => !m.removed_at);
   const livePosts = ((posts ?? []) as PostRow[]).filter((p) => !p.deleted_at);
   const removedFrom = new Set(((members ?? []) as MemberRow[]).filter((m) => m.removed_at && m.user_id === userId).map((m) => m.circle_id));
-  const { data: adminRows } = await svc.from('circle_admins').select('circle_id,role').eq('user_id', userId);
-  const myRole = new Map(((adminRows ?? []) as { circle_id: string; role: 'owner' | 'admin' }[]).map((a) => [a.circle_id, a.role]));
+  const [{ data: adminRows }, { data: modRows }] = await Promise.all([
+    svc.from('circle_admins').select('circle_id,role').eq('user_id', userId),
+    svc.from('circle_moderators').select('circle_id').eq('user_id', userId),
+  ]);
+  const staffRows = [
+    ...((adminRows ?? []) as { circle_id: string; role: CircleStaffRole }[]),
+    ...((modRows ?? []) as { circle_id: string }[]).map((m) => ({ circle_id: m.circle_id, role: 'moderator' as CircleStaffRole })),
+  ];
+  const myRole = new Map(staffRows.filter((a) => a.role !== 'moderator').map((a) => [a.circle_id, a.role as 'owner' | 'admin']));
+  const moderating = new Set(staffRows.filter((a) => a.role === 'moderator').map((a) => a.circle_id));
+  const [{ data: reqRows }, { data: invRows }] = await Promise.all([
+    svc.from('circle_join_requests').select('circle_id').eq('user_id', userId),
+    svc.from('circle_invites').select('circle_id').eq('user_id', userId),
+  ]);
+  const requested = new Set(((reqRows ?? []) as { circle_id: string }[]).map((r) => r.circle_id));
+  const invited = new Set(((invRows ?? []) as { circle_id: string }[]).map((r) => r.circle_id));
+  const monthAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const out = list.map((c) => {
     const mine = allMembers.find((m) => m.circle_id === c.id && m.user_id === userId) ?? null;
     const cp = livePosts.filter((p) => p.circle_id === c.id);
@@ -368,14 +459,22 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
       memberCount: allMembers.filter((m) => m.circle_id === c.id).length,
       isMember: !!mine,
       role: myRole.get(c.id) ?? null,
+      moderator: moderating.has(c.id),
       removed: removedFrom.has(c.id),
+      requested: requested.has(c.id),
+      invited: invited.has(c.id),
+      // Trending: posts in the last 30 days.
+      activity: cp.filter((p) => p.created_at >= monthAgo).length,
       notify: mine?.notify ?? null,
       unread,
       last: last ? { body: last.kind === 'poll' ? 'Poll' : excerpt(last.body, 80) || (last.kind === 'photo' ? 'Photo' : ''), at: last.created_at, kind: last.kind } : null,
     };
   });
   const yours = out.filter((c) => c.isMember).sort((a, b) => (b.last?.at ?? b.circle.id).localeCompare(a.last?.at ?? a.circle.id));
-  return { yours, discover: out.filter((c) => !c.isMember && !c.removed) };
+  // Invite-only circles stay out of Discover unless you were invited.
+  const discover = out.filter((c) => !c.isMember && !c.removed && !c.circle.archived_at && ((c.circle as { privacy?: string }).privacy !== 'invite_only' || c.invited));
+  const trending = [...discover].filter((c) => c.activity > 0).sort((a, b) => b.activity - a.activity || b.memberCount - a.memberCount).slice(0, 6);
+  return { yours, discover, trending };
 }
 
 export async function getCircle(svc: SupabaseClient, userId: string, circleId: string) {
@@ -384,28 +483,78 @@ export async function getCircle(svc: SupabaseClient, userId: string, circleId: s
     circleRole(svc, circle.id, userId),
     membership(svc, circle.id, userId),
     activeMembers(svc, circle.id),
-    svc.from('circle_admins').select('user_id,role').eq('circle_id', circle.id),
+    circleStaff(svc, circle.id).then((data) => ({ data })),
     svc.from('matches').select('id,title,starts_at,status,venue_name,area').eq('circle_id', circle.id).gt('starts_at', new Date().toISOString()).order('starts_at').limit(10),
     svc.from('competitions').select('id,name,kind,starts_on,status,banner_url').eq('circle_id', circle.id).limit(10),
   ]);
   const admins = (adminsRes.data ?? []) as { user_id: string; role: string }[];
-  const canSeeMembers = !!role;
+  // Everyone in the circle sees who else is in it (names and photos only); outsiders see the count.
+  const canSeeMembers = !!role || !!mine;
   const names = await namesOf(svc, [...admins.map((a) => a.user_id), ...(canSeeMembers ? members.map((m) => m.user_id) : [])]);
   const { data: pinned } = await svc.from('circle_posts').select('*').eq('circle_id', circle.id).eq('pinned', true).maybeSingle();
   const { data: removed } = await svc.from('circle_members').select('removed_at').eq('circle_id', circle.id).eq('user_id', userId).maybeSingle();
+  const staff = admins.find((a) => a.user_id === userId)?.role ?? null;
+  const [{ data: myRequest }, { data: myInvite }, { count: requestCount }] = await Promise.all([
+    svc.from('circle_join_requests').select('user_id').eq('circle_id', circle.id).eq('user_id', userId).maybeSingle(),
+    svc.from('circle_invites').select('user_id').eq('circle_id', circle.id).eq('user_id', userId).maybeSingle(),
+    staff ? svc.from('circle_join_requests').select('user_id', { count: 'exact', head: true }).eq('circle_id', circle.id) : Promise.resolve({ count: 0 }),
+  ]);
   return {
     circle,
     role,
+    moderator: staff === 'moderator',
+    requested: !!myRequest,
+    invited: !!myInvite,
+    requestCount: requestCount ?? 0,
     isMember: !!mine,
     removed: !!(removed as { removed_at: string | null } | null)?.removed_at,
     notify: mine?.notify ?? 'all',
     memberCount: members.length,
     admins: admins.map((a) => ({ userId: a.user_id, role: a.role, name: names.get(a.user_id)?.name ?? 'Admin', photo: names.get(a.user_id)?.photo ?? null })),
-    // Only admins see the member list (to manage it); members see the count.
     members: canSeeMembers ? members.map((m) => ({ userId: m.user_id, name: names.get(m.user_id)?.name ?? 'Member', photo: names.get(m.user_id)?.photo ?? null, since: m.created_at })) : [],
     pinnedPostId: (pinned as PostRow | null)?.deleted_at ? null : ((pinned as PostRow | null)?.id ?? null),
     games: gamesRes.data ?? [],
     events: eventsRes.data ?? [],
+    ...(await circleExtras(svc, circle.id, userId, !!mine || !!role)),
+    // The circle's WhatsApp conversation: members only, so the group is never handed to strangers.
+    whatsappUrl: mine || role ? (circle.whatsapp_url ?? null) : null,
+    archived: !!circle.archived_at,
+  };
+}
+
+/** Teams in the circle, recent results of its games and fixtures, and the captain's teams that could join. */
+async function circleExtras(svc: SupabaseClient, circleId: string, userId: string, member: boolean) {
+  const [{ data: ct }, { data: played }, { data: comps }, { data: myTeams }] = await Promise.all([
+    svc.from('circle_teams').select('team_id,created_at').eq('circle_id', circleId),
+    svc.from('matches').select('id,title,starts_at,status,home_score,away_score').eq('circle_id', circleId).lt('starts_at', new Date().toISOString()).order('starts_at', { ascending: false }).limit(20),
+    svc.from('competitions').select('id').eq('circle_id', circleId),
+    svc.from('team_members').select('team_id,role').eq('user_id', userId),
+  ]);
+  const teamIds = ((ct ?? []) as { team_id: string }[]).map((t) => t.team_id);
+  const leadIds = ((myTeams ?? []) as { team_id: string; role: string }[]).filter((m) => m.role === 'owner' || m.role === 'captain').map((m) => m.team_id);
+  const { data: tnames } = teamIds.length || leadIds.length ? await svc.from('teams').select('id,name,logo_url').in('id', [...new Set([...teamIds, ...leadIds])]) : { data: [] };
+  const tmap = new Map(((tnames ?? []) as { id: string; name: string; logo_url: string | null }[]).map((t) => [t.id, t]));
+  const compIds = ((comps ?? []) as { id: string }[]).map((c) => c.id);
+  const { data: fx } = compIds.length
+    ? await svc.from('fixtures').select('id,competition_id,home_team_id,away_team_id,home_score,away_score,status,starts_at').in('competition_id', compIds).eq('status', 'finished').limit(40)
+    : { data: [] };
+  const fixtures = (fx ?? []) as { id: string; competition_id: string; home_team_id: string | null; away_team_id: string | null; home_score: number | null; away_score: number | null; starts_at: string | null }[];
+  const fxTeamIds = [...new Set(fixtures.flatMap((f) => [f.home_team_id, f.away_team_id]).filter((x): x is string => !!x))].filter((id) => !tmap.has(id));
+  const { data: fxNames } = fxTeamIds.length ? await svc.from('teams').select('id,name,logo_url').in('id', fxTeamIds) : { data: [] };
+  for (const t of (fxNames ?? []) as { id: string; name: string; logo_url: string | null }[]) tmap.set(t.id, t);
+  const results = [
+    ...((played ?? []) as { id: string; title: string; starts_at: string; status: string; home_score: number | null; away_score: number | null }[])
+      .filter((m) => m.status === 'finished')
+      .map((m) => ({ type: 'match' as const, id: m.id, title: m.title, at: m.starts_at, home: null as string | null, away: null as string | null, homeScore: m.home_score, awayScore: m.away_score })),
+    ...fixtures.map((f) => ({ type: 'fixture' as const, id: f.competition_id, title: '', at: f.starts_at ?? '', home: tmap.get(f.home_team_id ?? '')?.name ?? 'Team', away: tmap.get(f.away_team_id ?? '')?.name ?? 'Team', homeScore: f.home_score, awayScore: f.away_score })),
+  ]
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, 10);
+  return {
+    teams: teamIds.map((id) => ({ id, name: tmap.get(id)?.name ?? 'Team', logoUrl: tmap.get(id)?.logo_url ?? null })),
+    results: member ? results : results.slice(0, 5),
+    // Teams I captain that are not in the circle yet: "Join as a team".
+    myTeamsToAdd: leadIds.filter((id) => !teamIds.includes(id)).map((id) => ({ id, name: tmap.get(id)?.name ?? 'Team' })),
   };
 }
 

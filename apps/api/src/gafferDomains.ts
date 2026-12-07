@@ -12,6 +12,9 @@ import * as impact from './impact.js';
 import * as publicEvents from './publicEvents.js';
 import * as spectators from './spectators.js';
 import * as sponsorship from './sponsorship.js';
+import * as circleTools from './circles.js';
+import * as invites from './invites.js';
+import * as social from './social.js';
 
 // Gaffer's grouped tools (the hybrid plan): one tool per area, each taking { action, fields }. Today's single-purpose
 // tools stay as they are; these add families, schools and clubs, seasons, pool and running tournaments. Every action
@@ -104,6 +107,16 @@ export const DOMAINS: Record<string, Domain> = {
       dispute_result: { fields: '{matchId}', run: (c, f) => pool.disputeFrames(c.svc, c.userId, f) },
       challenge: { fields: '{opponentId, game?, raceTo?, startsAt?}', run: (c, f) => pool.challengePlayer(c.svc, c.userId, f) },
       answer_challenge: { fields: '{matchId, accept true|false}', run: (c, f) => pool.respondChallenge(c.svc, c.userId, f) },
+    },
+  },
+  circles: {
+    description: "The person's circles (sport communities): the invite link to share on WhatsApp, members, results, bringing their team in, and posting a game into a circle. Circle page: /circles/<circleId>.",
+    actions: {
+      view: { read: true, fields: '{circleId}: members, teams, upcoming games, results', run: (c, f) => social.getCircle(c.svc, c.userId, str(f, 'circleId')) },
+      my_circles: { read: true, fields: '{}', run: (c) => circleTools.myCirclesForSharing(c.svc, c.userId) },
+      invite_link: { read: true, fields: '{circleId}: the link and a ready WhatsApp message', run: (c, f) => invites.circleInviteLink(c.svc, c.userId, f) },
+      join_as_team: { fields: '{circleId, teamId}', run: (c, f) => circleTools.joinCircleAsTeam(c.svc, c.userId, f) },
+      publish_game: { fields: '{matchId, circleId}', run: (c, f) => circleTools.publishGameToCircle(c.svc, c.userId, f) },
     },
   },
   cause_events: {

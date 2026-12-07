@@ -342,6 +342,7 @@ export interface ClaimInviteResult {
   state: string;
   teamId: string | null;
   matchId?: string | null;
+  circleId?: string | null;
   /** 'joined', 'already_joined', 'already_organiser' when a game link added (or found) them. */
   joined?: string | null;
   /** Why a game link couldn't add them (full, started, paid game...). */

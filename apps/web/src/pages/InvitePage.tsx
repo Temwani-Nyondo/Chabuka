@@ -38,6 +38,8 @@ export default function InvitePage() {
   const [notice, setNotice] = useState<string | null>(null);
   // Set when someone signs up or in on this page: claim straight away instead of asking for a second tap.
   const autoClaim = useRef(false);
+  // Signing up from a circle invite: a short "what Chabuka is" step first.
+  const [aboutSeen, setAboutSeen] = useState(false);
 
   useEffect(() => {
     if (!inviteCode) return;
@@ -53,7 +55,9 @@ export default function InvitePage() {
     try {
       const out = await claimInviteLinkAction(inviteCode, token);
       clearPendingInvite();
-      if (out.matchId) {
+      if (out.circleId) {
+        navigate(`/circles/${out.circleId}`, { replace: true, state: out.joinError ? { inviteNotice: out.joinError } : undefined });
+      } else if (out.matchId) {
         if (out.joinError) {
           // Still useful: show the game, and say why they weren't added.
           setNotice(out.joinError);
@@ -114,12 +118,15 @@ export default function InvitePage() {
   const game = preview?.game ?? null;
   const inviter = preview?.inviter?.firstName ?? 'A friend';
   const spotsLeft = game ? Math.max(0, game.capacity - game.joined) : 0;
-  const headline = preview?.kind === 'match' && game
+  const circle = preview?.circle ?? null;
+  const headline = preview?.kind === 'circle' && circle
+    ? `${inviter} invited you to ${circle.name}`
+    : preview?.kind === 'match' && game
     ? `${inviter} invited you to a game`
     : preview?.kind === 'team' && preview.team
       ? `${inviter} invited you to join ${preview.team.name}`
       : `${inviter} invited you to Chabuka`;
-  const cta = preview?.kind === 'match' ? 'Join this game' : preview?.kind === 'team' ? 'Join the team' : 'Continue to Chabuka';
+  const cta = preview?.kind === 'circle' ? 'Join the circle' : preview?.kind === 'match' ? 'Join this game' : preview?.kind === 'team' ? 'Join the team' : 'Continue to Chabuka';
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-5 px-4 py-8">
@@ -146,6 +153,28 @@ export default function InvitePage() {
             <Avatar name={inviter} src={preview.inviter?.avatarUrl ?? null} size={44} />
             <h1 className="text-[22px] font-extrabold leading-tight tracking-[-0.02em]">{headline}</h1>
           </div>
+
+          {circle ? (
+            <Card className="flex flex-col gap-3 p-4">
+              <div className="flex items-center gap-3">
+                {circle.photoUrl ? <img src={circle.photoUrl} alt="" className="h-14 w-14 rounded-2xl object-cover" /> : null}
+                <div>
+                  {circle.sport ? <span className="text-[12px] font-bold uppercase tracking-wider text-muted">{circle.sport}</span> : null}
+                  <h2 className="text-[19px] font-extrabold leading-snug">{circle.name}</h2>
+                </div>
+              </div>
+              {circle.description ? <p className="m-0 whitespace-pre-line text-[14px]">{circle.description}</p> : null}
+              <p className="flex items-center gap-2 text-[14px]">
+                <Users size={16} className="shrink-0 text-muted" /> {circle.members} {circle.members === 1 ? 'member' : 'members'}
+                {circle.upcomingGames ? <span className="text-muted"> · {circle.upcomingGames} upcoming {circle.upcomingGames === 1 ? 'game' : 'games'}</span> : null}
+              </p>
+              {circle.area ? (
+                <p className="flex items-center gap-2 text-[14px]">
+                  <MapPin size={16} className="shrink-0 text-muted" /> {circle.area}
+                </p>
+              ) : null}
+            </Card>
+          ) : null}
 
           {game ? (
             <Card className="flex flex-col gap-3 p-4">
@@ -180,6 +209,19 @@ export default function InvitePage() {
             <Button variant="primary" size="lg" block disabled={busy} onClick={() => void claim()}>
               {busy ? 'One moment...' : cta}
             </Button>
+          ) : preview.kind === 'circle' && !aboutSeen ? (
+            // New to Chabuka from a circle invite: say what Chabuka is before the sign-up form.
+            <Card className="flex flex-col gap-3 p-4">
+              <strong className="text-[16px]">What is Chabuka?</strong>
+              <ul className="m-0 flex flex-col gap-1.5 pl-5 text-[14px]">
+                <li>Find games near you and join with one tap.</li>
+                <li>Run your team: squads, line-ups, results and your record.</li>
+                <li>Circles like this one: news, games and results from your sport community.</li>
+                <li>Tournaments, leagues, races and bookable venues.</li>
+              </ul>
+              <p className="m-0 text-[13px] text-muted">Free to use. When you have signed up, you land straight in {circle?.name ?? 'the circle'}.</p>
+              <Button variant="primary" size="lg" block onClick={() => setAboutSeen(true)}>Join on Chabuka</Button>
+            </Card>
           ) : (
             // One sign-up card, not a card inside a card: the form already has its own heading.
             <div className="flex flex-col gap-2">

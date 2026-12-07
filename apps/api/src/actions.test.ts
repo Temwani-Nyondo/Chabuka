@@ -75,6 +75,7 @@ function fakeDb() {
   const ticketing = new Map<string, Row>();
   const claims = new Map<string, Row>();
   const circleAdmins = new Map<string, Row>();
+  const circleModerators = new Map<string, Row>();
   const circlePosts = new Map<string, Row>();
   const userFollows = new Map<string, Row>();
   const client = {
@@ -123,6 +124,7 @@ function fakeDb() {
       // public_profiles is a view over profiles (name and photo only).
       if (table === 'public_profiles') return new FakeQuery(profiles, (r) => String(r['id']));
       if (table === 'circle_admins') return new FakeQuery(circleAdmins, (r) => `${String(r['circle_id'])}:${String(r['user_id'])}`);
+      if (table === 'circle_moderators') return new FakeQuery(circleModerators, (r) => `${String(r['circle_id'])}:${String(r['user_id'])}`);
       if (table === 'circle_posts') return new FakeQuery(circlePosts, (r) => String(r['id']));
       if (table === 'user_follows') return new FakeQuery(userFollows, (r) => `${String(r['user_id'])}:${String(r['subject_type'])}:${String(r['subject_id'])}`);
       if (table === 'notifications') return new FakeQuery(new Map<string, Row>(), (r) => String(r['id']));
@@ -864,6 +866,8 @@ describe('team management (Amendment 4, section 1)', () => {
     const created = (await createCircle(client, ORGANISER, {
       name: 'Lusaka Hiking',
       area: 'Lusaka',
+      privacy: 'public',
+      rules: [],
       ageBands: [],
       genders: [],
       levels: [],

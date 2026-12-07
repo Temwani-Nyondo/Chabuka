@@ -16,6 +16,9 @@ import * as donations from './donations.js';
 import * as sponsorship from './sponsorship.js';
 import * as impact from './impact.js';
 import * as eventVenue from './eventVenue.js';
+import * as circleTools from './circles.js';
+import * as invites from './invites.js';
+import * as prompts from './prompts.js';
 import * as pool from './pool.js';
 import * as seasons from './seasons.js';
 import * as billing from './billing.js';
@@ -838,12 +841,57 @@ app.get('/api/competitions/:id/venue-bookings', async (req, res) => {
   }
 });
 
+// --- Circles: invites, management, teams, games (circles.ts, invites.ts) and clearable reminders (prompts.ts) --------
+const circlePosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/circles/invite-link', invites.circleInviteLink],
+  ['/api/circles/invite-link/revoke', invites.revokeCircleLinks],
+  ['/api/circles/invite-people', circleTools.inviteToCircle],
+  ['/api/circles/archive', circleTools.archiveCircle],
+  ['/api/circles/unarchive', circleTools.unarchiveCircle],
+  ['/api/circles/delete', circleTools.deleteCircle],
+  ['/api/circles/restore-member', circleTools.restoreCircleMember],
+  ['/api/circles/requests/decide', circleTools.decideJoinRequest],
+  ['/api/circles/invite/decline', circleTools.declineCircleInvite],
+  ['/api/circles/ban', social.banCircleMember],
+  ['/api/circles/join-as-team', circleTools.joinCircleAsTeam],
+  ['/api/circles/remove-team', circleTools.removeCircleTeam],
+  ['/api/circles/publish-game', circleTools.publishGameToCircle],
+  ['/api/prompts/dismiss', prompts.dismissPrompt],
+  ['/api/prompts/clear', prompts.clearPrompts],
+];
+for (const [path, run] of circlePosts) {
+  app.post(path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(createServiceClient(), userId, req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, path);
+    }
+  });
+}
+socialGet('/api/circles/:id/removed', 'removed circle members', (u, p) => circleTools.removedMembers(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/circles/:id/requests', 'circle join requests', (u, p) => circleTools.listJoinRequests(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/circles/:id/invitable', 'people to invite', (u, p) => circleTools.peopleToInvite(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/my/circles-for-sharing', 'circles for sharing', (u) => circleTools.myCirclesForSharing(createServiceClient(), u));
+
 app.get('/api/public/orgs/:id', async (req, res) => {
   try {
     res.set('Cache-Control', 'public, max-age=60');
     res.json(await publicEvents.getPublicOrg(createServiceClient(), uuidOr404(String(req.params['id'] ?? ''))));
   } catch (err) {
     sendError(res, err, 'public organisation');
+  }
+});
+app.get('/i/:code', async (req, res) => {
+  try {
+    const code = String(req.params['code'] ?? '').slice(0, 40);
+    res.set('Cache-Control', 'public, max-age=60');
+    res.type('html').send(await publicEvents.invitePageHtml(createServiceClient(), code));
+  } catch (err) {
+    console.error('invite page failed:', err);
+    res.redirect(302, '/');
   }
 });
 app.get('/o/:id', async (req, res) => {
@@ -1490,6 +1538,20 @@ for (const [path, run] of seasonPosts) {
     }
   });
 }
+
+// Every 15 minutes (Cloud Scheduler, CRON_SECRET header): race reminders that are due (race-pack eve, race eve, gates soon).
+app.post('/api/internal/races/reminders', async (req, res) => {
+  if (!cronAllowed(req.get('x-cron-secret'))) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  try {
+    const { runRaceReminders } = await import('./raceReminders.js');
+    res.json(await runRaceReminders(createServiceClient()));
+  } catch (err) {
+    sendError(res, err, 'race reminders');
+  }
+});
 
 // Daily (Cloud Scheduler, with the CRON_SECRET header): keep every weekly series four games ahead.
 app.post('/api/internal/series/top-up', async (req, res) => {

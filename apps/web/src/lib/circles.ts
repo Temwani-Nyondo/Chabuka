@@ -22,11 +22,13 @@ export async function fetchCircles(userId: string): Promise<CircleListing[]> {
   if (circles.length === 0) return [];
   const { data: memberRows } = await supabase
     .from('circle_members')
-    .select('circle_id,user_id')
+    .select('circle_id,user_id,removed_at')
     .in('circle_id', circles.map((c) => c.id));
   const counts = new Map<string, number>();
   const mine = new Set<string>();
-  for (const row of (memberRows ?? []) as { circle_id: string; user_id: string }[]) {
+  for (const row of (memberRows ?? []) as { circle_id: string; user_id: string; removed_at?: string | null }[]) {
+    // Removed members are not counted, and are not members.
+    if (row.removed_at) continue;
     counts.set(row.circle_id, (counts.get(row.circle_id) ?? 0) + 1);
     if (row.user_id === userId) mine.add(row.circle_id);
   }

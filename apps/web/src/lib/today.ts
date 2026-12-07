@@ -338,8 +338,20 @@ export async function fetchNeedsYou(userId: string, past: MatchListing[], teams:
       cta: 'Set',
     });
   }
-  return items;
+  // Hide what this player cleared or snoozed (prompt_dismissals; their own rows only).
+  const { data: hidden } = await db.from('prompt_dismissals').select('kind,target_id,until').eq('user_id', userId);
+  const now = Date.now();
+  const off = new Set(((hidden ?? []) as { kind: string; target_id: string; until: string | null }[]).filter((h) => !h.until || new Date(h.until).getTime() > now).map((h) => `${h.kind}:${h.target_id}`));
+  return items.filter((i) => !off.has(`${i.kind}:${needsTarget(i)}`));
 }
+
+/** The thing a reminder is about (a game, a fixture, a competition): what a dismissal is stored against. */
+export function needsTarget(i: NeedsItem): string {
+  return i.id.slice(i.id.indexOf('-') + 1);
+}
+
+/** Reminders a player can clear or snooze. */
+export const DISMISSIBLE: NeedsItem['kind'][] = ['result', 'confirm', 'dispute', 'entries', 'challenge'];
 
 // The next games posted in circles I am in, soonest first.
 export async function fetchCircleUpdates(userId: string): Promise<{ circles: CircleListing[]; updates: CircleUpdate[] }> {

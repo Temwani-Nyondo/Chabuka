@@ -284,6 +284,18 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
         body: [text(p.title), text(p.note)].filter(Boolean).join(' - '),
         href: null,
       };
+    case 'race_reminder':
+      return { title: text(p.kind) === 'pack_eve' ? `Race pack tomorrow: ${text(p.title)}` : text(p.kind) === 'gates_soon' ? `Gates open soon: ${text(p.title)}` : `Race day tomorrow: ${text(p.title)}`, body: text(p.body), href: text(p.competitionId) ? `/races/${text(p.competitionId)}` : null };
+    case 'circle_invite':
+      return { title: `${text(p.from) || 'Someone'} invited you to a circle`, body: text(p.title), href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles' };
+    case 'circle_join_request':
+      return { title: `${text(p.from) || 'Someone'} asked to join ${text(p.title)}`, body: 'Let them in or decline from Manage.', href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles' };
+    case 'circle_request_approved':
+      return { title: `You're in ${text(p.title)}`, body: 'The admins let you in.', href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles' };
+    case 'circle_moderator_added':
+      return { title: `You are now a moderator of ${text(p.title)}`, body: 'You can remove posts and members and answer join requests.', href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles' };
+    case 'circle_team_joined':
+      return { title: `${text(p.team) || 'Your team'} joined a circle`, body: text(p.title), href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles' };
     case 'sponsor_requested':
       return { title: 'A company wants to sponsor your event', body: [text(p.company), text(p.package), text(p.name)].filter(Boolean).join(' · '), href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}?tab=manage` : null };
     case 'sponsor_paid':

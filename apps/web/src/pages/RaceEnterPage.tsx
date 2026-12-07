@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
-import { TSHIRT_SIZES, ageOn, formatDuration, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
+import { TSHIRT_SIZES, ageOn, packLine, formatDuration, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { API_BASE, runAction } from '../lib/api';
 import { fetchRace } from '../lib/races';
@@ -137,7 +137,7 @@ export default function RaceEnterPage() {
           {view.race.name}, {d?.name}
         </p>
         <span className="rounded-2xl bg-ink px-6 py-3 font-mono text-[40px] font-extrabold text-bg">{done.bib}</span>
-        <p className="m-0 text-[14px] text-muted">Bib number{view.settings.packCollection ? `. Collect your race pack: ${view.settings.packCollection}` : ''}</p>
+        <p className="m-0 text-[14px] text-muted">Bib number{packLine(view.settings) ? `. Collect your race pack: ${packLine(view.settings)}` : ''}{view.settings.gatesOpenAt ? `. Gates open at ${view.settings.gatesOpenAt} on race day` : ''}</p>
         <div className="flex gap-2">
           <ButtonLink to={`/races/${view.race.id}?tab=route`} variant="primary">See the course</ButtonLink>
           <Button onClick={() => { setDone(null); setForMe('other'); setWaiver(false); }}>Enter someone else</Button>

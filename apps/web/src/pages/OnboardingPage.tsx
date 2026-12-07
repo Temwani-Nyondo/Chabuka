@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { peekPendingInvite } from '../lib/pendingInvite';
+import { clearStashedFrom, readStashedFrom } from '../components/AuthForm';
 import type { ChangeEvent, FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { onboardingSchema, sportListSchema } from '@chabuka/shared';
@@ -164,7 +166,11 @@ export default function OnboardingPage() {
       const { error: iErr } = await supabase.from('user_sports').insert(rows);
       if (iErr) throw iErr;
       await refreshProfile();
-      navigate('/', { replace: true });
+      // Back to what brought them here: an invite (a circle, game or team) or the page they were trying to open.
+      const pending = peekPendingInvite();
+      const from = readStashedFrom();
+      if (from) clearStashedFrom();
+      navigate(pending ? `/i/${encodeURIComponent(pending)}` : from && from.startsWith('/') && !from.startsWith('/onboarding') ? from : '/', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save your profile.');
     } finally {

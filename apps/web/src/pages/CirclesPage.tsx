@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Newspaper, Plus, Radio, Trophy } from 'lucide-react';
-import { AGE_BANDS, LEVEL_LABELS, circleEligibility } from '@chabuka/shared';
+import { AGE_BANDS, CIRCLE_CATEGORIES, LEVEL_LABELS, circleEligibility } from '@chabuka/shared';
 import type { Circle, Level, Profile, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { createCircleAction, joinCircleAction } from '../lib/api';
@@ -15,6 +15,8 @@ import { sportLabel } from '../components/GameCard';
 import { ArticleView, PhotoGrid, ReactionBar } from '../components/Social';
 import { Avatar, Badge, Button, Card, Chip, CountBadge, EmptyState, ErrorNote, PageHeader, Segmented, Sheet, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+import { CircleRulesFields } from '../components/CircleRules';
+import type { CircleRulesValue } from '../components/CircleRules';
 
 // Circles hub: your channels (newest post first, with unread counts), the Following feed (creators, teams, events you
 // follow) and Discover. Circles are channels: their admins post, members read, react and vote.
@@ -48,7 +50,8 @@ export default function CirclesPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') as Tab) || 'yours';
-  const [data, setData] = useState<{ yours: CircleSummary[]; discover: CircleSummary[] } | null>(null);
+  const [data, setData] = useState<{ yours: CircleSummary[]; discover: CircleSummary[]; trending?: CircleSummary[] } | null>(null);
+  const [category, setCategory] = useState('');
   const [sports, setSports] = useState<Sport[]>([]);
   const [levels, setLevels] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -138,39 +141,70 @@ export default function CirclesPage() {
         ) : data.discover.length === 0 ? (
           <EmptyState icon={<Radio size={22} />} title="Nothing new to join" body="Start a circle for your sport and area." />
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {data.discover.map((c) => {
-              const reason = blockReason(c.circle, profile, levels);
-              return (
-                <Card key={c.circle.id} className="flex flex-col gap-2 p-3.5">
-                  <Link to={`/circles/${c.circle.id}`} className="flex items-center gap-3 text-ink no-underline">
-                    <CircleAvatar circle={c.circle} size={44} />
-                    <span className="min-w-0">
-                      <strong className="block truncate">{c.circle.name}</strong>
-                      <span className="text-[13px] text-muted">{[sportName(c.circle.sport_id), c.circle.area, `${c.memberCount} members`].filter(Boolean).join(' · ')}</span>
-                    </span>
-                  </Link>
-                  {c.circle.description ? <p className="m-0 line-clamp-2 text-[14px] text-muted">{c.circle.description}</p> : null}
-                  {reason ? (
-                    <span className="text-[13px] text-muted">{reason}</span>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      className="self-start"
-                      onClick={() =>
-                        void joinCircleAction(c.circle.id, token)
-                          .then(() => navigate(`/circles/${c.circle.id}`))
-                          .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not join.'))
-                      }
-                    >
-                      Join
-                    </Button>
-                  )}
-                </Card>
-              );
-            })}
-          </div>
+          <>
+            {data.trending?.length && !category ? (
+              <div className="flex flex-col gap-2">
+                <strong className="text-[15px]">Trending this month</strong>
+                <div className="flex gap-3 overflow-x-auto pb-1">
+                  {data.trending.map((c) => (
+                    <Link key={c.circle.id} to={`/circles/${c.circle.id}`} className="flex w-44 shrink-0 flex-col gap-1.5 rounded-2xl border border-line p-3 text-ink no-underline hover:bg-surface-2">
+                      <CircleAvatar circle={c.circle} size={36} />
+                      <strong className="line-clamp-1 text-[14px]">{c.circle.name}</strong>
+                      <span className="text-[12px] text-muted">{c.activity} posts · {c.memberCount} members</span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              <Chip on={!category} onClick={() => setCategory('')}>All</Chip>
+              {CIRCLE_CATEGORIES.filter((k) => data.discover.some((c) => c.circle.category === k)).map((k) => (
+                <Chip key={k} on={category === k} onClick={() => setCategory(category === k ? '' : k)}>
+                  {k}
+                </Chip>
+              ))}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {data.discover.filter((c) => !category || c.circle.category === category).map((c) => {
+                const reason = blockReason(c.circle, profile, levels);
+                const privacy = c.circle.privacy ?? 'public';
+                // Circles with rules, a welcome, or approval open the circle page so the person reads them first.
+                const readFirst = privacy !== 'public' || !!c.circle.rules?.length || !!c.circle.welcome || c.invited;
+                return (
+                  <Card key={c.circle.id} className="flex flex-col gap-2 p-3.5">
+                    <Link to={`/circles/${c.circle.id}`} className="flex items-center gap-3 text-ink no-underline">
+                      <CircleAvatar circle={c.circle} size={44} />
+                      <span className="min-w-0">
+                        <strong className="block truncate">{c.circle.name}</strong>
+                        <span className="text-[13px] text-muted">{[sportName(c.circle.sport_id), c.circle.area, `${c.memberCount} members`, privacy === 'private' ? 'Private' : null].filter(Boolean).join(' · ')}</span>
+                      </span>
+                    </Link>
+                    {c.circle.description ? <p className="m-0 line-clamp-2 text-[14px] text-muted">{c.circle.description}</p> : null}
+                    {reason ? (
+                      <span className="text-[13px] text-muted">{reason}</span>
+                    ) : c.requested ? (
+                      <span className="text-[13px] text-muted">Request sent</span>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="self-start"
+                        onClick={() =>
+                          readFirst
+                            ? navigate(`/circles/${c.circle.id}`)
+                            : void joinCircleAction(c.circle.id, token)
+                                .then(() => navigate(`/circles/${c.circle.id}`))
+                                .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not join.'))
+                        }
+                      >
+                        {c.invited ? 'See invite' : privacy === 'private' ? 'Ask to join' : 'Join'}
+                      </Button>
+                    )}
+                  </Card>
+                );
+              })}
+            </div>
+          </>
         )
       ) : null}
 
@@ -277,6 +311,7 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
   const [ageBand, setAgeBand] = useState('');
   const [level, setLevel] = useState('');
   const [photo, setPhoto] = useState<File | null>(null);
+  const [joining, setJoining] = useState<CircleRulesValue>({ privacy: 'public', category: '', rules: [], welcome: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async (e: FormEvent) => {
@@ -286,7 +321,7 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
     try {
       const photoUrl = photo ? await uploadImage(`circle-photos/${userId}`, photo) : undefined;
       const out = (await createCircleAction(
-        { name: name.trim(), area: area.trim(), sportId: sportId || undefined, description: description.trim() || undefined, ageBands: ageBand ? [ageBand] : [], levels: level ? [level] : [], photoUrl },
+        { name: name.trim(), area: area.trim(), sportId: sportId || undefined, description: description.trim() || undefined, ageBands: ageBand ? [ageBand] : [], levels: level ? [level] : [], photoUrl, privacy: joining.privacy, rules: joining.rules, welcome: joining.welcome.trim() || undefined, category: joining.category || undefined },
         token,
       )) as { circle?: { id: string } };
       if (out.circle?.id) onCreated(out.circle.id);
@@ -341,6 +376,7 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
             </div>
           ) : null}
         </div>
+        <CircleRulesFields value={joining} onChange={setJoining} />
         <Field label="Photo (optional)">
           <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0] ?? null)} />
         </Field>

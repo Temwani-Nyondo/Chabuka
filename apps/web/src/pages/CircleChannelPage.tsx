@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Bell, BellOff, BellRing, CalendarDays, ChevronLeft, ImagePlus, Megaphone, Pin, Settings2, Trash2, Trophy, Vote, X } from 'lucide-react';
+import { Bell, BellOff, BellRing, CalendarDays, ChevronLeft, ImagePlus, Megaphone, MessageCircle, Pin, Settings2, Trash2, Trophy, UserPlus, Users, Vote, X } from 'lucide-react';
 import { NOTIFY_LABELS } from '@chabuka/shared';
 import type { NotifyLevel } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -11,6 +11,9 @@ import type { CirclePost, CircleView } from '../lib/social';
 import { ArticleView, PhotoGrid, PollCard, ReactionBar } from '../components/Social';
 import { Avatar, Badge, Button, Card, EmptyState, ErrorNote, ListRow, Segmented, Sheet, Skeleton, cx } from '../components/ui';
 import { Field, ImageField, fieldCls } from '../components/CompetitionForms';
+import { BannedMembers, CircleAdminExtras, InviteSheet, JoinRequests, TeamJoinSheet, circleCall } from '../components/CircleExtras';
+import { CircleJoinSheet, CircleRulesFields } from '../components/CircleRules';
+import type { CircleRulesValue } from '../components/CircleRules';
 
 // A circle as a channel: admins post updates, photos and polls; the app posts new games, results and events; members
 // read, react and vote. Newest at the bottom like a messaging channel, with the pinned post on top.
@@ -26,6 +29,10 @@ export default function CircleChannelPage() {
   const [error, setError] = useState<string | null>(null);
   const [admin, setAdmin] = useState(false);
   const [side, setSide] = useState<'posts' | 'games'>('posts');
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [teamOpen, setTeamOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
+  const [joining, setJoining] = useState(false);
   const bottom = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
@@ -70,6 +77,15 @@ export default function CircleChannelPage() {
   const c = view.circle;
   const pinned = posts.find((p) => p.id === view.pinnedPostId) ?? null;
   const canPost = !!view.role;
+  const staff = !!view.role || !!view.moderator;
+  const privacy = c.privacy ?? 'public';
+  const rules = c.rules ?? [];
+  const join = () => {
+    setJoining(true);
+    void act(() => joinCircleAction(id, token)).finally(() => { setJoining(false); setJoinOpen(false); });
+  };
+  // A join that shows the welcome and rules first; a public circle with neither joins in one tap.
+  const startJoin = () => (rules.length || c.welcome || (privacy === 'private' && !view.invited) ? setJoinOpen(true) : join());
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col pb-28 lg:pb-8">
@@ -90,20 +106,47 @@ export default function CircleChannelPage() {
           <div className="order-last min-w-0 basis-full sm:order-none sm:basis-auto sm:flex-1">
             <h1 className="m-0 line-clamp-2 text-[22px] leading-tight">{c.name}</h1>
             <p className="m-0 text-[13px] text-muted">
-              {[c.area, `${view.memberCount} member${view.memberCount === 1 ? '' : 's'}`, view.role ? (view.role === 'owner' ? 'You own this circle' : 'You are an admin') : null].filter(Boolean).join(' · ')}
+              {[c.area, `${view.memberCount} member${view.memberCount === 1 ? '' : 's'}`, view.role ? (view.role === 'owner' ? 'You own this circle' : 'You are an admin') : view.moderator ? 'You are a moderator' : null, privacy === 'private' ? 'Private' : privacy === 'invite_only' ? 'Invite only' : null].filter(Boolean).join(' · ')}
             </p>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            {view.isMember && !view.archived ? <Button size="sm" icon={<UserPlus size={15} />} onClick={() => setInviteOpen(true)}>Invite</Button> : null}
             {view.isMember ? <NotifyMenu value={view.notify} onChange={(n) => void act(() => runAction('set_circle_notify', { circleId: id, notify: n }, token))} /> : null}
-            {view.role ? <Button size="sm" icon={<Settings2 size={15} />} onClick={() => setAdmin(true)}>Manage</Button> : null}
-            {!view.isMember && !view.removed ? (
-              <Button size="sm" variant="primary" onClick={() => void act(() => joinCircleAction(id, token))}>Join</Button>
+            {staff ? (
+              <Button size="sm" icon={<Settings2 size={15} />} onClick={() => setAdmin(true)}>
+                {view.role ? 'Manage' : 'Moderate'}{view.requestCount ? ` (${view.requestCount})` : ''}
+              </Button>
+            ) : null}
+            {!view.isMember && !view.removed && !view.archived ? (
+              view.requested ? (
+                <Button size="sm" onClick={() => void act(() => leaveCircleAction(id, token))}>Requested · Cancel</Button>
+              ) : view.invited ? (
+                <>
+                  <Button size="sm" variant="primary" onClick={startJoin}>Accept invite</Button>
+                  <Button size="sm" variant="ghost" onClick={() => void act(() => circleCall('/api/circles/invite/decline', token, { circleId: id }))}>Decline</Button>
+                </>
+              ) : privacy === 'invite_only' ? (
+                <span className="text-[13px] text-muted">Invite only</span>
+              ) : (
+                <Button size="sm" variant="primary" onClick={startJoin}>{privacy === 'private' ? 'Ask to join' : 'Join'}</Button>
+              )
+            ) : null}
+            {view.myTeamsToAdd?.length && !view.archived ? (
+              <Button size="sm" icon={<Users size={15} />} onClick={() => setTeamOpen(true)}>Join as a team</Button>
             ) : null}
           </div>
         </div>
       </header>
       {error ? <div className="px-4"><ErrorNote>{error}</ErrorNote></div> : null}
       {view.removed ? <p className="mx-4 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">The admins removed you from this circle.</p> : null}
+      {view.invited && !view.isMember ? <p className="mx-4 rounded-xl bg-brand-soft p-3 text-[14px]">You&apos;re invited to {c.name}. Accept to join, or decline.</p> : null}
+      {view.requested && !view.isMember ? <p className="mx-4 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">Request sent. The circle&apos;s admins will let you in.</p> : null}
+      {view.archived ? <p className="mx-4 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">This circle is archived: you can read it, but there are no new posts or members.{view.role === 'owner' ? ' Bring it back from Manage.' : ''}</p> : null}
+      {view.whatsappUrl ? (
+        <a href={view.whatsappUrl} target="_blank" rel="noreferrer" className="mx-4 mt-2 inline-flex items-center gap-2 self-start rounded-xl border border-line px-3 py-2 text-[14px] font-semibold text-ink no-underline hover:bg-surface-2">
+          <MessageCircle size={16} /> Join the conversation on WhatsApp
+        </a>
+      ) : null}
 
       <div className="px-4 lg:hidden">
         <Segmented<'posts' | 'games'> label="Circle sections" value={side} onChange={setSide} options={[{ value: 'posts', label: 'Posts' }, { value: 'games', label: `Games${view.games.length ? ` (${view.games.length})` : ''}` }]} />
@@ -124,7 +167,7 @@ export default function CircleChannelPage() {
             posts.map((p) => <PostCard key={p.id} post={p} view={view} token={token} onChanged={() => void load()} canReact={view.isMember || !!view.role} />)
           )}
           <div ref={bottom} />
-          {canPost ? <Composer circleId={id} token={token} userId={user?.id ?? 'me'} onPosted={() => void load()} /> : null}
+          {canPost && !view.archived ? <Composer circleId={id} token={token} userId={user?.id ?? 'me'} onPosted={() => void load()} /> : null}
           {view.isMember && view.role !== 'owner' ? (
             <button type="button" className="cursor-pointer self-center border-0 bg-transparent text-[13px] text-muted underline" onClick={() => void act(() => leaveCircleAction(id, token)).then(() => navigate('/circles'))}>
               Leave this circle
@@ -143,6 +186,22 @@ export default function CircleChannelPage() {
               ))}
             </Card>
           )}
+          {view.results?.length ? (
+            <>
+              <strong className="text-[15px]">Results</strong>
+              <Card>
+                {view.results.map((r, i) => (
+                  <ListRow
+                    key={`${r.id}-${i}`}
+                    to={r.type === 'match' ? `/games/${r.id}` : `/competitions/${r.id}`}
+                    leading={<Trophy size={18} className="text-muted" />}
+                    title={r.type === 'match' ? `${r.title}${r.homeScore != null ? ` · ${r.homeScore} - ${r.awayScore}` : ''}` : `${r.home} ${r.homeScore} - ${r.awayScore} ${r.away}`}
+                    sub={r.at ? new Date(r.at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) : undefined}
+                  />
+                ))}
+              </Card>
+            </>
+          ) : null}
           {view.events.length ? (
             <>
               <strong className="text-[15px]">Events</strong>
@@ -159,19 +218,57 @@ export default function CircleChannelPage() {
               <p className="m-0 whitespace-pre-line text-[14px] text-muted">{c.description}</p>
             </>
           ) : null}
-          <strong className="text-[15px]">Admins</strong>
+          {rules.length ? (
+            <>
+              <strong className="text-[15px]">Circle rules</strong>
+              <ol className="m-0 flex flex-col gap-1 pl-5 text-[14px] text-muted">
+                {rules.map((r) => <li key={r}>{r}</li>)}
+              </ol>
+            </>
+          ) : null}
+          {view.teams?.length ? (
+            <>
+              <strong className="text-[15px]">Teams</strong>
+              <div className="flex flex-wrap gap-2">
+                {view.teams.map((t) => (
+                  <Link key={t.id} to={`/teams/${t.id}`} className="flex items-center gap-1.5 text-[13px] text-ink no-underline">
+                    <Avatar name={t.name} src={t.logoUrl} size={24} />
+                    {t.name}
+                  </Link>
+                ))}
+              </div>
+            </>
+          ) : null}
+          {view.isMember && view.members.length ? (
+            <>
+              <strong className="text-[15px]">Members ({view.memberCount})</strong>
+              <div className="flex flex-wrap gap-2">
+                {view.members.slice(0, 40).map((m) => (
+                  <Link key={m.userId} to={`/players/${m.userId}`} className="flex items-center gap-1.5 text-[13px] text-ink no-underline">
+                    <Avatar name={m.name} src={m.photo} size={24} />
+                    {m.name}
+                  </Link>
+                ))}
+              </div>
+            </>
+          ) : null}
+          <strong className="text-[15px]">Admins and moderators</strong>
           <div className="flex flex-wrap gap-2">
             {view.admins.map((a) => (
               <Link key={a.userId} to={`/players/${a.userId}`} className="flex items-center gap-1.5 text-[13px] text-ink no-underline">
                 <Avatar name={a.name} src={a.photo} size={24} />
                 {a.name}
+                {a.role === 'moderator' ? <span className="text-muted">(moderator)</span> : null}
               </Link>
             ))}
           </div>
         </aside>
       </div>
 
-      {view.role ? <AdminSheet open={admin} view={view} token={token} onClose={() => setAdmin(false)} onChanged={() => void load()} /> : null}
+      {staff ? <AdminSheet open={admin} view={view} token={token} onClose={() => setAdmin(false)} onChanged={() => void load()} /> : null}
+      <CircleJoinSheet open={joinOpen} name={c.name} privacy={privacy} rules={rules} welcome={c.welcome ?? null} invited={view.invited} busy={joining} onJoin={join} onClose={() => setJoinOpen(false)} />
+      <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} circleId={id} circleName={c.name} token={token} />
+      {view.myTeamsToAdd?.length ? <TeamJoinSheet open={teamOpen} onClose={() => setTeamOpen(false)} circleId={id} teams={view.myTeamsToAdd} token={token} onDone={() => void load()} /> : null}
     </div>
   );
 }
@@ -200,6 +297,7 @@ function NotifyMenu({ value, onChange }: { value: NotifyLevel; onChange: (n: Not
 function PostCard({ post, view, token, onChanged, canReact }: { post: CirclePost; view: CircleView; token: string; onChanged: () => void; canReact: boolean }) {
   const auto = !post.author;
   const isAdmin = !!view.role;
+  const canRemove = isAdmin || !!view.moderator;
   const link = post.link;
   const linkTo = link ? (link.type === 'match' ? `/games/${link.id}` : link.type === 'race' ? `/races/${link.id}` : `/competitions/${link.id}`) : null;
   return (
@@ -232,7 +330,7 @@ function PostCard({ post, view, token, onChanged, canReact }: { post: CirclePost
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ReactionBar postType="circle" postId={post.id} counts={post.reactions} mine={post.myReactions} disabled={!canReact} />
-        {isAdmin || post.mine ? (
+        {canRemove || post.mine ? (
           <div className="flex gap-1">
             {isAdmin ? (
               <Button size="sm" variant="ghost" aria-label={post.pinned ? 'Unpin' : 'Pin'} onClick={() => void runAction('pin_circle_post', { postId: post.id, pinned: !post.pinned }, token).then(onChanged)}>
@@ -338,16 +436,26 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
   const [about, setAbout] = useState(c.description ?? '');
   const [photo, setPhoto] = useState<string | null>(c.photo_url ?? null);
   const [cover, setCover] = useState<string | null>(c.cover_url ?? null);
+  const [rulesValue, setRulesValue] = useState<CircleRulesValue>({ privacy: c.privacy ?? 'public', category: c.category ?? '', rules: c.rules ?? [], welcome: c.welcome ?? '' });
+  const [bannedKey, setBannedKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const owner = view.role === 'owner';
+  const isAdmin = !!view.role;
+  const myRank = owner ? 3 : view.role === 'admin' ? 2 : 1;
+  const rankOf = (userId: string) => {
+    const r = view.admins.find((a) => a.userId === userId)?.role;
+    return r === 'owner' ? 3 : r === 'admin' ? 2 : r === 'moderator' ? 1 : 0;
+  };
   const adminIds = new Set(view.admins.map((a) => a.userId));
   const run = (fn: () => Promise<unknown>) =>
     void fn()
       .then(onChanged)
       .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Something went wrong.'));
   return (
-    <Sheet open={open} onClose={onClose} title="Manage circle" wide>
+    <Sheet open={open} onClose={onClose} title={isAdmin ? 'Manage circle' : 'Moderate circle'} wide>
       <div className="flex flex-col gap-4">
+        <JoinRequests circleId={c.id} token={token} onChanged={onChanged} />
+        {isAdmin ? (<>
         <Field label="Name">
           <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
         </Field>
@@ -364,6 +472,12 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
         <Button variant="primary" onClick={() => run(() => updateCircleAction({ circleId: c.id, name: name.trim(), area: area.trim(), description: about.trim() || null, photoUrl: photo, coverUrl: cover } as never, token))}>
           Save details
         </Button>
+        <strong className="text-[15px]">Joining and rules</strong>
+        <CircleRulesFields value={rulesValue} onChange={setRulesValue} />
+        <Button onClick={() => run(() => updateCircleAction({ circleId: c.id, privacy: rulesValue.privacy, category: rulesValue.category || null, rules: rulesValue.rules, welcome: rulesValue.welcome.trim() || null } as never, token))}>
+          Save joining and rules
+        </Button>
+        </>) : null}
         <strong className="text-[15px]">Members ({view.members.length})</strong>
         <Card>
           {view.members.map((m) => {
@@ -373,23 +487,33 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
                 key={m.userId}
                 leading={<Avatar name={m.name} src={m.photo} size={32} />}
                 title={m.name}
-                sub={role === 'owner' ? 'Owner' : role === 'admin' ? 'Admin' : 'Member'}
+                sub={role === 'owner' ? 'Owner' : role === 'admin' ? 'Admin' : role === 'moderator' ? 'Moderator' : 'Member'}
                 trailing={
-                  role === 'owner' ? null : (
-                    <div className="flex gap-1">
-                      {owner ? (
-                        adminIds.has(m.userId) ? (
-                          <Button size="sm" variant="ghost" onClick={() => run(() => runAction('remove_circle_admin', { circleId: c.id, userId: m.userId }, token))}>Remove admin</Button>
-                        ) : (
-                          <Button size="sm" onClick={() => run(() => runAction('add_circle_admin', { circleId: c.id, userId: m.userId }, token))}>Make admin</Button>
-                        )
+                  role === 'owner' || rankOf(m.userId) >= myRank ? null : (
+                    <div className="flex flex-wrap justify-end gap-1">
+                      {owner && role !== 'admin' ? (
+                        <Button size="sm" onClick={() => run(() => runAction('add_circle_admin', { circleId: c.id, userId: m.userId, role: 'admin' }, token))}>Make admin</Button>
+                      ) : null}
+                      {isAdmin && !role ? (
+                        <Button size="sm" variant="ghost" onClick={() => run(() => runAction('add_circle_admin', { circleId: c.id, userId: m.userId, role: 'moderator' }, token))}>Make moderator</Button>
+                      ) : null}
+                      {isAdmin && adminIds.has(m.userId) ? (
+                        <Button size="sm" variant="ghost" onClick={() => run(() => runAction('remove_circle_admin', { circleId: c.id, userId: m.userId }, token))}>{role === 'admin' ? 'Remove admin' : 'Remove moderator'}</Button>
                       ) : null}
                       {owner ? (
                         <Button size="sm" variant="ghost" onClick={() => run(() => runAction('transfer_circle_ownership', { circleId: c.id, userId: m.userId }, token))}>Make owner</Button>
                       ) : null}
-                      {owner || !adminIds.has(m.userId) ? (
-                        <Button size="sm" variant="danger" onClick={() => run(() => runAction('remove_circle_member', { circleId: c.id, userId: m.userId }, token))}>Remove</Button>
-                      ) : null}
+                      <Button size="sm" variant="ghost" onClick={() => run(() => runAction('remove_circle_member', { circleId: c.id, userId: m.userId }, token))}>Remove</Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => {
+                          if (!window.confirm(`Ban ${m.name}? They leave the circle and cannot join again, even with an invite link, until you let them back in.`)) return;
+                          run(() => circleCall('/api/circles/ban', token, { circleId: c.id, userId: m.userId }).then(() => setBannedKey((k) => k + 1)));
+                        }}
+                      >
+                        Ban
+                      </Button>
                     </div>
                   )
                 }
@@ -398,6 +522,8 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
           })}
         </Card>
         {error ? <ErrorNote>{error}</ErrorNote> : null}
+        <BannedMembers circleId={c.id} token={token} refreshKey={bannedKey} />
+        {isAdmin ? <CircleAdminExtras circleId={c.id} circleName={c.name} owner={owner} archived={!!view.archived} whatsappUrl={view.whatsappUrl ?? null} token={token} onChanged={onChanged} /> : null}
       </div>
     </Sheet>
   );
