@@ -365,6 +365,25 @@ const POI_STYLE: Record<string, { label: string; draw: (x: number, y: number, r:
       </g>
     ),
   },
+  // Cycling: feed zones and roadside mechanics.
+  feed: {
+    label: 'Feed zone',
+    draw: (x, y, r, c) => (
+      <g>
+        <rect x={x - r} y={y - r} width={r * 2} height={r * 2} rx={r * 0.3} fill={c.accent} stroke="#FFFFFF" strokeWidth={r * 0.2} />
+        <text x={x} y={y + r * 0.42} textAnchor="middle" fontFamily={D} fontWeight={900} fontSize={r * 1.2} fill="#FFFFFF">F</text>
+      </g>
+    ),
+  },
+  mechanic: {
+    label: 'Bike mechanic',
+    draw: (x, y, r) => (
+      <g>
+        <circle cx={x} cy={y} r={r} fill="#14181F" stroke="#FFFFFF" strokeWidth={r * 0.2} />
+        <text x={x} y={y + r * 0.42} textAnchor="middle" fontFamily={D} fontWeight={900} fontSize={r * 1.2} fill="#FFFFFF">M</text>
+      </g>
+    ),
+  },
 };
 
 function EndPill({ x, y, label, color }: { x: number; y: number; label: string; color: string }) {

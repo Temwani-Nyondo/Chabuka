@@ -33,6 +33,7 @@ function world() {
     race_officials: new Map(),
     competition_sponsors: new Map(),
     profiles: new Map(),
+    sports: new Map(),
   };
   const keys: Record<string, (row: Row) => string> = {
     race_routes: (x) => String(x['distance_id']),

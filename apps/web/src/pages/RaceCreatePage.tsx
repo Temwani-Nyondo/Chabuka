@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
-import { CATEGORY_LABELS, COMPETITION_CATEGORIES, DEFAULT_AGE_BANDS, RACE_PRESETS, createRaceSchema, formatMoney } from '@chabuka/shared';
-import type { CompetitionCategory, Sport, Wave } from '@chabuka/shared';
+import { CATEGORY_LABELS, COMPETITION_CATEGORIES, DEFAULT_AGE_BANDS, DEFAULT_RIDE_WAIVER, RACE_PRESETS, RIDE_PRESETS, createRaceSchema, formatMoney, raceWords } from '@chabuka/shared';
+import type { CompetitionCategory, RaceDiscipline, Sport, Wave } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
 import { fetchSports } from '../lib/matches';
@@ -10,7 +10,7 @@ import { Badge, Button, Card, Chip, ErrorNote, PageHeader, cx } from '../compone
 import { EventDetailsFields, Field, detailsToInput, emptyDetails, fieldCls } from '../components/CompetitionForms';
 import type { EventDetails } from '../components/CompetitionForms';
 
-// Organise a race: what kind, the distances (fee, field size, start time, bibs), the event details (banner, host,
+// Organise a race or a ride (cycling): what kind, the distances (fee, field size, start time, bibs), the event details (banner, host,
 // cause, sponsors later), and registration (waiver, waves, closing date). The course for each distance is drawn on
 // the race page right after, where the distances already exist.
 
@@ -29,15 +29,20 @@ interface DistanceDraft {
 
 const STEPS = ['Race', 'Distances', 'Details', 'Registration', 'Review'];
 
-function draftFor(preset: (typeof RACE_PRESETS)[number], index: number): DistanceDraft {
+const DEFAULT_RUN_WAIVER =
+  'I am fit to take part and take part at my own risk. I agree to follow the marshals and the race rules, and I allow the organiser to use photos taken on the day.';
+
+type Preset = (typeof RACE_PRESETS)[number] | (typeof RIDE_PRESETS)[number];
+
+function draftFor(preset: Preset, index: number): DistanceDraft {
   const from = index * 1000 + 1;
   return {
     name: preset.label,
     km: String(preset.km),
     laps: 1,
-    time: preset.key === 'full' || preset.key === 'half' ? '05:30' : '07:00',
-    cutoff: preset.key === 'full' ? '360' : preset.key === 'half' ? '210' : '',
-    minAge: preset.key === 'full' || preset.key === 'half' ? '18' : '',
+    time: preset.key === 'full' || preset.key === 'half' ? '05:30' : preset.key === 'ride_100' || preset.key === 'century' ? '06:00' : '07:00',
+    cutoff: preset.key === 'full' ? '360' : preset.key === 'half' ? '210' : preset.key === 'century' ? '480' : preset.key === 'ride_100' ? '330' : '',
+    minAge: preset.key === 'full' || preset.key === 'half' || preset.key === 'century' ? '18' : preset.key === 'ride_100' ? '16' : '',
     limit: '500',
     price: '',
     bibFrom: String(from),
@@ -53,14 +58,14 @@ export default function RaceCreatePage() {
   const [sports, setSports] = useState<Sport[]>([]);
   const [name, setName] = useState('');
   const [trail, setTrail] = useState(false);
+  const [discipline, setDiscipline] = useState<RaceDiscipline>('run');
+  const w = raceWords(discipline);
   const [category, setCategory] = useState<CompetitionCategory>('community');
   const [area, setArea] = useState(profile?.area ?? '');
   const [date, setDate] = useState('');
   const [distances, setDistances] = useState<DistanceDraft[]>([]);
   const [details, setDetails] = useState<EventDetails>(emptyDetails);
-  const [waiver, setWaiver] = useState(
-    'I am fit to take part and take part at my own risk. I agree to follow the marshals and the race rules, and I allow the organiser to use photos taken on the day.',
-  );
+  const [waiver, setWaiver] = useState(DEFAULT_RUN_WAIVER);
   const [closes, setCloses] = useState('');
   const [tshirts, setTshirts] = useState(true);
   const [pack, setPack] = useState('');
@@ -72,9 +77,17 @@ export default function RaceCreatePage() {
     fetchSports().then(setSports).catch(() => setSports([]));
   }, []);
 
-  const sportId = sports.find((s) => s.name.toLowerCase() === (trail ? 'hiking' : 'marathon'))?.id ?? sports.find((s) => s.name.toLowerCase() === 'marathon')?.id ?? '';
+  const sportName = discipline === 'ride' ? 'cycling' : trail ? 'hiking' : 'marathon';
+  const sportId = sports.find((s) => s.name.toLowerCase() === sportName)?.id ?? sports.find((s) => s.name.toLowerCase() === 'marathon')?.id ?? '';
+  const presets: readonly Preset[] = discipline === 'ride' ? RIDE_PRESETS : RACE_PRESETS;
+  const chooseDiscipline = (d: RaceDiscipline) => {
+    setDiscipline(d);
+    setDistances([]);
+    // Swap the default waiver only if the organiser has not written their own.
+    setWaiver((cur) => (cur === DEFAULT_RUN_WAIVER || cur === DEFAULT_RIDE_WAIVER ? (d === 'ride' ? DEFAULT_RIDE_WAIVER : DEFAULT_RUN_WAIVER) : cur));
+  };
   const setD = (i: number, patch: Partial<DistanceDraft>) => setDistances((list) => list.map((d, j) => (j === i ? { ...d, ...patch } : d)));
-  const addPreset = (p: (typeof RACE_PRESETS)[number]) => {
+  const addPreset = (p: Preset) => {
     if (p.key === 'trail') setTrail(true);
     setDistances((list) => [...list, draftFor(p, list.length)]);
   };
@@ -159,8 +172,15 @@ export default function RaceCreatePage() {
 
       {step === 0 ? (
         <div className="flex flex-col gap-4">
-          <Field label="Race name">
-            <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder="Lusaka City Marathon 2026" />
+          <div className="flex flex-col gap-1.5 text-[13px] font-semibold">
+            Running or cycling
+            <div className="flex flex-wrap gap-2">
+              <Chip on={discipline === 'run'} onClick={() => chooseDiscipline('run')}>Run or walk</Chip>
+              <Chip on={discipline === 'ride'} onClick={() => chooseDiscipline('ride')}>Cycling</Chip>
+            </div>
+          </div>
+          <Field label={discipline === 'ride' ? 'Event name' : 'Race name'}>
+            <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder={discipline === 'ride' ? 'Lusaka 100 Sportive 2026' : 'Lusaka City Marathon 2026'} />
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Race date">
@@ -180,23 +200,25 @@ export default function RaceCreatePage() {
               ))}
             </div>
           </div>
-          <label className="flex items-center gap-2 text-[14px] font-semibold">
-            <input type="checkbox" checked={trail} onChange={(e) => setTrail(e.target.checked)} className="h-5 w-5" />
-            Trail or hiking event (off-road)
-          </label>
+          {discipline === 'run' ? (
+            <label className="flex items-center gap-2 text-[14px] font-semibold">
+              <input type="checkbox" checked={trail} onChange={(e) => setTrail(e.target.checked)} className="h-5 w-5" />
+              Trail or hiking event (off-road)
+            </label>
+          ) : null}
         </div>
       ) : null}
 
       {step === 1 ? (
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap gap-2">
-            {RACE_PRESETS.map((p) => (
+            {presets.map((p) => (
               <Button key={p.key} size="sm" icon={<Plus size={15} />} onClick={() => addPreset(p)}>
                 {p.label}
               </Button>
             ))}
           </div>
-          {distances.length === 0 ? <Card className="p-4 text-[14px] text-muted">Add the distances runners can choose. You can change everything later.</Card> : null}
+          {distances.length === 0 ? <Card className="p-4 text-[14px] text-muted">Add the distances {w.participants} can choose. You can change everything later.</Card> : null}
           {distances.map((d, i) => (
             <Card key={i} className="flex flex-col gap-3 p-4">
               <div className="flex items-center gap-2">
@@ -243,7 +265,7 @@ export default function RaceCreatePage() {
               </label>
             </Card>
           ))}
-          {anyPaid ? <p className="m-0 text-[13px] text-muted">Paid entries are sold through WaitApp: runners pay there and their bib appears here once paid.</p> : null}
+          {anyPaid ? <p className="m-0 text-[13px] text-muted">Paid entries are sold through WaitApp: {w.participants} pay there and their bib appears here once paid.</p> : null}
         </div>
       ) : null}
 
@@ -251,13 +273,13 @@ export default function RaceCreatePage() {
 
       {step === 3 ? (
         <div className="flex flex-col gap-4">
-          <Field label="Waiver runners accept">
+          <Field label={`Waiver ${w.participants} accept`}>
             <textarea className={cx(fieldCls, 'h-28 py-2')} maxLength={5000} value={waiver} onChange={(e) => setWaiver(e.target.value)} />
           </Field>
           <Field label="Entries close (optional)">
             <input type="datetime-local" className={fieldCls} value={closes} onChange={(e) => setCloses(e.target.value)} />
           </Field>
-          <Field label="Race-pack collection (optional)" hint="Where and when runners collect bibs and T-shirts.">
+          <Field label="Race-pack collection (optional)" hint={`Where and when ${w.participants} collect bibs${discipline === 'ride' ? ', number boards' : ''} and T-shirts.`}>
             <input className={fieldCls} value={pack} maxLength={500} onChange={(e) => setPack(e.target.value)} placeholder="Friday 4 Dec, 10:00-18:00, East Park Mall" />
           </Field>
           <label className="flex items-center gap-2 text-[14px] font-semibold">
@@ -266,7 +288,7 @@ export default function RaceCreatePage() {
           </label>
           <Card className="flex flex-col gap-2 p-4">
             <strong className="text-[14px]">Start waves (optional)</strong>
-            <p className="m-0 text-[13px] text-muted">Runners are placed by the finish time they expect. Leave empty for one start.</p>
+            <p className="m-0 text-[13px] text-muted">{w.Participants} are placed by the finish time they expect. Leave empty for one start.</p>
             {waves.map((w, i) => (
               <div key={i} className="flex items-center gap-2">
                 <input className={fieldCls} value={w.label} maxLength={30} onChange={(e) => setWaves((l) => l.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} aria-label="Wave name" />

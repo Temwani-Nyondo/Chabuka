@@ -105,7 +105,7 @@ export default function RacePostersPage() {
       sponsors: sponsors.map((sp, i) => ({ name: sp.name, logo: images.sponsors[i] ?? null })),
       rows,
       gatesOpen: edits.gates || s.gatesOpenAt || null,
-      lateNote: edits.late || (s.lateStartMinutes ? `Be on time: no joining a race after ${s.lateStartMinutes} minutes.` : null),
+      lateNote: edits.late || (s.lateStartMinutes ? `Be on time: no joining ${view?.discipline === 'ride' ? 'the ride' : 'a race'} after ${s.lateStartMinutes} minutes.` : null),
       pack:
         s.pack && pd
           ? {
@@ -248,7 +248,7 @@ export default function RacePostersPage() {
                   </div>
                 ))}
                 <Field label="Gates line"><input className={fieldCls} value={edits.gates} placeholder={s.gatesOpenAt ?? '03:50'} onChange={(e) => setEdits({ ...edits, gates: e.target.value })} /></Field>
-                <Field label="Small print"><input className={fieldCls} value={edits.late} placeholder={data.lateNote ?? 'Runners are advised to observe time.'} maxLength={90} onChange={(e) => setEdits({ ...edits, late: e.target.value })} /></Field>
+                <Field label="Small print"><input className={fieldCls} value={edits.late} placeholder={data.lateNote ?? (view?.discipline === 'ride' ? 'Riders are advised to observe time.' : 'Runners are advised to observe time.')} maxLength={90} onChange={(e) => setEdits({ ...edits, late: e.target.value })} /></Field>
               </>
             ) : (
               <>

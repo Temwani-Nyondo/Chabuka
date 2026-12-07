@@ -18,6 +18,8 @@ export const POI_COLOURS: Record<string, string> = {
   cheer: '#D97706',
   bag_drop: '#4B5563',
   turn: '#DB2777',
+  feed: '#EA580C',
+  mechanic: '#1F2937',
 };
 
 export function FitBounds({ points }: { points: RoutePoint[] }) {

@@ -177,3 +177,19 @@ describe('inputs', () => {
     ).toBe(false);
   });
 });
+
+describe('cycling races', () => {
+  it('cycling rides, everything else runs', async () => {
+    const { disciplineOfSport, raceWords, speed, RIDE_PRESETS } = await import('./races.js');
+    expect(disciplineOfSport('cycling')).toBe('ride');
+    expect(disciplineOfSport('Mountain biking')).toBe('ride');
+    expect(disciplineOfSport('marathon')).toBe('run');
+    expect(disciplineOfSport(null)).toBe('run');
+    expect(raceWords('ride')).toMatchObject({ Participant: 'Rider', tempoLabel: 'Speed' });
+    expect(raceWords('run')).toMatchObject({ Participant: 'Runner', tempoLabel: 'Pace' });
+    expect(speed(3 * 3600 + 30 * 60, 100)).toBe('28.6 km/h');
+    expect(speed(null, 100)).toBe('');
+    expect(raceWords('ride').tempo(3600, 30)).toBe('30.0 km/h');
+    expect(RIDE_PRESETS.map((p) => p.km)).toContain(100);
+  });
+});

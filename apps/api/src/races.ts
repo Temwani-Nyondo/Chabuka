@@ -1,7 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { RaceDiscipline } from '@chabuka/shared';
 import {
   ageGroup,
   ageOn,
+  disciplineOfSport,
   checkInRunnerSchema,
   climb,
   createRaceSchema,
@@ -64,6 +66,7 @@ interface RaceRow {
   waitapp_event_id: string | null;
   waitapp_checkout_url: string | null;
   registration_questions: { label: string; required: boolean }[] | null;
+  sport_id?: string | null;
 }
 
 export interface DistanceRow {
@@ -818,6 +821,13 @@ export async function publishResults(svc: SupabaseClient, userId: string, raw: u
 
 // --- Reads ------------------------------------------------------------------------------------
 
+/** Run or ride, from the race's sport (cycling rides). */
+export async function disciplineOf(svc: SupabaseClient, sportId: string | null | undefined): Promise<RaceDiscipline> {
+  if (!sportId) return 'run';
+  const { data } = await svc.from('sports').select('name').eq('id', sportId).maybeSingle();
+  return disciplineOfSport((data as { name?: string } | null)?.name);
+}
+
 export async function getRaceView(svc: SupabaseClient, userId: string, raceId: string, deps: Deps = {}) {
   const now = deps.now ?? new Date();
   const race = await loadRace(svc, raceId);
@@ -835,6 +845,7 @@ export async function getRaceView(svc: SupabaseClient, userId: string, raceId: s
   const { data: orgProfile } = await svc.from('profiles').select('name').eq('id', race.organiser_id).maybeSingle();
   return {
     race: { ...race, organiser_name: (orgProfile as { name?: string } | null)?.name ?? null },
+    discipline: await disciplineOf(svc, race.sport_id),
     settings: settingsOf(race),
     isOrganiser: race.organiser_id === userId,
     roles,
@@ -927,6 +938,7 @@ export async function getRaceResults(svc: SupabaseClient, userId: string, raceId
     };
   });
   return {
+    discipline: await disciplineOf(svc, race.sport_id),
     distances: visible.map((d) => ({ id: d.id, name: d.name, km: d.distance_km, published: d.results_published })),
     results: rows.sort((a, b) => (a.overall ?? 1e9) - (b.overall ?? 1e9) || (a.gunSeconds ?? 1e9) - (b.gunSeconds ?? 1e9)),
   };
@@ -986,6 +998,7 @@ export async function raceEntryForm(svc: SupabaseClient, raceId: string, now = n
   const open = race.status === 'registration' && !(race.registration_closes_at && new Date(race.registration_closes_at) < now);
   return {
     kind: 'race' as const,
+    discipline: await disciplineOf(svc, race.sport_id),
     competitionId: race.id,
     name: race.name,
     area: race.area,

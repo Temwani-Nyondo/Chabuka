@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
-import { TSHIRT_SIZES, ageOn, packLine, formatDuration, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
+import { TSHIRT_SIZES, ageOn, packLine, formatDuration, raceWords, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { API_BASE, runAction } from '../lib/api';
 import { fetchRace } from '../lib/races';
@@ -169,10 +169,10 @@ export default function RaceEnterPage() {
         ) : null}
       </div>
 
-      <Segmented<'me' | 'other'> label="Who is running" value={forMe} onChange={setForMe} options={[{ value: 'me', label: 'Me' }, { value: 'other', label: 'Someone else' }]} />
+      <Segmented<'me' | 'other'> label={raceWords(view.discipline).who} value={forMe} onChange={setForMe} options={[{ value: 'me', label: 'Me' }, { value: 'other', label: 'Someone else' }]} />
 
       <Card className="flex flex-col gap-3.5 p-4">
-        <Field label="Runner's full name" hint="As it should appear in the results">
+        <Field label={`${raceWords(view.discipline).Participant}'s full name`} hint="As it should appear in the results">
           <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} autoComplete={forMe === 'me' ? 'name' : 'off'} />
         </Field>
         {forMe === 'me' && mine?.birthDate && mine.gender && !editBirth ? (
@@ -203,7 +203,7 @@ export default function RaceEnterPage() {
             ) : null}
           </>
         )}
-        {tooYoung ? <ErrorNote>The {d?.name} is for runners aged {d?.min_age} and over on race day.</ErrorNote> : null}
+        {tooYoung ? <ErrorNote>The {d?.name} is for {raceWords(view.discipline).participants} aged {d?.min_age} and over on race day.</ErrorNote> : null}
         <Field label="Phone for race-day messages">
           <input className={fieldCls} value={phone} maxLength={30} inputMode="tel" onChange={(e) => setPhone(e.target.value)} />
         </Field>
@@ -251,13 +251,13 @@ export default function RaceEnterPage() {
           <p className="m-0 whitespace-pre-line text-[13px] text-muted">{view.settings.waiverText}</p>
           <label className="flex items-center gap-2 text-[14px] font-semibold">
             <input type="checkbox" checked={waiver} onChange={(e) => setWaiver(e.target.checked)} className="h-5 w-5" />
-            {forMe === 'me' ? 'I accept' : 'I accept on behalf of the runner (as their parent, guardian or with their agreement)'}
+            {forMe === 'me' ? 'I accept' : `I accept on behalf of the ${raceWords(view.discipline).participant} (as their parent, guardian or with their agreement)`}
           </label>
         </Card>
       ) : (
         <label className="flex items-center gap-2 text-[14px] font-semibold">
           <input type="checkbox" checked={waiver} onChange={(e) => setWaiver(e.target.checked)} className="h-5 w-5" />
-          The runner takes part at their own risk
+          The {raceWords(view.discipline).participant} takes part at their own risk
         </label>
       )}
 

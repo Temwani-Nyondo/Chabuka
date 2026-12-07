@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, Download, Flag, HandHeart, MapPin, Search, Timer, Upload, Users } from 'lucide-react';
-import { CATEGORY_LABELS, POI_LABELS, packLine, RESULT_STATUS_LABELS, formatDuration, pace, parseResultsCsv, toGpx, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
+import { CATEGORY_LABELS, POI_LABELS, packLine, RESULT_STATUS_LABELS, formatDuration, parseResultsCsv, raceWords, toGpx, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import type { CompetitionCategory, CsvResultRow } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
@@ -123,7 +123,7 @@ export default function RacePage() {
           options={[
             { value: 'overview', label: 'Overview' },
             { value: 'route', label: 'Route' },
-            { value: 'runners', label: 'Runners' },
+            { value: 'runners', label: raceWords(view.discipline).Participants },
             { value: 'results', label: 'Results' },
             ...(official ? [{ value: 'manage' as Tab, label: 'Manage' }] : []),
           ]}
@@ -134,7 +134,7 @@ export default function RacePage() {
         {tab === 'overview' ? <Overview view={view} /> : null}
         {tab === 'route' ? <RouteTab view={view} /> : null}
         {tab === 'runners' ? <Runners view={view} /> : null}
-        {tab === 'results' ? <Results raceId={race.id} token={token} distances={view.distances} /> : null}
+        {tab === 'results' ? <Results raceId={race.id} token={token} distances={view.distances} words={raceWords(view.discipline)} /> : null}
         {tab === 'manage' && official ? <Manage view={view} token={token} act={act} reload={load} openRoute={params.get('setup') === 'route'} /> : null}
       </div>
     </div>
@@ -220,7 +220,7 @@ function Overview({ view }: { view: RaceView }) {
         <Card className="flex gap-3 p-4">
           <HandHeart size={22} className="shrink-0 text-brand-text" />
           <div className="flex flex-col gap-1">
-            <strong>Running for {race.cause_name}</strong>
+            <strong>{view.discipline === 'ride' ? 'Riding' : 'Running'} for {race.cause_name}</strong>
             {race.cause_description ? <p className="m-0 text-[14px]">{race.cause_description}</p> : null}
             {race.fundraising_note ? <p className="m-0 text-[13px] text-muted">{race.fundraising_note}</p> : null}
             {race.cause_url ? <a href={race.cause_url} target="_blank" rel="noreferrer" className="text-[13px] font-bold text-brand-text">About the cause</a> : null}
@@ -307,6 +307,7 @@ function RouteTab({ view }: { view: RaceView }) {
 // --- Runners ----------------------------------------------------------------------------------
 
 function Runners({ view }: { view: RaceView }) {
+  const w = raceWords(view.discipline);
   const [q, setQ] = useState('');
   const [distanceId, setDistanceId] = useState(view.distances[0]?.id ?? '');
   const list = view.startList.filter((r) => (view.distances.length < 2 || r.distanceId === distanceId) && (!q || r.name.toLowerCase().includes(q.toLowerCase()) || String(r.bib ?? '').includes(q)));
@@ -318,7 +319,7 @@ function Runners({ view }: { view: RaceView }) {
         <input className={cx(fieldCls, 'pl-9')} placeholder="Search name or bib" value={q} onChange={(e) => setQ(e.target.value)} />
       </label>
       {list.length === 0 ? (
-        <EmptyState icon={<Users size={22} />} title="No runners yet" body="Confirmed runners appear here with their bib number." />
+        <EmptyState icon={<Users size={22} />} title={`No ${w.participants} yet`} body={`Confirmed ${w.participants} appear here with their bib number.`} />
       ) : (
         <Card>
           {list.slice(0, 300).map((r) => (
@@ -333,7 +334,7 @@ function Runners({ view }: { view: RaceView }) {
 
 // --- Results ----------------------------------------------------------------------------------
 
-function Results({ raceId, token, distances }: { raceId: string; token: string; distances: RaceDistance[] }) {
+function Results({ raceId, token, distances, words }: { raceId: string; token: string; distances: RaceDistance[]; words: ReturnType<typeof raceWords> }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof fetchRaceResults>> | null>(null);
   const [distanceId, setDistanceId] = useState('');
   const [who, setWho] = useState<'all' | 'female' | 'male'>('all');
@@ -381,9 +382,9 @@ function Results({ raceId, token, distances }: { raceId: string; token: string; 
             <tr className="text-left text-[12px] text-muted">
               <th className="px-3 py-2">#</th>
               <th className="px-2 py-2">Bib</th>
-              <th className="px-2 py-2">Runner</th>
+              <th className="px-2 py-2">{words.Participant}</th>
               <th className="px-2 py-2 text-right">Time</th>
-              <th className="hidden px-2 py-2 text-right sm:table-cell">Pace</th>
+              <th className="hidden px-2 py-2 text-right sm:table-cell">{words.tempoLabel}</th>
               <th className="hidden px-3 py-2 sm:table-cell">Group</th>
             </tr>
           </thead>
@@ -399,7 +400,7 @@ function Results({ raceId, token, distances }: { raceId: string; token: string; 
                     {r.club ? <span className="block text-[12px] text-muted">{r.club}</span> : null}
                   </td>
                   <td className="px-2 py-2 text-right font-mono font-bold">{r.status === 'finished' ? formatDuration(secs) : RESULT_STATUS_LABELS[r.status]}</td>
-                  <td className="hidden px-2 py-2 text-right text-muted sm:table-cell">{r.status === 'finished' ? pace(secs, km) : ''}</td>
+                  <td className="hidden px-2 py-2 text-right text-muted sm:table-cell">{r.status === 'finished' ? words.tempo(secs, km) : ''}</td>
                   <td className="hidden px-3 py-2 text-muted sm:table-cell">
                     {r.gender === 'female' ? 'W' : 'M'} {r.ageGroup ?? ''}
                     {r.agePos ? ` (${r.agePos})` : ''}
@@ -573,7 +574,7 @@ function RaceDay({ view, token, act }: { view: RaceView; token: string; act: Act
                   }}
                 />
               </label>
-              <Button size="sm" variant={d.results_published ? 'secondary' : 'primary'} onClick={() => void act(() => runAction('publish_results', { distanceId: d.id, publish: !d.results_published }, token), d.results_published ? 'Results hidden.' : 'Results published. Runners have been told their time.')}>
+              <Button size="sm" variant={d.results_published ? 'secondary' : 'primary'} onClick={() => void act(() => runAction('publish_results', { distanceId: d.id, publish: !d.results_published }, token), d.results_published ? 'Results hidden.' : `Results published. ${raceWords(view.discipline).Participants} have been told their time.`)}>
                 {d.results_published ? 'Hide results' : 'Publish results'}
               </Button>
             </div>
@@ -615,7 +616,7 @@ function RaceDay({ view, token, act }: { view: RaceView; token: string; act: Act
         </Card>
       ))}
       <p className="m-0 text-[13px] text-muted">
-        Finish-line volunteers need the Finish role (Manage, Sales, staff, sponsors). Each volunteer opens the finish line on their phone and types bib numbers as runners cross.
+        Finish-line volunteers need the Finish role (Manage, Sales, staff, sponsors). Each volunteer opens the finish line on their phone and types bib numbers as {raceWords(view.discipline).participants} cross.
       </p>
     </div>
   );
@@ -631,13 +632,13 @@ function SalesStaff({ view, token, act, reload }: { view: RaceView; token: strin
       <Section title="Paid entry">
         <Card className="flex flex-col gap-2 p-4 text-[14px]">
           {paid.length === 0 ? (
-            <span className="text-muted">Every distance is free: runners are confirmed straight away.</span>
+            <span className="text-muted">Every distance is free: {raceWords(view.discipline).participants} are confirmed straight away.</span>
           ) : view.race.waitapp_checkout_url ? (
             <>
               <span>
                 <Badge tone="brand">On sale</Badge> {paid.map((d) => `${d.name} ${money(d)}`).join(', ')} through WaitApp.
               </span>
-              <span className="text-muted">Runners fill in their details here, pay on WaitApp, and get their bib as soon as the payment clears. Refunds are done on WaitApp.</span>
+              <span className="text-muted">{raceWords(view.discipline).Participants} fill in their details here, pay on WaitApp, and get their bib as soon as the payment clears. Refunds are done on WaitApp.</span>
             </>
           ) : (
             <>
@@ -654,7 +655,7 @@ function SalesStaff({ view, token, act, reload }: { view: RaceView; token: strin
       </Section>
       <Section title="Race staff">
         <Card className="flex flex-col gap-2 p-4">
-          <p className="m-0 text-[13px] text-muted">Finish-line volunteers record bibs as runners cross; check-in staff hand out race packs.</p>
+          <p className="m-0 text-[13px] text-muted">Finish-line volunteers record bibs as {raceWords(view.discipline).participants} cross; check-in staff hand out race packs.</p>
           <div className="flex flex-wrap gap-2">
             <input className={cx(fieldCls, 'max-w-[260px]')} type="email" placeholder="Their Chabuka account email" value={email} onChange={(e) => setEmail(e.target.value)} />
             <Segmented<'finish' | 'checkin'> label="Role" value={role} onChange={setRole} options={[{ value: 'finish', label: 'Finish line' }, { value: 'checkin', label: 'Check-in' }]} />

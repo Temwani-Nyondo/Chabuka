@@ -1,4 +1,4 @@
-import type { RaceSettings, ResultStatus, RoutePoi, RoutePoint } from '@chabuka/shared';
+import type { RaceDiscipline, RaceSettings, ResultStatus, RoutePoi, RoutePoint } from '@chabuka/shared';
 import { API_BASE } from './api';
 import { loadGoogleMaps } from './googleMaps';
 
@@ -54,6 +54,8 @@ export interface RaceEntry {
 }
 
 export interface RaceView {
+  /** Run or ride (cycling): decides the wording, pace or speed. */
+  discipline?: RaceDiscipline;
   race: {
     id: string;
     name: string;
@@ -142,7 +144,7 @@ async function get<T>(path: string, token: string, fallback: string): Promise<T>
 export const fetchRace = (token: string, id: string) => get<RaceView>(`/api/races/${id}`, token, 'Could not load the race.');
 export const fetchRaceEntries = (token: string, id: string) => get<{ entries: RaceEntry[] }>(`/api/races/${id}/entries`, token, 'Could not load entries.').then((r) => r.entries);
 export const fetchRaceResults = (token: string, id: string) =>
-  get<{ distances: { id: string; name: string; km: number; published: boolean }[]; results: ResultRow[] }>(`/api/races/${id}/results`, token, 'Could not load results.');
+  get<{ discipline?: RaceDiscipline; distances: { id: string; name: string; km: number; published: boolean }[]; results: ResultRow[] }>(`/api/races/${id}/results`, token, 'Could not load results.');
 export const fetchLine = (token: string, distanceId: string) => get<LineState>(`/api/race-distances/${distanceId}/line`, token, 'Could not open the finish line.');
 export const fetchMyRaces = (token: string) => get<{ races: MyRace[] }>('/api/my/races', token, 'Could not load your races.').then((r) => r.races);
 

@@ -11,7 +11,7 @@ import { COMPETITION_CATEGORIES } from './competitions.js';
 /** [lat, lng] or [lat, lng, elevation in metres]. */
 export type RoutePoint = [number, number] | [number, number, number];
 
-export const POI_TYPES = ['start', 'finish', 'water', 'sponge', 'medical', 'toilets', 'cheer', 'bag_drop', 'turn'] as const;
+export const POI_TYPES = ['start', 'finish', 'water', 'sponge', 'medical', 'toilets', 'cheer', 'bag_drop', 'turn', 'feed', 'mechanic'] as const;
 export type PoiType = (typeof POI_TYPES)[number];
 export const POI_LABELS: Record<PoiType, string> = {
   start: 'Start',
@@ -23,6 +23,8 @@ export const POI_LABELS: Record<PoiType, string> = {
   cheer: 'Cheer zone',
   bag_drop: 'Bag drop',
   turn: 'Turnaround',
+  feed: 'Feed zone',
+  mechanic: 'Bike mechanic',
 };
 
 export interface RoutePoi {
@@ -434,6 +436,55 @@ export function pace(seconds: number | null | undefined, km: number): string {
   const per = seconds / km;
   return `${Math.floor(per / 60)}:${String(Math.round(per % 60)).padStart(2, '0')} /km`;
 }
+
+/** Average speed, for rides: "28.4 km/h". */
+export function speed(seconds: number | null | undefined, km: number): string {
+  if (seconds == null || !seconds || !km) return '';
+  return `${(km / (seconds / 3600)).toFixed(1)} km/h`;
+}
+
+// --- Disciplines: a race is run (running, walking, trail) or ridden (cycling) -------------------------------------------
+export const RACE_DISCIPLINES = ['run', 'ride'] as const;
+export type RaceDiscipline = (typeof RACE_DISCIPLINES)[number];
+
+/** The discipline a race's sport implies: the cycling sport rides, everything else runs. */
+export function disciplineOfSport(sportName: string | null | undefined): RaceDiscipline {
+  return /cycl|bike|biking/i.test(sportName ?? '') ? 'ride' : 'run';
+}
+
+export interface RaceWords {
+  participant: string;
+  Participant: string;
+  participants: string;
+  Participants: string;
+  /** "running" / "riding" */
+  doing: string;
+  /** "Who is running" */
+  who: string;
+  /** Pace for runs, speed for rides. */
+  tempo: (seconds: number | null | undefined, km: number) => string;
+  tempoLabel: string;
+}
+
+export function raceWords(d: RaceDiscipline | null | undefined): RaceWords {
+  return d === 'ride'
+    ? { participant: 'rider', Participant: 'Rider', participants: 'riders', Participants: 'Riders', doing: 'riding', who: 'Who is riding', tempo: speed, tempoLabel: 'Speed' }
+    : { participant: 'runner', Participant: 'Runner', participants: 'runners', Participants: 'Runners', doing: 'running', who: 'Who is running', tempo: pace, tempoLabel: 'Pace' };
+}
+
+/** Distances an organiser can add in one tap, for a ride. */
+export const RIDE_PRESETS = [
+  { key: 'fun_ride', label: 'Fun ride', km: 20 },
+  { key: 'ride_50', label: '50 km', km: 50 },
+  { key: 'ride_100', label: '100 km sportive', km: 100 },
+  { key: 'century', label: '160 km (century)', km: 160 },
+  { key: 'gravel', label: 'Gravel ride', km: 60 },
+  { key: 'mtb', label: 'Mountain bike', km: 30 },
+  { key: 'kids_ride', label: 'Kids ride', km: 5 },
+] as const;
+
+export const DEFAULT_RIDE_WAIVER =
+  'I am fit to take part and take part at my own risk. I will wear a helmet, ride a roadworthy bike, follow the marshals, the road rules and the race rules, and I allow the organiser to use photos taken on the day.';
 
 export interface CsvResultRow {
   line: number;
