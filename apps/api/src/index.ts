@@ -1539,7 +1539,7 @@ for (const [path, run] of seasonPosts) {
   });
 }
 
-// Every 15 minutes (Cloud Scheduler, CRON_SECRET header): race reminders that are due (race-pack eve, race eve, gates soon).
+// Hourly (Cloud Scheduler job chabuka-race-reminders, CRON_SECRET header): race reminders that are due (race-pack eve, race eve, gates soon).
 app.post('/api/internal/races/reminders', async (req, res) => {
   if (!cronAllowed(req.get('x-cron-secret'))) {
     res.status(401).json({ error: 'Unauthorized' });
