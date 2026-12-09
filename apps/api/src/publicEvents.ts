@@ -208,7 +208,15 @@ export async function getPublicOrg(svc: SupabaseClient, id: string) {
     bannerUrl: s(e['banner_url']),
   });
   const sorted = events.map(card).sort((a, b) => String(a.startsOn ?? '').localeCompare(String(b.startsOn ?? '')));
+  // Its official circles (one per sport): names only, joining happens on the circle under its own rules.
+  const { data: circleRows } = await svc.from('circles').select('id,name,sport_id,archived_at').eq('org_id', id);
+  const liveCircles = ((circleRows ?? []) as { id: string; name: string; sport_id: string | null; archived_at: string | null }[]).filter((c) => !c.archived_at);
+  const { data: sportRows } = liveCircles.length ? await svc.from('sports').select('id,name').in('id', liveCircles.map((c) => c.sport_id).filter((x): x is string => !!x)) : { data: [] };
+  const sportOf = new Map(((sportRows ?? []) as { id: string; name: string }[]).map((x) => [x.id, x.name]));
   return {
+    circles: liveCircles.map((c) => ({ id: c.id, name: c.name, sport: c.sport_id ? (sportOf.get(c.sport_id) ?? '') : '' })),
+    /** Clubs and academies take adult members who ask; schools add their own players. */
+    takesMembers: o['kind'] === 'club' || o['kind'] === 'academy',
     org: {
       id,
       kind: String(o['kind']),

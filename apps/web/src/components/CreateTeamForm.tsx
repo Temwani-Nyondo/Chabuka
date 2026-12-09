@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { createTeamSchema, TEAM_CATEGORIES, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
+import { createTeamSchema, NEW_TEAM_CATEGORIES, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
 import type { Sport, TeamCategory } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { createTeamAction } from '../lib/api';
@@ -122,13 +122,13 @@ export default function CreateTeamForm({ onDone }: { onDone: () => void }) {
             </div>
           </div>
           <label className="field">
-            Category
+            Kind of team
             <select
               className="input"
               value={category}
               onChange={(e) => setCategory(e.target.value as TeamCategory)}
             >
-              {TEAM_CATEGORIES.map((c) => (
+              {NEW_TEAM_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
                   {TEAM_CATEGORY_LABELS[c]}
                 </option>

@@ -865,6 +865,7 @@ describe('team management (Amendment 4, section 1)', () => {
     const { client, circles } = fakeDb();
     const created = (await createCircle(client, ORGANISER, {
       name: 'Lusaka Hiking',
+      sportId: SPORT_ID,
       area: 'Lusaka',
       privacy: 'public',
       rules: [],

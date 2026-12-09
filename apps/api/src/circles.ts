@@ -144,6 +144,11 @@ export async function joinCircleAsTeam(svc: SupabaseClient, userId: string, raw:
   const { data: me } = await svc.from('team_members').select('role').eq('team_id', input.teamId).eq('user_id', userId).maybeSingle();
   const role = (me as { role?: string } | null)?.role;
   if (role !== 'owner' && role !== 'captain') throw new ActionError(403, "Only the team's captain or owner can bring it in.");
+  // A circle is the community for one sport: a team joins the circles of the sport it plays.
+  const { data: tsport } = await svc.from('teams').select('sport_id').eq('id', input.teamId).maybeSingle();
+  if (circle.sport_id && (tsport as { sport_id?: string } | null)?.sport_id !== circle.sport_id) {
+    throw new ActionError(409, 'This circle is for another sport. A team joins the circles for the sport it plays.');
+  }
   // A private or invite-only circle takes a team only from someone already inside it.
   if ((circle as { privacy?: string }).privacy && (circle as { privacy?: string }).privacy !== 'public' && !(await membership(svc, circle.id, userId))) {
     throw new ActionError(403, 'Join this circle yourself first, then bring your team in.');

@@ -31,7 +31,7 @@ export function CircleRulesFields({ value, onChange }: { value: CircleRulesValue
         </select>
       </Field>
       <div className="flex flex-col gap-1.5 text-[13px] font-semibold">
-        Category (optional)
+        Focus (optional)
         <div className="flex flex-wrap gap-2">
           {CIRCLE_CATEGORIES.map((c) => (
             <Chip key={c} on={value.category === c} onClick={() => set({ category: value.category === c ? '' : c })}>

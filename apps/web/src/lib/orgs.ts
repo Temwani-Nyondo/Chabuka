@@ -50,6 +50,11 @@ export interface OrgView {
   staff: { userId: string; name: string; role: StaffRole; title: string | null }[];
   players: OrgPlayer[];
   teams: OrgTeam[];
+  /** Official circles, one per sport. */
+  circles?: { id: string; name: string; sportId: string | null; sport: string }[];
+  /** Adults asking to join (clubs and academies). */
+  joinRequests?: { userId: string; name: string; photo: string | null; at: string }[];
+  canTakeMembers?: boolean;
 }
 
 export interface RosterRow {
@@ -92,6 +97,10 @@ export const importRoster = (token: string, orgId: string, rows: RosterRow[]) =>
 export const updateMember = (token: string, body: { orgId: string; playerId: string; grade?: string; status?: 'active' | 'left' }) => post('/api/orgs/roster/update', token, body, 'Could not save.');
 export const renewClaim = (token: string, orgId: string, playerId: string) => post<{ claimUrl: string }>('/api/orgs/roster/renew-claim', token, { orgId, playerId }, 'Could not make a new link.');
 export const claimRoster = (token: string, code: string, birthDate: string) => post<{ childId: string }>('/api/orgs/roster/claim', token, { code, birthDate }, 'Could not link your child.');
+export const createOrgCircle = (token: string, body: { orgId: string; sportId: string }) => post<{ circleId: string }>('/api/orgs/circles', token, body, 'Could not start the circle.');
+export const askToJoinOrg = (token: string, orgId: string) => post<{ state: 'requested' | 'member' }>('/api/orgs/join-request', token, { orgId }, 'Could not send your request.');
+export const decideOrgJoin = (token: string, body: { orgId: string; userId: string; approve: boolean }) => post<{ state: string }>('/api/orgs/join-request/decide', token, body, 'Could not answer the request.');
+export const fetchOrgStanding = (token: string, orgId: string) => call<{ member: boolean; requested: boolean; staff: StaffRole | null }>(`/api/orgs/${orgId}/standing`, token, {}, 'Could not load.');
 export const createOrgTeam = (token: string, body: { orgId: string; name: string; sportId: string; categoryLabel?: string }) => post<{ teamId: string }>('/api/orgs/teams', token, body, 'Could not create the team.');
 export const setSquad = (token: string, teamId: string, add: string[], remove: string[]) => post('/api/orgs/teams/squad', token, { teamId, add, remove }, 'Could not update the squad.');
 export const addTeamCoach = (token: string, teamId: string, staffUserId: string) => post('/api/orgs/teams/coach', token, { teamId, staffUserId }, 'Could not add the coach.');

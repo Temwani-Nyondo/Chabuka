@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, Copy, Crown, ScrollText, Settings2, Shirt as ShirtIcon, UserPlus } from 'lucide-react';
 import { JOIN_POLICY_LABELS, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
 import type { JoinPolicy, Team, TeamRole } from '@chabuka/shared';
@@ -211,8 +211,16 @@ export default function TeamDetailPage() {
             <div className="min-w-0">
               <h1 className="m-0 text-white">{team.name}</h1>
               <p className="m-0 text-[13px] text-white/85">
-                {[TEAM_CATEGORY_LABELS[team.category], team.area].filter(Boolean).join(' · ')} · {members.length} player{members.length === 1 ? '' : 's'}
+                {[team.category === 'club' ? null : TEAM_CATEGORY_LABELS[team.category], team.area].filter(Boolean).join(' · ')} · {members.length} player{members.length === 1 ? '' : 's'}
               </p>
+              {detail.org ? (
+                <p className="m-0 mt-0.5 text-[13px] text-white/90">
+                  Part of{' '}
+                  <Link to={`/o/${detail.org.id}`} className="font-semibold text-white underline">
+                    {detail.org.name}
+                  </Link>
+                </p>
+              ) : null}
               {form.length ? (
                 <span className="mt-1.5 inline-flex rounded-md bg-black/20 p-1">
                   <FormGuide results={form} />
@@ -221,6 +229,20 @@ export default function TeamDetailPage() {
             </div>
           </div>
           {description ? <p className="m-0 mt-3 max-w-[60ch] text-[14px] text-white/90">{description}</p> : null}
+          {detail.circles.length ? (
+            <p className="m-0 mt-2 text-[13px] text-white/90">
+              In{' '}
+              {detail.circles.map((c, i) => (
+                <span key={c.id}>
+                  {i ? ', ' : ''}
+                  <Link to={`/circles/${c.id}`} className="font-semibold text-white underline">
+                    {c.name}
+                  </Link>
+                  {c.official ? ' (official)' : ''}
+                </span>
+              ))}
+            </p>
+          ) : null}
           {!myRole ? (
             <div className="mt-3">
               <FollowButton subjectType="team" subjectId={team.id} />

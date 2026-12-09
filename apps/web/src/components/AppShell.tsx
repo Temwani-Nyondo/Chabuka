@@ -233,7 +233,8 @@ export default function AppShell() {
               <CreateItem icon={<RouteIcon size={20} />} title="Organise a race or ride" sub="Runs, rides and fun runs: a mapped course and results" onClick={() => go('/races/new')} />
               <CreateItem icon={<CircleDot size={20} />} title="Pool and billiards" sub="Challenge a player or run a tournament, with rankings" onClick={() => go('/pool')} />
           <CreateItem icon={<Flag size={20} />} title="Organise a golf day" sub="Flights, tee times, live Stableford or stroke play scores" onClick={() => go('/golf/new')} />
-              <CreateItem icon={<Users size={20} />} title="Start a circle" sub="A channel for a sport and a place" onClick={() => go('/circles?create=1')} />
+              <CreateItem icon={<Users size={20} />} title="Start a circle" sub="The community for a sport in your area" onClick={() => go('/circles?create=1')} />
+              <CreateItem icon={<Building size={20} />} title="Start a club, school or academy" sub="Staff, rosters and teams, with a circle for each sport" onClick={() => go('/orgs?create=1')} />
             </CreateGroup>
             <CreateGroup label="Venue">
               <CreateItem icon={<Building size={20} />} title="List a venue" sub="Publish slots and take bookings" onClick={() => go('/venues/dashboard')} />

@@ -7,6 +7,8 @@ import { useAuth } from '../auth/AuthContext';
 import { joinCircleAction, leaveCircleAction, runAction, updateCircleAction } from '../lib/api';
 import { uploadImage } from '../lib/upload';
 import { fetchCirclePosts, fetchCircleView, timeAgo } from '../lib/social';
+import { fetchSports } from '../lib/matches';
+import type { Sport } from '@chabuka/shared';
 import type { CirclePost, CircleView } from '../lib/social';
 import { ArticleView, PhotoGrid, PollCard, ReactionBar } from '../components/Social';
 import { Avatar, Badge, Button, Card, EmptyState, ErrorNote, ListRow, Segmented, Sheet, Skeleton, cx } from '../components/ui';
@@ -107,6 +109,11 @@ export default function CircleChannelPage() {
           )}
           <div className="order-last min-w-0 basis-full sm:order-none sm:basis-auto sm:flex-1">
             <h1 className="m-0 line-clamp-2 text-[22px] leading-tight">{c.name}</h1>
+            {view.org ? (
+              <Link to={`/o/${view.org.id}`} className="text-[13px] font-semibold text-brand-text no-underline">
+                Official circle of {view.org.name}
+              </Link>
+            ) : null}
             <p className="m-0 text-[13px] text-muted">
               {[c.area, `${view.memberCount} member${view.memberCount === 1 ? '' : 's'}`, view.role ? (view.role === 'owner' ? 'You own this circle' : 'You are an admin') : view.moderator ? 'You are a moderator' : null, privacy === 'private' ? 'Private' : privacy === 'invite_only' ? 'Invite only' : null].filter(Boolean).join(' · ')}
             </p>
@@ -435,6 +442,11 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
   const c = view.circle;
   const [name, setName] = useState(c.name);
   const [area, setArea] = useState(c.area ?? '');
+  const [sportId, setSportId] = useState(c.sport_id ?? '');
+  const [sports, setSports] = useState<Sport[]>([]);
+  useEffect(() => {
+    if (open) fetchSports().then(setSports).catch(() => setSports([]));
+  }, [open]);
   const [about, setAbout] = useState(c.description ?? '');
   const [photo, setPhoto] = useState<string | null>(c.photo_url ?? null);
   const [cover, setCover] = useState<string | null>(c.cover_url ?? null);
@@ -461,9 +473,19 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
         <Field label="Name">
           <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <Field label="Area">
-          <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} />
-        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Area">
+            <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} />
+          </Field>
+          <Field label="Sport" hint="A circle is the community for one sport">
+            <select className={fieldCls} value={sportId} onChange={(e) => setSportId(e.target.value)}>
+              <option value="" disabled>Pick the sport</option>
+              {sports.map((s) => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
         <Field label="About">
           <textarea className={`${fieldCls} h-24 py-2`} value={about} maxLength={1000} onChange={(e) => setAbout(e.target.value)} />
         </Field>
@@ -471,7 +493,7 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
           <ImageField label="Photo" value={photo} folder="circle-photos" onChange={setPhoto} />
           <ImageField label="Cover" value={cover} folder="circle-covers" wide onChange={setCover} />
         </div>
-        <Button variant="primary" onClick={() => run(() => updateCircleAction({ circleId: c.id, name: name.trim(), area: area.trim(), description: about.trim() || null, photoUrl: photo, coverUrl: cover } as never, token))}>
+        <Button variant="primary" onClick={() => run(() => updateCircleAction({ circleId: c.id, name: name.trim(), area: area.trim(), ...(sportId ? { sportId } : {}), description: about.trim() || null, photoUrl: photo, coverUrl: cover } as never, token))}>
           Save details
         </Button>
         <strong className="text-[15px]">Joining and rules</strong>

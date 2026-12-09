@@ -53,6 +53,8 @@ interface CircleRow {
   levels: string[];
   archived_at?: string | null;
   whatsapp_url?: string | null;
+  /** Set when this is a club's, school's or academy's official circle for this sport. */
+  org_id?: string | null;
 }
 
 interface MemberRow {
@@ -448,6 +450,15 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
   ]);
   const requested = new Set(((reqRows ?? []) as { circle_id: string }[]).map((r) => r.circle_id));
   const invited = new Set(((invRows ?? []) as { circle_id: string }[]).map((r) => r.circle_id));
+  // Circles are the community around a sport: Discover puts the player's sports first, then their area.
+  const [{ data: sportRows }, { data: meRow }] = await Promise.all([
+    svc.from('user_sports').select('sport_id').eq('user_id', userId),
+    svc.from('profiles').select('area').eq('id', userId).maybeSingle(),
+  ]);
+  const mySportIds = ((sportRows ?? []) as { sport_id: string }[]).map((r) => r.sport_id);
+  const mySports = new Set(mySportIds);
+  const myArea = ((meRow as { area?: string | null } | null)?.area ?? '').trim().toLowerCase();
+  const orgs = await orgNames(svc, list.map((c) => c.org_id ?? null));
   const monthAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const out = list.map((c) => {
     const mine = allMembers.find((m) => m.circle_id === c.id && m.user_id === userId) ?? null;
@@ -456,6 +467,8 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
     const unread = mine ? cp.filter((p) => p.author_id !== userId && (!mine.last_read_at || p.created_at > mine.last_read_at)).length : 0;
     return {
       circle: c,
+      /** The club, school or academy this is the official circle of. */
+      org: c.org_id ? (orgs.get(c.org_id) ?? null) : null,
       memberCount: allMembers.filter((m) => m.circle_id === c.id).length,
       isMember: !!mine,
       role: myRole.get(c.id) ?? null,
@@ -472,9 +485,23 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
   });
   const yours = out.filter((c) => c.isMember).sort((a, b) => (b.last?.at ?? b.circle.id).localeCompare(a.last?.at ?? a.circle.id));
   // Invite-only circles stay out of Discover unless you were invited.
-  const discover = out.filter((c) => !c.isMember && !c.removed && !c.circle.archived_at && ((c.circle as { privacy?: string }).privacy !== 'invite_only' || c.invited));
+  const rank = (c: (typeof out)[number]) =>
+    (c.circle.sport_id && mySports.has(c.circle.sport_id) ? 0 : 2) + (myArea && (c.circle.area ?? '').trim().toLowerCase() === myArea ? 0 : 1);
+  const discover = out
+    .filter((c) => !c.isMember && !c.removed && !c.circle.archived_at && ((c.circle as { privacy?: string }).privacy !== 'invite_only' || c.invited))
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i)
+    .map(({ c }) => c);
   const trending = [...discover].filter((c) => c.activity > 0).sort((a, b) => b.activity - a.activity || b.memberCount - a.memberCount).slice(0, 6);
-  return { yours, discover, trending };
+  return { yours, discover, trending, mySportIds };
+}
+
+/** Names of organisations, for the "Official circle of ..." badge. */
+export async function orgNames(svc: SupabaseClient, ids: (string | null)[]): Promise<Map<string, { id: string; name: string; kind: string }>> {
+  const want = [...new Set(ids.filter((x): x is string => !!x))];
+  if (!want.length) return new Map();
+  const { data } = await svc.from('organisations').select('id,name,kind').in('id', want);
+  return new Map(((data ?? []) as { id: string; name: string; kind: string }[]).map((o) => [o.id, o]));
 }
 
 export async function getCircle(svc: SupabaseClient, userId: string, circleId: string) {
@@ -515,15 +542,17 @@ export async function getCircle(svc: SupabaseClient, userId: string, circleId: s
     pinnedPostId: (pinned as PostRow | null)?.deleted_at ? null : ((pinned as PostRow | null)?.id ?? null),
     games: gamesRes.data ?? [],
     events: eventsRes.data ?? [],
-    ...(await circleExtras(svc, circle.id, userId, !!mine || !!role)),
+    ...(await circleExtras(svc, circle.id, userId, !!mine || !!role, circle.sport_id)),
     // The circle's WhatsApp conversation: members only, so the group is never handed to strangers.
     whatsappUrl: mine || role ? (circle.whatsapp_url ?? null) : null,
     archived: !!circle.archived_at,
+    /** The club, school or academy this is the official circle of. */
+    org: circle.org_id ? ((await orgNames(svc, [circle.org_id])).get(circle.org_id) ?? null) : null,
   };
 }
 
 /** Teams in the circle, recent results of its games and fixtures, and the captain's teams that could join. */
-async function circleExtras(svc: SupabaseClient, circleId: string, userId: string, member: boolean) {
+async function circleExtras(svc: SupabaseClient, circleId: string, userId: string, member: boolean, sportId: string | null = null) {
   const [{ data: ct }, { data: played }, { data: comps }, { data: myTeams }] = await Promise.all([
     svc.from('circle_teams').select('team_id,created_at').eq('circle_id', circleId),
     svc.from('matches').select('id,title,starts_at,status,home_score,away_score').eq('circle_id', circleId).lt('starts_at', new Date().toISOString()).order('starts_at', { ascending: false }).limit(20),
@@ -532,8 +561,8 @@ async function circleExtras(svc: SupabaseClient, circleId: string, userId: strin
   ]);
   const teamIds = ((ct ?? []) as { team_id: string }[]).map((t) => t.team_id);
   const leadIds = ((myTeams ?? []) as { team_id: string; role: string }[]).filter((m) => m.role === 'owner' || m.role === 'captain').map((m) => m.team_id);
-  const { data: tnames } = teamIds.length || leadIds.length ? await svc.from('teams').select('id,name,logo_url').in('id', [...new Set([...teamIds, ...leadIds])]) : { data: [] };
-  const tmap = new Map(((tnames ?? []) as { id: string; name: string; logo_url: string | null }[]).map((t) => [t.id, t]));
+  const { data: tnames } = teamIds.length || leadIds.length ? await svc.from('teams').select('id,name,logo_url,sport_id').in('id', [...new Set([...teamIds, ...leadIds])]) : { data: [] };
+  const tmap = new Map(((tnames ?? []) as { id: string; name: string; logo_url: string | null; sport_id?: string | null }[]).map((t) => [t.id, t]));
   const compIds = ((comps ?? []) as { id: string }[]).map((c) => c.id);
   const { data: fx } = compIds.length
     ? await svc.from('fixtures').select('id,competition_id,home_team_id,away_team_id,home_score,away_score,status,starts_at').in('competition_id', compIds).eq('status', 'finished').limit(40)
@@ -554,7 +583,10 @@ async function circleExtras(svc: SupabaseClient, circleId: string, userId: strin
     teams: teamIds.map((id) => ({ id, name: tmap.get(id)?.name ?? 'Team', logoUrl: tmap.get(id)?.logo_url ?? null })),
     results: member ? results : results.slice(0, 5),
     // Teams I captain that are not in the circle yet: "Join as a team".
-    myTeamsToAdd: leadIds.filter((id) => !teamIds.includes(id)).map((id) => ({ id, name: tmap.get(id)?.name ?? 'Team' })),
+    // Only teams in the circle's sport: a circle is the community for one sport.
+    myTeamsToAdd: leadIds
+      .filter((id) => !teamIds.includes(id) && (!sportId || tmap.get(id)?.sport_id === sportId))
+      .map((id) => ({ id, name: tmap.get(id)?.name ?? 'Team' })),
   };
 }
 

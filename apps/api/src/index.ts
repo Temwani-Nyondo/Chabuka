@@ -1415,6 +1415,7 @@ app.get('/api/pass/:token/calendar.ics', async (req, res) => {
 
 // --- Organisations (orgs.ts): schools, clubs, academies -----------------------------------------------------------
 socialGet('/api/orgs/mine', 'my organisations', (u) => orgs.myOrgs(createServiceClient(), u));
+socialGet('/api/orgs/:id/standing', 'your place in this organisation', (u, p) => orgs.myOrgStanding(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/orgs/:id', 'organisation', (u, p) => orgs.orgView(createServiceClient(), u, uuidOr404(p['id'])));
 const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
   ['/api/orgs', orgs.createOrg],
@@ -1427,6 +1428,9 @@ const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string
   ['/api/orgs/roster/renew-claim', orgs.renewClaim],
   ['/api/orgs/roster/claim', orgs.claimRoster],
   ['/api/orgs/teams', orgs.createOrgTeam],
+  ['/api/orgs/circles', orgs.createOrgCircle],
+  ['/api/orgs/join-request', orgs.requestToJoinOrg],
+  ['/api/orgs/join-request/decide', orgs.decideOrgJoin],
   ['/api/orgs/teams/squad', orgs.setSquad],
   ['/api/orgs/teams/coach', orgs.addTeamCoach],
   ['/api/orgs/transfer-director', orgs.transferDirector],

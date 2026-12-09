@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Building2, Plus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import * as api from '../lib/orgs';
@@ -15,7 +15,8 @@ export default function OrgsPage() {
   const navigate = useNavigate();
   const [orgs, setOrgs] = useState<MyOrg[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [params] = useSearchParams();
+  const [creating, setCreating] = useState(() => params.get('create') === '1');
   const [kind, setKind] = useState<OrgKind>('school');
   const [name, setName] = useState('');
   const [area, setArea] = useState('');

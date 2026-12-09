@@ -312,6 +312,10 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: 'Your organisation was approved', body: text(p.title), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
     case 'org_rejected':
       return { title: 'Your organisation was not approved', body: [text(p.title), text(p.note)].filter(Boolean).join(' - '), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
+    case 'org_join_request':
+      return { title: `${text(p.name) || 'Someone'} asked to join ${text(p.title)}`, body: 'Answer on the Players tab.', href: text(p.orgId) ? `/orgs/${text(p.orgId)}?tab=players` : '/orgs' };
+    case 'org_join_approved':
+      return { title: `You are now a member of ${text(p.title)}`, body: 'Its official circles for your sports are in Circles.', href: text(p.orgId) ? `/o/${text(p.orgId)}` : '/circles' };
     case 'org_director':
       return { title: 'You are now the director', body: text(p.title), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
     case 'venue_pending':

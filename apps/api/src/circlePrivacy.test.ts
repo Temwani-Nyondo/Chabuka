@@ -136,6 +136,38 @@ describe('circle privacy', () => {
   });
 });
 
+describe('circles are sport communities', () => {
+  const FOOTBALL = id(40);
+  const NETBALL = id(41);
+  it('Discover puts circles for my sports first, then my area', async () => {
+    const w = world();
+    w.t['circles']!.get(CIRCLE)!['sport_id'] = FOOTBALL;
+    w.t['circles']!.set(id(2), { id: id(2), name: 'Lusaka Netball', created_by: OWNER, sport_id: NETBALL, area: 'Woodlands', age_bands: [], genders: [], levels: [], created_at: '2026-12-08' });
+    w.t['circles']!.set(id(3), { id: id(3), name: 'Woodlands Football', created_by: OWNER, sport_id: FOOTBALL, area: 'Woodlands', age_bands: [], genders: [], levels: [], created_at: '2026-12-07' });
+    w.t['user_sports']!.set(`${NEWBIE}:${FOOTBALL}`, { user_id: NEWBIE, sport_id: FOOTBALL, level: 'recreational' });
+    w.t['profiles']!.get(NEWBIE)!['area'] = 'Woodlands';
+    const out = await social.listCircles(w.svc, NEWBIE);
+    expect(out.discover.map((c) => c.circle.name)).toEqual(['Woodlands Football', 'Avondale Sunday League', 'Lusaka Netball']);
+    expect(out.mySportIds).toEqual([FOOTBALL]);
+  });
+
+  it('a team joins only the circles for the sport it plays', async () => {
+    const w = world();
+    w.t['circles']!.get(CIRCLE)!['sport_id'] = FOOTBALL;
+    w.t['teams']!.get(TEAM)!['sport_id'] = NETBALL;
+    await expect(ct.joinCircleAsTeam(w.svc, CAPTAIN, { circleId: CIRCLE, teamId: TEAM })).rejects.toThrow(/another sport/);
+    w.t['teams']!.get(TEAM)!['sport_id'] = FOOTBALL;
+    expect((await ct.joinCircleAsTeam(w.svc, CAPTAIN, { circleId: CIRCLE, teamId: TEAM })).joined).toBeGreaterThan(0);
+  });
+
+  it('a new circle needs a sport and a focus from the list', async () => {
+    const { createCircleSchema } = await import('@chabuka/shared');
+    expect(createCircleSchema.safeParse({ name: 'X', area: 'Y' }).success).toBe(false);
+    expect(createCircleSchema.safeParse({ name: 'X', area: 'Y', sportId: FOOTBALL, category: 'Workplace' }).success).toBe(false);
+    expect(createCircleSchema.safeParse({ name: 'X', area: 'Y', sportId: FOOTBALL, category: 'Training' }).success).toBe(true);
+  });
+});
+
 describe('circle moderators and bans', () => {
   it('moderators remove and ban members, but not admins, settings or other moderators', async () => {
     const w = world();

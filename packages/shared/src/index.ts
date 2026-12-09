@@ -355,6 +355,11 @@ export const TEAM_CATEGORIES = [
 ] as const;
 export const teamCategorySchema = z.enum(TEAM_CATEGORIES);
 export type TeamCategory = z.infer<typeof teamCategorySchema>;
+/**
+ * Kinds a new team can pick. 'club' stays readable on old rows only: a team that belongs to a club, school or
+ * academy says so through its organisation (teams.org_id), not through a category.
+ */
+export const NEW_TEAM_CATEGORIES = TEAM_CATEGORIES.filter((c) => c !== 'club') as Exclude<TeamCategory, 'club'>[];
 
 export const TEAM_CATEGORY_LABELS: Record<TeamCategory, string> = {
   corporate: 'Corporate',
@@ -422,7 +427,7 @@ export type Challenge = z.infer<typeof challengeSchema>;
 export const createTeamSchema = z.object({
   name: z.string().trim().min(1, 'Team name is required').max(80),
   sportId: z.string().uuid(),
-  category: teamCategorySchema.default('recreational'),
+  category: teamCategorySchema.refine((c) => c !== 'club', 'A club team is made from the club\'s page').default('recreational'),
   city: z.string().trim().max(80).optional(),
   area: z.string().trim().min(1, 'Area is required').max(80),
   logoUrl: z.string().url().optional(),
@@ -789,8 +794,11 @@ export const CIRCLE_PRIVACY_LABEL: Record<CirclePrivacy, string> = {
   private: 'Private: people ask, admins let them in',
   invite_only: 'Invite only: by invite or invite link',
 };
-/** Discover categories. */
-export const CIRCLE_CATEGORIES = ['Social games', 'Training', 'Competitive', 'Running', 'Fitness', 'Community', 'Workplace', 'Neighbourhood'] as const;
+/**
+ * A circle's focus. The sport says what it is about; the focus says what kind of community it is. Deliberately not
+ * sports (Running) or team kinds (Workplace, Neighbourhood): those belong to the circle's sport and to teams.
+ */
+export const CIRCLE_CATEGORIES = ['Social games', 'Training', 'Competitive', 'Beginners welcome'] as const;
 /** Rules a creator can tap to add. */
 export const SUGGESTED_CIRCLE_RULES = [
   'Be respectful on and off the pitch.',
@@ -803,11 +811,12 @@ export const SUGGESTED_CIRCLE_RULES = [
 
 const circleRulesSchema = z.array(z.string().trim().min(1).max(200)).max(10);
 const circleWelcomeSchema = z.string().trim().max(500);
-const circleCategorySchema = z.string().trim().max(40);
+const circleCategorySchema = z.enum(CIRCLE_CATEGORIES);
 
 export const createCircleSchema = z.object({
   name: z.string().trim().min(1, 'Circle name is required').max(80),
-  sportId: z.string().uuid().optional(),
+  /** Every circle is the community around one sport: that is how people find the circles they can join. */
+  sportId: z.string({ message: 'Pick the sport' }).uuid('Pick the sport'),
   area: z.string().trim().min(1, 'Area is required').max(80),
   description: z.string().trim().max(500).optional(),
   ageBands: z.array(z.string().trim().min(1).max(20)).max(5).default([]),
@@ -825,6 +834,7 @@ export type CreateCircleInput = z.infer<typeof createCircleSchema>;
 export const updateCircleSchema = z.object({
   circleId: z.string().uuid(),
   name: z.string().trim().min(1).max(80).optional(),
+  sportId: z.string().uuid().optional(),
   description: z.string().trim().max(1000).nullable().optional(),
   area: z.string().trim().max(80).optional(),
   photoUrl: z.string().url().max(2000).nullable().optional(),

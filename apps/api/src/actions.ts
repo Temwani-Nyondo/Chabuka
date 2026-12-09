@@ -1577,7 +1577,7 @@ export async function createCircle(
     .from('circles')
     .insert({
       name: input.name,
-      sport_id: input.sportId ?? null,
+      sport_id: input.sportId,
       area: input.area,
       description: input.description ?? null,
       age_bands: input.ageBands,
@@ -1588,7 +1588,7 @@ export async function createCircle(
       privacy: input.privacy ?? 'public',
       rules: input.rules ?? [],
       welcome: input.welcome?.trim() || null,
-      category: input.category?.trim() || null,
+      category: input.category ?? null,
       created_by: userId,
     })
     .select('id')
@@ -1718,13 +1718,14 @@ export async function updateCircle(
   if (input.name !== undefined) patch.name = input.name;
   if (input.description !== undefined) patch.description = input.description;
   if (input.area !== undefined) patch.area = input.area;
+  if (input.sportId !== undefined) patch.sport_id = input.sportId;
   if (input.photoUrl !== undefined) patch.photo_url = input.photoUrl;
   if (input.coverUrl !== undefined) patch.cover_url = input.coverUrl;
   if (input.whatsappUrl !== undefined) patch.whatsapp_url = input.whatsappUrl || null;
   if (input.privacy !== undefined) patch.privacy = input.privacy;
   if (input.rules !== undefined) patch.rules = input.rules;
   if (input.welcome !== undefined) patch.welcome = input.welcome?.trim() || null;
-  if (input.category !== undefined) patch.category = input.category?.trim() || null;
+  if (input.category !== undefined) patch.category = input.category ?? null;
   if (Object.keys(patch).length === 0) throw new ActionError(400, 'Nothing to update.');
   const { data, error } = await privilegedClient(db)
     .from('circles')

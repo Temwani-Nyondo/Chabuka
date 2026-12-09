@@ -5,8 +5,12 @@ import { API_BASE } from './api';
 
 export type ReactionCounts = Record<Reaction, number>;
 
+export type CircleOrg = { id: string; name: string; kind: string };
+
 export interface CircleSummary {
   circle: Circle;
+  /** Set when this is a club's, school's or academy's official circle. */
+  org?: CircleOrg | null;
   memberCount: number;
   isMember: boolean;
   /** Set when the viewer runs this circle. */
@@ -24,6 +28,7 @@ export interface CircleSummary {
 
 export interface CircleView {
   circle: Circle;
+  org?: CircleOrg | null;
   role: 'owner' | 'admin' | null;
   /** Moderators remove posts and members, ban, and answer join requests. */
   moderator?: boolean;
@@ -122,7 +127,7 @@ async function get<T>(path: string, token: string, fallback: string): Promise<T>
   return data as T;
 }
 
-export const fetchCircleList = (token: string) => get<{ yours: CircleSummary[]; discover: CircleSummary[]; trending?: CircleSummary[] }>('/api/circles', token, 'Could not load circles.');
+export const fetchCircleList = (token: string) => get<{ yours: CircleSummary[]; discover: CircleSummary[]; trending?: CircleSummary[]; mySportIds?: string[] }>('/api/circles', token, 'Could not load circles.');
 export const fetchCircleView = (token: string, id: string) => get<CircleView>(`/api/circles/${id}`, token, 'Could not load the circle.');
 export const fetchCirclePosts = (token: string, id: string, before?: string) =>
   get<{ posts: CirclePost[]; hasMore: boolean }>(`/api/circles/${id}/posts${before ? `?before=${encodeURIComponent(before)}` : ''}`, token, 'Could not load posts.');

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Copy, Download, Plus, Upload, UserPlus } from 'lucide-react';
 import type { Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -153,7 +153,9 @@ export default function OrgPage() {
   const { session } = useAuth();
   const token = session?.access_token ?? '';
   const [view, setView] = useState<OrgView | null>(null);
-  const [tab, setTab] = useState<Tab>('events');
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<Tab>(() => (['events', 'players', 'teams', 'staff'].includes(params.get('tab') ?? '') ? (params.get('tab') as Tab) : 'events'));
+  const [circleSport, setCircleSport] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [sports, setSports] = useState<Sport[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -232,6 +234,24 @@ export default function OrgPage() {
 
       {tab === 'events' && token ? <OrgEventsPanel token={token} view={view} onChanged={load} /> : null}
 
+      {tab === 'players' && view.joinRequests?.length ? (
+        <Section title={`Asking to join (${view.joinRequests.length})`}>
+          <ul className="flex flex-col divide-y divide-line">
+            {view.joinRequests.map((r) => (
+              <li key={r.userId} className="flex flex-wrap items-center gap-2 py-2 text-[14px]">
+                <strong className="min-w-0 flex-1">{r.name}</strong>
+                {canRoster ? (
+                  <>
+                    <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(() => api.decideOrgJoin(token, { orgId: view.org.id, userId: r.userId, approve: true }))}>Let in</Button>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.decideOrgJoin(token, { orgId: view.org.id, userId: r.userId, approve: false }))}>Decline</Button>
+                  </>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+
       {tab === 'players' ? (
         <Section title="Roster" action={canRoster ? <Button size="sm" icon={<Upload size={15} />} onClick={() => setUploading(true)}>Upload</Button> : undefined}>
           {unclaimed > 0 ? <p className="mb-3 text-[14px] text-muted">{unclaimed} {unclaimed === 1 ? 'pupil has' : 'pupils have'} no parent or guardian linked yet. Send each family their link.</p> : null}
@@ -265,6 +285,38 @@ export default function OrgPage() {
               ))}
             </ul>
           )}
+        </Section>
+      ) : null}
+
+      {tab === 'teams' ? (
+        <Section title="Official circles">
+          <p className="mb-3 text-[14px] text-muted">
+            One circle per sport: the community around your teams. Your teams in that sport are in it, and members who play it join. To take part in wider circles, such as a city league&apos;s, each team uses &quot;Join as a team&quot; on that circle.
+          </p>
+          {(view.circles ?? []).length ? (
+            <ul className="mb-3 flex flex-col gap-1">
+              {(view.circles ?? []).map((c) => (
+                <li key={c.id} className="text-[14px]">
+                  <Link to={`/circles/${c.id}`} className="font-semibold">{c.name}</Link> <span className="text-muted">· {c.sport}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {canRoster && view.org.review_status === 'approved' ? (
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Start a circle for">
+                <select className={fieldCls} value={circleSport} onChange={(e) => setCircleSport(e.target.value)}>
+                  <option value="" disabled>Pick the sport</option>
+                  {sports.filter((s) => !(view.circles ?? []).some((c) => c.sportId === s.id)).map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              </Field>
+              <Button variant="primary" disabled={busy || !circleSport} onClick={() => void run(async () => { await api.createOrgCircle(token, { orgId: view.org.id, sportId: circleSport }); setCircleSport(''); })}>
+                Start circle
+              </Button>
+            </div>
+          ) : null}
         </Section>
       ) : null}
 

@@ -15,7 +15,8 @@ const ADMIN2 = id(6);
 const NOW = new Date('2026-11-26T10:00:00Z');
 
 function world() {
-  const names = ['profiles', 'organisations', 'org_staff', 'org_members', 'roster_claims', 'staff_invites', 'teams', 'team_members', 'guardianships', 'platform_admins', 'sports', 'competition_entries', 'competitions', 'admin_audit'];
+  const names = ['profiles', 'organisations', 'org_staff', 'org_members', 'roster_claims', 'staff_invites', 'teams', 'team_members', 'guardianships', 'platform_admins', 'sports', 'competition_entries', 'competitions', 'admin_audit',
+    'circles', 'circle_members', 'circle_admins', 'circle_teams', 'circle_moderators', 'circle_join_requests', 'circle_invites', 'user_sports', 'org_join_requests', 'notifications'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = {
     org_staff: (x) => `${String(x['org_id'])}:${String(x['user_id'])}`,
@@ -25,6 +26,14 @@ function world() {
     platform_admins: (x) => String(x['user_id']),
     roster_claims: (x) => String(x['code']),
     staff_invites: (x) => String(x['code']),
+    circle_members: (x) => `${String(x['circle_id'])}:${String(x['user_id'])}`,
+    circle_admins: (x) => `${String(x['circle_id'])}:${String(x['user_id'])}`,
+    circle_teams: (x) => `${String(x['circle_id'])}:${String(x['team_id'])}`,
+    circle_moderators: (x) => `${String(x['circle_id'])}:${String(x['user_id'])}`,
+    circle_join_requests: (x) => `${String(x['circle_id'])}:${String(x['user_id'])}`,
+    circle_invites: (x) => `${String(x['circle_id'])}:${String(x['user_id'])}`,
+    user_sports: (x) => `${String(x['user_id'])}:${String(x['sport_id'])}`,
+    org_join_requests: (x) => `${String(x['org_id'])}:${String(x['user_id'])}`,
   };
   let n = 100;
   const client = {
@@ -126,7 +135,8 @@ describe('teams and squads', () => {
     process.env['CHILD_PROFILES_ENABLED'] = 'true';
     const w = await school();
     const { teamId } = await o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Kabulonga U12 Girls', sportId: SPORT, categoryLabel: 'U12 Girls' });
-    expect(w.t['teams']!.get(teamId)).toMatchObject({ org_id: w.orgId, category_label: 'U12 Girls' });
+    // Its link to the school is org_id; its kind is a squad kind, never 'club'.
+    expect(w.t['teams']!.get(teamId)).toMatchObject({ org_id: w.orgId, category_label: 'U12 Girls', category: 'competitive' });
     const out = await o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female' }] }, { now: NOW });
     const kid = out.added[0]!.playerId;
     await expect(o.setSquad(w.svc, DIRECTOR, { teamId, add: [STRANGER] })).rejects.toThrow(/roster/);
@@ -190,5 +200,65 @@ describe('super-admin', () => {
     await a.removeAdmin(w.svc, DIRECTOR, { userId: ADMIN2 });
     expect(w.t['platform_admins']!.has(ADMIN2)).toBe(false);
     expect([...w.t['admin_audit']!.values()].map((r) => r['action'])).toEqual(['admin_added', 'admin_level_changed', 'admin_removed']);
+  });
+});
+
+describe('official circles and adult members', () => {
+  const FOOTBALL = id(41);
+  async function club() {
+    const w = world();
+    w.t['sports']!.set(FOOTBALL, { id: FOOTBALL, name: 'football' });
+    const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'club', name: 'Avondale FC', area: 'Avondale' });
+    return { ...w, orgId };
+  }
+
+  it('one official circle per sport, run by staff, with the club teams of that sport in it', async () => {
+    const w = await club();
+    await expect(o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: FOOTBALL })).rejects.toThrow(/still checking/);
+    w.t['organisations']!.get(w.orgId)!['review_status'] = 'approved';
+    const { teamId: footballTeam } = await o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Avondale FC Seniors', sportId: FOOTBALL });
+    const { teamId: netballTeam } = await o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Avondale Netball', sportId: SPORT });
+    await expect(o.createOrgCircle(w.svc, STRANGER, { orgId: w.orgId, sportId: FOOTBALL })).rejects.toThrow(/not found/);
+    const { circleId } = await o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: FOOTBALL });
+    expect(w.t['circles']!.get(circleId)).toMatchObject({ org_id: w.orgId, sport_id: FOOTBALL, name: 'Avondale FC football' });
+    expect(w.t['circle_admins']!.get(`${circleId}:${DIRECTOR}`)).toMatchObject({ role: 'owner' });
+    expect(w.t['circle_teams']!.has(`${circleId}:${footballTeam}`)).toBe(true);
+    expect(w.t['circle_teams']!.has(`${circleId}:${netballTeam}`)).toBe(false);
+    await expect(o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: FOOTBALL })).rejects.toThrow(/already has/);
+    // A second sport gets its own circle; a team made later lands in its sport's circle.
+    const { circleId: netball } = await o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: SPORT });
+    expect(w.t['circle_teams']!.has(`${netball}:${netballTeam}`)).toBe(true);
+    const { teamId: later } = await o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Avondale FC Reserves', sportId: FOOTBALL });
+    expect(w.t['circle_teams']!.has(`${circleId}:${later}`)).toBe(true);
+    const view = await o.orgView(w.svc, DIRECTOR, w.orgId);
+    expect(view.circles.map((c) => c.sport).sort()).toEqual(['football', 'netball']);
+  });
+
+  it('an adult asks to join a club; staff let them in; they join the circles for the sports they play', async () => {
+    const w = await club();
+    w.t['organisations']!.get(w.orgId)!['review_status'] = 'approved';
+    const { circleId } = await o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: FOOTBALL });
+    const { circleId: netball } = await o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: SPORT });
+    w.t['profiles']!.get(STRANGER)!['name'] = 'Mwila Phiri';
+    w.t['user_sports']!.set(`${STRANGER}:${FOOTBALL}`, { user_id: STRANGER, sport_id: FOOTBALL, level: 'recreational' });
+    expect(await o.requestToJoinOrg(w.svc, STRANGER, { orgId: w.orgId })).toEqual({ state: 'requested' });
+    expect((await o.orgView(w.svc, DIRECTOR, w.orgId)).joinRequests.map((r) => r.name)).toEqual(['Mwila Phiri']);
+    expect(await o.myOrgStanding(w.svc, STRANGER, w.orgId)).toMatchObject({ member: false, requested: true });
+    await expect(o.decideOrgJoin(w.svc, STRANGER, { orgId: w.orgId, userId: STRANGER, approve: true })).rejects.toThrow(/not found/);
+    await o.decideOrgJoin(w.svc, DIRECTOR, { orgId: w.orgId, userId: STRANGER, approve: true });
+    expect(w.t['org_members']!.get(`${w.orgId}:${STRANGER}`)).toMatchObject({ status: 'active' });
+    expect(w.t['org_join_requests']!.size).toBe(0);
+    expect(w.t['circle_members']!.has(`${circleId}:${STRANGER}`)).toBe(true);
+    expect(w.t['circle_members']!.has(`${netball}:${STRANGER}`)).toBe(false);
+    expect(await o.myOrgStanding(w.svc, STRANGER, w.orgId)).toMatchObject({ member: true });
+  });
+
+  it('schools add their own players; under-18s cannot ask', async () => {
+    const w = await school();
+    await expect(o.requestToJoinOrg(w.svc, STRANGER, { orgId: w.orgId })).rejects.toThrow(/adds its players itself/);
+    const c = await club();
+    c.t['organisations']!.get(c.orgId)!['review_status'] = 'approved';
+    c.t['profiles']!.get(STRANGER)!['birth_year'] = 2012;
+    await expect(o.requestToJoinOrg(c.svc, STRANGER, { orgId: c.orgId })).rejects.toThrow(/Under-18s/);
   });
 });

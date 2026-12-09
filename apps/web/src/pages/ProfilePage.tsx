@@ -154,7 +154,7 @@ export default function ProfilePage() {
                 </ButtonLink>
               ) : null}
               <ButtonLink to="/orgs" size="sm" icon={<Building size={15} />}>
-                Clubs
+                Your clubs and schools
               </ButtonLink>
               <ButtonLink to="/you/settings" size="sm" icon={<Settings size={15} />}>
                 Settings

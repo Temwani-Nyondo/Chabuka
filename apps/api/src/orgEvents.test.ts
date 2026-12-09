@@ -16,7 +16,7 @@ const ADMIN = id(13);
 const SPORT = id(20);
 
 function world() {
-  const names = ['competitions', 'org_staff', 'organisations', 'platform_admins', 'admin_audit', 'competition_entries', 'fixtures', 'competition_sponsors', 'announcements', 'sports', 'public_profiles', 'venues', 'teams'];
+  const names = ['competitions', 'org_staff', 'organisations', 'platform_admins', 'admin_audit', 'competition_entries', 'fixtures', 'competition_sponsors', 'announcements', 'sports', 'public_profiles', 'venues', 'teams', 'circles'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = {
     org_staff: (x) => `${String(x['org_id'])}:${String(x['user_id'])}`,

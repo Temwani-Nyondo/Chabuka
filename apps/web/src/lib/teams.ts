@@ -76,6 +76,10 @@ export interface TeamDetail {
   myRole: TeamRole | null;
   members: TeamMemberDetail[];
   fixtures: TeamFixture[];
+  /** The club, school or academy the team belongs to. */
+  org: { id: string; name: string; kind: string } | null;
+  /** Circles the team is in (its players join them). */
+  circles: { id: string; name: string; official: boolean }[];
 }
 
 export async function fetchTeamDetail(teamId: string, userId: string): Promise<TeamDetail> {
@@ -223,7 +227,19 @@ export async function fetchTeamDetail(teamId: string, userId: string): Promise<T
     }),
   ].sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''));
 
-  return { team: team.data, myRole, members, fixtures };
+  // Where the team belongs: its club, and the circles it is in.
+  const orgId = (teamRow as { org_id?: string | null } | null)?.org_id ?? null;
+  const [{ data: orgRow }, { data: ctRows }] = await Promise.all([
+    orgId ? supabase.from('organisations').select('id,name,kind').eq('id', orgId).maybeSingle() : Promise.resolve({ data: null }),
+    supabase.from('circle_teams').select('circle_id').eq('team_id', teamId),
+  ]);
+  const circleIds = ((ctRows ?? []) as { circle_id: string }[]).map((r) => r.circle_id);
+  const { data: circleRows } = circleIds.length ? await supabase.from('circles').select('id,name,org_id,archived_at').in('id', circleIds) : { data: [] };
+  const circles = ((circleRows ?? []) as { id: string; name: string; org_id: string | null; archived_at: string | null }[])
+    .filter((c) => !c.archived_at)
+    .map((c) => ({ id: c.id, name: c.name, official: !!c.org_id && c.org_id === orgId }))
+    .sort((a, b) => Number(b.official) - Number(a.official) || a.name.localeCompare(b.name));
+  return { team: team.data, myRole, members, fixtures, org: (orgRow as { id: string; name: string; kind: string } | null) ?? null, circles };
 }
 
 export async function fetchOpenChallenges(userId: string): Promise<ChallengeListing[]> {

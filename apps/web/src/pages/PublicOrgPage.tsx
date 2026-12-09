@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { BadgeCheck, CalendarDays, Globe, Heart, MapPin, Share2 } from 'lucide-react';
 import { API_BASE } from '../lib/api';
-import { ORG_KIND_LABEL } from '../lib/orgs';
+import { useAuth } from '../auth/AuthContext';
+import { ORG_KIND_LABEL, askToJoinOrg, fetchOrgStanding } from '../lib/orgs';
 import type { OrgKind } from '../lib/orgs';
 import { Badge, Button, ButtonLink, Card, EmptyState, Section, StatTile, Wordmark } from '../components/ui';
 
@@ -14,6 +15,8 @@ interface PublicOrg {
   upcoming: EventCard[];
   past: EventCard[];
   totals: { events: number; teams: number; matchesPlayed: number };
+  circles?: { id: string; name: string; sport: string }[];
+  takesMembers?: boolean;
 }
 
 const day = (iso: string) => new Date(`${iso}T12:00:00+02:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Lusaka' });
@@ -23,6 +26,14 @@ export default function PublicOrgPage() {
   const [data, setData] = useState<PublicOrg | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const { session } = useAuth();
+  const token = session?.access_token ?? '';
+  const [standing, setStanding] = useState<{ member: boolean; requested: boolean; staff: string | null } | null>(null);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!id || !token) return;
+    fetchOrgStanding(token, id).then(setStanding).catch(() => setStanding(null));
+  }, [id, token]);
   const [impact, setImpact] = useState<{ spectators: number; pageVisitors: number; raised: { currency: string | null; amount: number }[]; metrics: { label: string; value: number }[] } | null>(null);
 
   useEffect(() => {
@@ -93,7 +104,43 @@ export default function PublicOrgPage() {
       </div>
 
       {org.about ? <p className="whitespace-pre-line text-[14px]">{org.about}</p> : null}
-      <div><Button variant="secondary" icon={<Share2 size={16} />} onClick={() => void share()}>{copied ? 'Link copied' : 'Share'}</Button></div>
+      <div className="flex flex-wrap items-center gap-2">
+        {data.takesMembers ? (
+          !token ? (
+            <ButtonLink to="/login" variant="primary">Sign in to join</ButtonLink>
+          ) : standing?.staff ? (
+            <ButtonLink to={`/orgs/${org.id}`} variant="primary">Manage</ButtonLink>
+          ) : standing?.member ? (
+            <Badge tone="brand">You are a member</Badge>
+          ) : standing?.requested ? (
+            <Badge>Request sent</Badge>
+          ) : (
+            <Button
+              variant="primary"
+              onClick={() =>
+                void askToJoinOrg(token, org.id)
+                  .then((r) => setStanding({ member: r.state === 'member', requested: r.state === 'requested', staff: null }))
+                  .catch((e: unknown) => setJoinError(e instanceof Error ? e.message : 'Could not send your request.'))
+              }
+            >
+              Ask to join
+            </Button>
+          )
+        ) : null}
+        <Button variant="secondary" icon={<Share2 size={16} />} onClick={() => void share()}>{copied ? 'Link copied' : 'Share'}</Button>
+      </div>
+      {joinError ? <p className="m-0 text-[13px] text-danger">{joinError}</p> : null}
+      {data.circles?.length ? (
+        <Section title="Circles">
+          <ul className="flex flex-col gap-1">
+            {data.circles.map((c) => (
+              <li key={c.id} className="text-[14px]">
+                <Link to={`/circles/${c.id}`} className="font-semibold">{c.name}</Link> <span className="text-muted">· {c.sport}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
 
       <div className="grid grid-cols-3 gap-2">
         <StatTile value={totals.events} label="Events" />

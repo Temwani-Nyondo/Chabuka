@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Newspaper, Plus, Radio, Trophy } from 'lucide-react';
-import { AGE_BANDS, CIRCLE_CATEGORIES, LEVEL_LABELS, circleEligibility } from '@chabuka/shared';
+import { AGE_BANDS, LEVEL_LABELS, circleEligibility } from '@chabuka/shared';
 import type { Circle, Level, Profile, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { createCircleAction, joinCircleAction } from '../lib/api';
@@ -51,8 +51,9 @@ export default function CirclesPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') as Tab) || 'yours';
-  const [data, setData] = useState<{ yours: CircleSummary[]; discover: CircleSummary[]; trending?: CircleSummary[] } | null>(null);
-  const [category, setCategory] = useState('');
+  const [data, setData] = useState<{ yours: CircleSummary[]; discover: CircleSummary[]; trending?: CircleSummary[]; mySportIds?: string[] } | null>(null);
+  // Discover is browsed by sport: a circle is the community for one sport.
+  const [sportFilter, setSportFilter] = useState('');
   const [sports, setSports] = useState<Sport[]>([]);
   const [levels, setLevels] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -143,7 +144,7 @@ export default function CirclesPage() {
           <EmptyState icon={<Radio size={22} />} title="Nothing new to join" body="Start a circle for your sport and area." />
         ) : (
           <>
-            {data.trending?.length && !category ? (
+            {data.trending?.length && !sportFilter ? (
               <div className="flex flex-col gap-2">
                 <strong className="text-[15px]">Trending this month</strong>
                 <div className="flex gap-3 overflow-x-auto pb-1">
@@ -158,15 +159,17 @@ export default function CirclesPage() {
               </div>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              <Chip on={!category} onClick={() => setCategory('')}>All</Chip>
-              {CIRCLE_CATEGORIES.filter((k) => data.discover.some((c) => c.circle.category === k)).map((k) => (
-                <Chip key={k} on={category === k} onClick={() => setCategory(category === k ? '' : k)}>
-                  {k}
-                </Chip>
-              ))}
+              <Chip on={!sportFilter} onClick={() => setSportFilter('')}>All sports</Chip>
+              {[...new Set(data.discover.map((c) => c.circle.sport_id).filter((x): x is string => !!x))]
+                .sort((a, b) => Number((data.mySportIds ?? []).includes(b)) - Number((data.mySportIds ?? []).includes(a)) || (sportName(a) ?? '').localeCompare(sportName(b) ?? ''))
+                .map((id) => (
+                  <Chip key={id} on={sportFilter === id} onClick={() => setSportFilter(sportFilter === id ? '' : id)}>
+                    {sportName(id)}
+                  </Chip>
+                ))}
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
-              {data.discover.filter((c) => !category || c.circle.category === category).map((c) => {
+              {data.discover.filter((c) => !sportFilter || c.circle.sport_id === sportFilter).map((c) => {
                 const reason = blockReason(c.circle, profile, levels);
                 const privacy = c.circle.privacy ?? 'public';
                 // Circles with rules, a welcome, or approval open the circle page so the person reads them first.
@@ -177,7 +180,8 @@ export default function CirclesPage() {
                       <CircleAvatar circle={c.circle} size={44} />
                       <span className="min-w-0">
                         <strong className="block truncate">{c.circle.name}</strong>
-                        <span className="text-[13px] text-muted">{[sportName(c.circle.sport_id), c.circle.area, `${c.memberCount} members`, privacy === 'private' ? 'Private' : null].filter(Boolean).join(' · ')}</span>
+                        <span className="text-[13px] text-muted">{[sportName(c.circle.sport_id), c.circle.area, c.circle.category, `${c.memberCount} members`, privacy === 'private' ? 'Private' : null].filter(Boolean).join(' · ')}</span>
+                        {c.org ? <span className="block text-[12px] font-semibold text-brand-text">Official circle of {c.org.name}</span> : null}
                       </span>
                     </Link>
                     {c.circle.description ? <p className="m-0 line-clamp-2 text-[14px] text-muted">{c.circle.description}</p> : null}
@@ -322,7 +326,7 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
     try {
       const photoUrl = photo ? await uploadImage(`circle-photos/${userId}`, photo) : undefined;
       const out = (await createCircleAction(
-        { name: name.trim(), area: area.trim(), sportId: sportId || undefined, description: description.trim() || undefined, ageBands: ageBand ? [ageBand] : [], levels: level ? [level] : [], photoUrl, privacy: joining.privacy, rules: joining.rules, welcome: joining.welcome.trim() || undefined, category: joining.category || undefined },
+        { name: name.trim(), area: area.trim(), sportId, description: description.trim() || undefined, ageBands: ageBand ? [ageBand] : [], levels: level ? [level] : [], photoUrl, privacy: joining.privacy, rules: joining.rules, welcome: joining.welcome.trim() || undefined, category: joining.category || undefined },
         token,
       )) as { circle?: { id: string } };
       if (out.circle?.id) onCreated(out.circle.id);
@@ -336,7 +340,7 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
   return (
     <Sheet open={open} onClose={onClose} title="New circle">
       <form className="flex flex-col gap-3.5" onSubmit={(e) => void submit(e)}>
-        <p className="m-0 text-[13px] text-muted">A circle is a channel: you and the admins you choose post; members read, react and vote.</p>
+        <p className="m-0 text-[13px] text-muted">A circle is the community for a sport in your area: you and the admins you choose post; members read, react and vote. For a squad with fixtures, start a team instead.</p>
         <Field label="Name">
           <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder="Lusaka Sunday Runners" />
         </Field>
@@ -344,9 +348,9 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
           <Field label="Area">
             <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} />
           </Field>
-          <Field label="Sport (optional)">
+          <Field label="Sport">
             <select className={fieldCls} value={sportId} onChange={(e) => setSportId(e.target.value)}>
-              <option value="">Any sport</option>
+              <option value="" disabled>Pick the sport</option>
               {sports.map((s) => (
                 <option key={s.id} value={s.id}>
                   {sportLabel(s.name)}
@@ -382,7 +386,7 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
           <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0] ?? null)} />
         </Field>
         {error ? <ErrorNote>{error}</ErrorNote> : null}
-        <Button type="submit" variant="primary" block disabled={busy || !name.trim() || !area.trim()}>
+        <Button type="submit" variant="primary" block disabled={busy || !name.trim() || !area.trim() || !sportId}>
           {busy ? 'Creating…' : 'Create circle'}
         </Button>
       </form>
