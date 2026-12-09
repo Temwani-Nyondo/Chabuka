@@ -491,8 +491,8 @@ export function createCircleAction(input: unknown, accessToken: string): Promise
   return runAction('create_circle', input, accessToken);
 }
 
-export function joinCircleAction(circleId: string, accessToken: string): Promise<unknown> {
-  return runAction('join_circle', { circleId }, accessToken);
+export function joinCircleAction(circleId: string, accessToken: string, ageConfirmed?: boolean): Promise<unknown> {
+  return runAction('join_circle', { circleId, ...(ageConfirmed ? { ageConfirmed: true } : {}) }, accessToken);
 }
 
 export function leaveCircleAction(circleId: string, accessToken: string): Promise<unknown> {

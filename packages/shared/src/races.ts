@@ -380,6 +380,13 @@ export function ageGroup(birthDate: string, raceDate: string, bands: AgeBand[] =
   return bands.find((b) => age >= b.min && age <= b.max)?.label ?? 'Open';
 }
 
+/** Best guess of someone's band from a birth year alone (to preselect a chip; they can change it). */
+export function ageGroupFromYear(birthYear: number | null | undefined, raceDate: string, bands: AgeBand[] = DEFAULT_AGE_BANDS): string | null {
+  if (!birthYear) return null;
+  const age = Number(raceDate.slice(0, 4)) - birthYear;
+  return bands.find((b) => age >= b.min && age <= b.max)?.label ?? null;
+}
+
 export function waveFor(expectedMinutes: number | null | undefined, waves: Wave[]): string | null {
   if (waves.length === 0) return null;
   if (expectedMinutes == null) return waves[waves.length - 1]!.label;
@@ -633,6 +640,8 @@ export type RaceDistanceInput = z.infer<typeof raceDistanceInputSchema>;
 
 export const raceSettingsSchema = z.object({
   waiverText: z.string().trim().max(5000).default(''),
+  /** Results by age group. When on, entrants pick their band from `ageBands`; no date of birth is asked. */
+  ageGroups: z.boolean().default(false),
   ageBands: z.array(z.object({ label: z.string().trim().min(1).max(20), min: z.number().int().min(0), max: z.number().int().max(150) })).max(20).default(DEFAULT_AGE_BANDS),
   waves: z.array(z.object({ label: z.string().trim().min(1).max(30), maxMinutes: z.number().int().min(1).nullable() })).max(12).default([]),
   tshirts: z.boolean().default(true),
@@ -723,7 +732,10 @@ export const enterRaceSchema = z.object({
   distanceId: uuid,
   runnerName: z.string().trim().min(2, 'Runner name').max(80),
   gender: z.enum(GENDERS),
-  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date of birth'),
+  /** The entrant confirms they meet the distance's minimum age on race day (asked only when it has one). */
+  ageConfirmed: z.boolean().optional(),
+  /** Their age group on race day, one of the race's band labels (asked only when the race has age groups on). */
+  ageGroup: z.string().trim().max(20).nullable().optional(),
   phone: z.string().trim().min(6, 'A phone number for race-day messages').max(30),
   emergencyName: z.string().trim().min(2, 'Emergency contact name').max(80),
   emergencyPhone: z.string().trim().min(6, 'Emergency contact phone').max(30),
@@ -733,7 +745,7 @@ export const enterRaceSchema = z.object({
   medicalNote: z.string().trim().max(500).optional(),
   answers: z.array(z.object({ label: z.string().max(120), answer: z.string().trim().max(1000) })).max(12).default([]),
   acceptWaiver: z.literal(true, { message: 'Accept the waiver to enter' }),
-  /** Entering themselves: their date of birth and gender can be kept on their profile, so they are not asked again. */
+  /** Entering themselves: their gender can be kept on their profile, so they are not asked again. */
   forSelf: z.boolean().optional(),
   saveToProfile: z.boolean().optional(),
 });

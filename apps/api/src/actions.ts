@@ -15,6 +15,7 @@ import {
   blockUserSchema,
   circleEligibility,
   circleIdSchema,
+  joinCircleSchema,
   circleSchema,
   createCircleSchema,
   createPollSchema,
@@ -1615,6 +1616,7 @@ export async function joinCircle(
   userId: string,
   circleId: string,
   via: CircleJoinVia = 'self',
+  opts: { ageConfirmed?: boolean } = {},
 ): Promise<unknown> {
   await refuseIfMinor(privilegedClient(db), userId, 'Circles are open communities for adults. Under-18s play through their team, school or club.');
   const circle = await loadCircle(db, circleId);
@@ -1630,6 +1632,9 @@ export async function joinCircle(
     gender: profile.gender,
     ageBands: circle.age_bands,
     genders: circle.genders,
+    // Joining on their own: they confirm the circle's age range (no date of birth is asked). Added by a team, let in
+    // by a moderator or through an invite link: someone in the circle brought them in, so they are not asked.
+    ageConfirmed: via !== 'self' || opts.ageConfirmed === true,
   });
   if (reason) throw new ActionError(403, reason);
   if (circle.sport_id && circle.levels.length > 0) {
@@ -2428,8 +2433,10 @@ export async function runAction(
       return followCompetition(db, userId, competitionIdSchema.parse(body).competitionId);
     case 'create_circle':
       return createCircle(db, userId, createCircleSchema.parse(body));
-    case 'join_circle':
-      return joinCircle(db, userId, circleIdSchema.parse(body).circleId);
+    case 'join_circle': {
+      const input = joinCircleSchema.parse(body);
+      return joinCircle(db, userId, input.circleId, 'self', { ageConfirmed: input.ageConfirmed });
+    }
     case 'leave_circle':
       return leaveCircle(db, userId, circleIdSchema.parse(body).circleId);
     case 'update_circle':

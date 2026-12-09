@@ -77,7 +77,6 @@ const runner = (competitionId: string, distanceId: string, extra: Record<string,
   distanceId,
   runnerName: 'Ann Banda',
   gender: 'female',
-  birthDate: '1990-05-01',
   phone: '0977000000',
   emergencyName: 'Bob Banda',
   emergencyPhone: '0977000001',
@@ -115,29 +114,53 @@ describe('setting up a race', () => {
 });
 
 describe('entering', () => {
-  it('a free distance confirms at once with the first bib, age group and private details stored', async () => {
+  it('a free distance confirms at once with the first bib and private details stored; no age asked', async () => {
     const w = await race();
     const out = (await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!), { now: NOW })) as { state: string; bib: number; entryId: string };
     expect(out).toMatchObject({ state: 'confirmed', bib: 1 });
-    expect(w.t.race_entries!.get(out.entryId)).toMatchObject({ age_group: '30-39', status: 'confirmed' });
+    const row = w.t.race_entries!.get(out.entryId)!;
+    expect(row).toMatchObject({ age_group: null, age_confirmed_at: null, status: 'confirmed' });
+    expect(row['birth_date']).toBeUndefined();
     expect(w.t.race_entry_private!.get(out.entryId)).toMatchObject({ emergency_name: 'Bob Banda' });
-    const again = (await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { runnerName: 'Child Banda', birthDate: '2014-01-01' }), { now: NOW })) as { bib: number };
+    const again = (await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { runnerName: 'Child Banda' }), { now: NOW })) as { bib: number };
     expect(again.bib).toBe(2);
   });
 
-  it('refuses duplicates, a full field and runners under the minimum age', async () => {
+  it('with age groups on, the entrant picks a band from the race (no date of birth)', async () => {
+    const w = await race();
+    const settings = { ...(w.t.competitions!.get(w.competitionId)!['race_settings'] as object), ageGroups: true };
+    await r.updateRaceSettings(w.client, ORG, { competitionId: w.competitionId, settings });
+    await expect(r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!), { now: NOW })).rejects.toThrow(/age group/);
+    await expect(r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { ageGroup: '35-39' }), { now: NOW })).rejects.toThrow(/age group/);
+    const out = (await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { ageGroup: '30-39' }), { now: NOW })) as { entryId: string };
+    expect(w.t.race_entries!.get(out.entryId)).toMatchObject({ age_group: '30-39' });
+    const form = await r.raceEntryForm(w.client, w.competitionId, NOW);
+    expect(form).toMatchObject({ ageGroups: true });
+    expect(form.ageBands).toContain('30-39');
+  });
+
+  it('refuses duplicates, a full field, and a minimum-age distance without the age confirmed', async () => {
     const w = await race([dist('5K', 5, 1), dist('Half', 21.1, 500, { minAge: 18 })]);
     await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!), { now: NOW });
     await expect(r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!), { now: NOW })).rejects.toThrow(/already entered/);
     await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { runnerName: 'B Two' }), { now: NOW });
     await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { runnerName: 'C Three' }), { now: NOW });
     await expect(r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { runnerName: 'D Four' }), { now: NOW })).rejects.toThrow(/full/);
-    await expect(r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[1]!, { birthDate: '2012-01-01' }), { now: NOW })).rejects.toThrow(/at least 18/);
+    await expect(r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[1]!, { runnerName: 'E Five' }), { now: NOW })).rejects.toThrow(/Confirm the age limit/);
+    const ok = (await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[1]!, { runnerName: 'E Five', ageConfirmed: true }), { now: NOW })) as { entryId: string };
+    expect(w.t.race_entries!.get(ok.entryId)!['age_confirmed_at']).toBe(NOW.toISOString());
+  });
+
+  it('entering yourself saves only your gender to your profile, never a date of birth', async () => {
+    const w = await race();
+    w.t.profiles!.set(RUNNER, { id: RUNNER, gender: null });
+    await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { forSelf: true, saveToProfile: true }), { now: NOW });
+    expect(w.t.profiles!.get(RUNNER)).toEqual({ id: RUNNER, gender: 'female' });
   });
 
   it('a guest entry from WaitApp: no account, same age rule, email kept, duplicates caught by email', async () => {
     const w = await race([dist('5K', 5, 1), dist('Half', 21.1, 500, { minAge: 18 })]);
-    await expect(r.enterRace(w.client, null, runner(w.competitionId, w.distanceIds[1]!, { birthDate: '2012-01-01' }), { now: NOW, guestEmail: 'kid@x.test' })).rejects.toThrow(/at least 18/);
+    await expect(r.enterRace(w.client, null, runner(w.competitionId, w.distanceIds[1]!), { now: NOW, guestEmail: 'kid@x.test' })).rejects.toThrow(/Confirm the age limit/);
     await expect(r.enterRace(w.client, null, runner(w.competitionId, w.distanceIds[0]!), { now: NOW })).rejects.toThrow(/email/);
     const out = (await r.enterRace(w.client, null, runner(w.competitionId, w.distanceIds[0]!), { now: NOW, guestEmail: 'Ann@X.test' })) as { state: string; entryId: string; bib: number };
     expect(out).toMatchObject({ state: 'confirmed', bib: 1 });
@@ -198,13 +221,13 @@ describe('entering', () => {
 describe('race day', () => {
   async function field() {
     const w = await race([dist('5K', 5, 1, { fieldLimit: 10 }), dist('10K', 10, 500)]);
-    const names: [string, 'female' | 'male', string][] = [
+    const names: [string, 'female' | 'male', string][] = [ // the third value is unused now (no dates of birth)
       ['Ann', 'female', '1990-01-01'],
       ['Ben', 'male', '1985-01-01'],
       ['Cat', 'female', '1970-01-01'],
       ['Dan', 'male', '2000-01-01'],
     ];
-    for (const [n, g, b] of names) await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { runnerName: n, gender: g, birthDate: b }), { now: NOW });
+    for (const [n, g] of names) await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, { runnerName: n, gender: g }), { now: NOW });
     await r.appointRaceOfficial(w.client, ORG, { competitionId: w.competitionId, email: 'line@example.test', role: 'finish' });
     return w;
   }

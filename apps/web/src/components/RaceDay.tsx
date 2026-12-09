@@ -78,6 +78,7 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
   const s = view.settings as RaceSettings;
   const [gates, setGates] = useState(s.gatesOpenAt ?? '');
   const [late, setLate] = useState(s.lateStartMinutes ? String(s.lateStartMinutes) : '');
+  const [ageGroups, setAgeGroups] = useState(!!s.ageGroups);
   const [packDate, setPackDate] = useState(s.pack?.date ?? '');
   const [packFrom, setPackFrom] = useState(s.pack?.from ?? '');
   const [packTo, setPackTo] = useState(s.pack?.to ?? '');
@@ -107,6 +108,7 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
             ...s,
             gatesOpenAt: gates || null,
             lateStartMinutes: late ? Number(late) : null,
+            ageGroups,
             pack: anyPack ? { date: packDate, from: packFrom, to: packTo, place: packPlace.trim(), ...(packNote.trim() ? { note: packNote.trim() } : {}) } : null,
             brand: { primary, accent, logoUrl: logo },
           },
@@ -135,6 +137,10 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
             <input className={fieldCls} inputMode="numeric" value={late} onChange={(e) => setLate(e.target.value.replace(/\D/g, ''))} placeholder="10" />
           </Field>
         </div>
+        <label className="flex items-center gap-2 text-[14px] font-semibold">
+          <input type="checkbox" checked={ageGroups} onChange={(e) => setAgeGroups(e.target.checked)} className="h-5 w-5" />
+          Results by age group (entrants pick their group; no date of birth asked)
+        </label>
         <strong className="text-[14px]">Race-pack collection</strong>
         <div className="grid grid-cols-3 gap-3">
           <Field label="Day"><input type="date" className={fieldCls} value={packDate} onChange={(e) => setPackDate(e.target.value)} /></Field>

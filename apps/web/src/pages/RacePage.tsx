@@ -514,8 +514,8 @@ function Entries({ view, token, act }: { view: RaceView; token: string; act: Act
   const list = entries.filter((e) => (!distanceId || e.distance_id === distanceId) && (!q || e.runner_name.toLowerCase().includes(q.toLowerCase()) || String(e.bib ?? '') === q.trim()));
   const confirmed = entries.filter((e) => e.status === 'confirmed');
   const exportCsv = () => {
-    const head = ['Bib', 'Name', 'Gender', 'Date of birth', 'Age group', 'Distance', 'Wave', 'Club', 'T-shirt', 'Status', 'Phone', 'Emergency contact', 'Emergency phone', 'Medical', 'Collected'];
-    const rows = entries.map((e) => [e.bib, e.runner_name, e.gender, e.birth_date, e.age_group, dName(e.distance_id), e.wave, e.club, e.tshirt, e.status, e.private?.phone, e.private?.emergency_name, e.private?.emergency_phone, e.private?.medical_note, e.checked_in_at ? 'yes' : '']);
+    const head = ['Bib', 'Name', 'Gender', 'Age confirmed', 'Age group', 'Distance', 'Wave', 'Club', 'T-shirt', 'Status', 'Phone', 'Emergency contact', 'Emergency phone', 'Medical', 'Collected'];
+    const rows = entries.map((e) => [e.bib, e.runner_name, e.gender, e.age_confirmed_at ? 'yes' : e.birth_date ?? '', e.age_group, dName(e.distance_id), e.wave, e.club, e.tshirt, e.status, e.private?.phone, e.private?.emergency_name, e.private?.emergency_phone, e.private?.medical_note, e.checked_in_at ? 'yes' : '']);
     downloadText(`${view.race.name} entries.csv`, [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
   };
   return (

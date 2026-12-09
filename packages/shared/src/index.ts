@@ -846,6 +846,8 @@ export type UpdateCircleInput = z.infer<typeof updateCircleSchema>;
 
 export const circleIdSchema = z.object({ circleId: z.string().uuid() });
 export type CircleIdInput = z.infer<typeof circleIdSchema>;
+/** Joining: `ageConfirmed` = they confirmed they are in the circle's age range (asked only when it has one). */
+export const joinCircleSchema = circleIdSchema.extend({ ageConfirmed: z.boolean().optional() });
 
 // Returns null when eligible, else the plain reason for the join refusal.
 export function circleEligibility(input: {
@@ -853,11 +855,13 @@ export function circleEligibility(input: {
   gender: string | null | undefined;
   ageBands: string[];
   genders: string[];
+  ageConfirmed?: boolean;
 }): string | null {
   if (input.ageBands.length > 0) {
+    // No date of birth is asked: people confirm the range. A birth year already on the profile still counts.
     const band = ageBand(input.birthYear);
-    if (!band) return 'Add your year of birth to join this circle.';
-    if (!input.ageBands.includes(band)) return `This circle is for ${input.ageBands.join(', ')}.`;
+    if (band && !input.ageBands.includes(band)) return `This circle is for ${input.ageBands.join(', ')}.`;
+    if (!band && !input.ageConfirmed) return `This circle is for ${input.ageBands.join(', ')}. Confirm you are in that age range to join.`;
   }
   if (input.genders.length > 0) {
     if (!input.gender) return 'Add your gender to join this circle.';

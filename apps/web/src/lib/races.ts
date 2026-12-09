@@ -40,7 +40,9 @@ export interface RaceEntry {
   user_id: string;
   runner_name: string;
   gender: 'female' | 'male';
-  birth_date: string;
+  /** Older entries only; new ones confirm the age limit instead. */
+  birth_date?: string | null;
+  age_confirmed_at?: string | null;
   age_group: string | null;
   club: string | null;
   wave: string | null;

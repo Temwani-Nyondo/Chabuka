@@ -1219,8 +1219,8 @@ const ONBOARDING_PROMPT = [
   'Players tell you things in any order and several at once. Read EVERY fact in each message and save all',
   'of them in the same turn: update_profile for name, area, city, birthYear and travelKm; set_sports for',
   'sports (pass the id from the list below, never the name; set_sports replaces the whole list and takes ONE level for all of them, so',
-  'if the levels differ, use the level of their main sport). Age: "I am 31" means birthYear = current year',
-  'minus 31. A game kind they mention (corporate, charitable, awareness, neighbourhood, skill_based, reunion,',
+  'if the levels differ, use the level of their main sport). Never ask their age or year of birth; only if they',
+  'volunteer it, "I am 31" means birthYear = current year minus 31. A game kind they mention (corporate, charitable, awareness, neighbourhood, skill_based, reunion,',
   'routine) goes in set_game_types. Free times go in set_availability (day 0 is Sunday to 6 Saturday; timeBand',
   'is morning, afternoon or evening). Never ask for gender and never guess it.',
   'After saving, ask for exactly ONE thing: the most important essential still missing. Never ask for',
@@ -1238,7 +1238,7 @@ function cardStateBlock(card: CardState, year: number): string {
   const prog = progressOf(card);
   const missing = [!prog.name && 'name', !prog.area && 'area', !prog.sports && 'sports with a level'].filter(Boolean);
   const optional = [
-    !prog.age && 'age',
+    // Age is never chased: Chabuka does not ask for it (people confirm age ranges where one applies).
     !prog.travel && 'travel distance',
     !prog.availability && 'usual free times',
     !prog.gameTypes && 'kinds of game',

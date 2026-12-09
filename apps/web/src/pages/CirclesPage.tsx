@@ -25,7 +25,8 @@ type Tab = 'yours' | 'following' | 'discover';
 
 // Same rules the API enforces on join_circle: show the reason instead of a Join button the server will refuse.
 function blockReason(circle: Circle, profile: Profile | null, levels: Record<string, string>): string | null {
-  const reason = circleEligibility({ birthYear: profile?.birth_year ?? null, gender: profile?.gender ?? null, ageBands: circle.age_bands, genders: circle.genders });
+  // ageConfirmed: true here because the circle page asks for that confirmation; only a hard mismatch hides Join.
+  const reason = circleEligibility({ birthYear: profile?.birth_year ?? null, gender: profile?.gender ?? null, ageBands: circle.age_bands, genders: circle.genders, ageConfirmed: true });
   if (reason) return reason;
   if (circle.sport_id && circle.levels.length > 0) {
     const level = levels[circle.sport_id];
@@ -169,7 +170,7 @@ export default function CirclesPage() {
                 const reason = blockReason(c.circle, profile, levels);
                 const privacy = c.circle.privacy ?? 'public';
                 // Circles with rules, a welcome, or approval open the circle page so the person reads them first.
-                const readFirst = privacy !== 'public' || !!c.circle.rules?.length || !!c.circle.welcome || c.invited;
+                const readFirst = privacy !== 'public' || !!c.circle.rules?.length || !!c.circle.welcome || c.invited || (c.circle.age_bands.length > 0 && !profile?.birth_year);
                 return (
                   <Card key={c.circle.id} className="flex flex-col gap-2 p-3.5">
                     <Link to={`/circles/${c.circle.id}`} className="flex items-center gap-3 text-ink no-underline">

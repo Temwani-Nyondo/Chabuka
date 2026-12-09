@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
-import { TSHIRT_SIZES, ageOn, packLine, formatDuration, raceWords, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
+import { TSHIRT_SIZES, ageGroupFromYear, packLine, formatDuration, raceWords, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { API_BASE, runAction } from '../lib/api';
 import { fetchRace } from '../lib/races';
@@ -24,7 +24,9 @@ export default function RaceEnterPage() {
   const [forMe, setForMe] = useState<'me' | 'other'>('me');
   const [name, setName] = useState(profile?.name ?? '');
   const [gender, setGender] = useState<'female' | 'male' | ''>('');
-  const [birth, setBirth] = useState('');
+  // No date of birth: confirm the distance's age limit (only if it has one), pick an age group (only if the race uses them).
+  const [ageOk, setAgeOk] = useState(false);
+  const [band, setBand] = useState('');
   const [phone, setPhone] = useState('');
   const [iceName, setIceName] = useState('');
   const [icePhone, setIcePhone] = useState('');
@@ -38,8 +40,8 @@ export default function RaceEnterPage() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Result | null>(null);
   // What Chabuka already knows about me (profile, and my last race entry), so entering myself asks only once.
-  const [mine, setMine] = useState<{ birthDate: string | null; birthYear: number | null; gender: 'female' | 'male' | null; phone: string | null; emergencyName: string | null; emergencyPhone: string | null; club: string | null; tshirt: string | null } | null>(null);
-  const [editBirth, setEditBirth] = useState(false);
+  const [mine, setMine] = useState<{ birthYear: number | null; gender: 'female' | 'male' | null; phone: string | null; emergencyName: string | null; emergencyPhone: string | null; club: string | null; tshirt: string | null } | null>(null);
+  const [editGender, setEditGender] = useState(false);
   const [remember, setRemember] = useState(true);
 
   useEffect(() => {
@@ -54,12 +56,12 @@ export default function RaceEnterPage() {
     if (forMe !== 'me' || !mine) {
       if (forMe === 'other') {
         setGender('');
-        setBirth('');
+        setBand('');
+        setAgeOk(false);
       }
       return;
     }
     if (mine.gender) setGender(mine.gender);
-    if (mine.birthDate) setBirth(mine.birthDate);
     setPhone((v) => v || mine.phone || '');
     setIceName((v) => v || mine.emergencyName || '');
     setIcePhone((v) => v || mine.emergencyPhone || '');
@@ -77,14 +79,20 @@ export default function RaceEnterPage() {
       .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not load the race.'));
   }, [token, id]);
 
+  // A different distance has a different age limit: confirm again.
+  useEffect(() => setAgeOk(false), [distanceId]);
+
   useEffect(() => {
     setName(forMe === 'me' ? (profile?.name ?? '') : '');
   }, [forMe, profile?.name]);
 
   if (!view) return <div className="mx-auto max-w-xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <Skeleton className="h-64" />}</div>;
   const d = view.distances.find((x) => x.id === distanceId);
-  const age = birth && d ? ageOn(birth, venueYmd(d.starts_at)) : null;
-  const tooYoung = age != null && d?.min_age != null && age < d.min_age;
+  const needsAgeOk = d?.min_age != null;
+  const bands = view.settings.ageGroups ? view.settings.ageBands : [];
+  // A birth year already on the profile picks the likely band; they can change it.
+  const guessBand = forMe === 'me' && d && bands.length ? ageGroupFromYear(mine?.birthYear, venueYmd(d.starts_at), bands) : null;
+  const chosenBand = band || guessBand || '';
   // "1:55" = 1 hour 55 minutes.
   const hm = /^(\d{1,2}):([0-5]\d)$/.exec(expected.trim());
   const expectedMinutes = hm ? Number(hm[1]) * 60 + Number(hm[2]) : null;
@@ -101,7 +109,8 @@ export default function RaceEnterPage() {
           distanceId: d.id,
           runnerName: name.trim(),
           gender,
-          birthDate: birth,
+          ...(needsAgeOk ? { ageConfirmed: ageOk } : {}),
+          ...(bands.length ? { ageGroup: chosenBand } : {}),
           forSelf: forMe === 'me',
           saveToProfile: forMe === 'me' && remember,
           phone: phone.trim(),
@@ -146,7 +155,7 @@ export default function RaceEnterPage() {
     );
   }
 
-  const ready = !!d && name.trim().length >= 2 && !!gender && !!birth && !tooYoung && phone.trim().length >= 6 && iceName.trim().length >= 2 && icePhone.trim().length >= 6 && waiver && (!view.settings.tshirts || !!tshirt);
+  const ready = !!d && name.trim().length >= 2 && !!gender && (!needsAgeOk || ageOk) && (!bands.length || !!chosenBand) && phone.trim().length >= 6 && iceName.trim().length >= 2 && icePhone.trim().length >= 6 && waiver && (!view.settings.tshirts || !!tshirt);
 
   return (
     <div className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pb-28 pt-4">
@@ -175,35 +184,43 @@ export default function RaceEnterPage() {
         <Field label={`${raceWords(view.discipline).Participant}'s full name`} hint="As it should appear in the results">
           <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} autoComplete={forMe === 'me' ? 'name' : 'off'} />
         </Field>
-        {forMe === 'me' && mine?.birthDate && mine.gender && !editBirth ? (
-          // Already on my profile: shown, not asked again. The race needs them for its age limit and age-group results.
+        {forMe === 'me' && mine?.gender && !editGender ? (
+          // Already on my profile: shown, not asked again. The race needs it for the results.
           <p className="m-0 text-[14px]">
-            {mine.gender === 'female' ? 'Women' : 'Men'} · born {new Date(`${mine.birthDate}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}{' '}
-            <span className="text-muted">(from your profile, used for the age limit and age-group results)</span>{' '}
-            <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-[14px] font-semibold underline" onClick={() => setEditBirth(true)}>Change</button>
+            {mine.gender === 'female' ? 'Women' : 'Men'} <span className="text-muted">(from your profile)</span>{' '}
+            <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-[14px] font-semibold underline" onClick={() => setEditGender(true)}>Change</button>
           </p>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Category">
-                <Segmented<'female' | 'male' | ''> label="Category" value={gender} onChange={setGender} options={[{ value: 'female', label: 'Women' }, { value: 'male', label: 'Men' }]} />
-              </Field>
-              <Field label="Date of birth" hint="For the age limit and age-group results">
-                <input type="date" className={fieldCls} value={birth} onChange={(e) => setBirth(e.target.value)} />
-              </Field>
-            </div>
-            {forMe === 'me' && mine?.birthYear && birth && Number(birth.slice(0, 4)) !== mine.birthYear ? (
-              <p className="m-0 text-[13px] text-muted">Your profile says you were born in {mine.birthYear}. Check the year.</p>
-            ) : null}
-            {forMe === 'me' && (!mine?.birthDate || !mine?.gender) ? (
+            <Field label="Category">
+              <Segmented<'female' | 'male' | ''> label="Category" value={gender} onChange={setGender} options={[{ value: 'female', label: 'Women' }, { value: 'male', label: 'Men' }]} />
+            </Field>
+            {forMe === 'me' && !mine?.gender ? (
               <label className="flex items-center gap-2 text-[13px]">
                 <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-                Keep these on my profile so I am not asked again
+                Keep this on my profile so I am not asked again
               </label>
             ) : null}
           </>
         )}
-        {tooYoung ? <ErrorNote>The {d?.name} is for {raceWords(view.discipline).participants} aged {d?.min_age} and over on race day.</ErrorNote> : null}
+        {bands.length ? (
+          <div className="flex flex-col gap-1.5 text-[13px] font-semibold">
+            Age group on race day
+            <div className="flex flex-wrap gap-2">
+              {bands.map((b) => (
+                <Chip key={b.label} on={chosenBand === b.label} onClick={() => setBand(b.label)}>
+                  {b.label}
+                </Chip>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {needsAgeOk ? (
+          <label className="flex items-center gap-2 text-[14px]">
+            <input type="checkbox" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} className="h-5 w-5" />
+            {forMe === 'me' ? `I confirm I will be ${d?.min_age} or older on race day` : `I confirm they will be ${d?.min_age} or older on race day`}
+          </label>
+        ) : null}
         <Field label="Phone for race-day messages">
           <input className={fieldCls} value={phone} maxLength={30} inputMode="tel" onChange={(e) => setPhone(e.target.value)} />
         </Field>

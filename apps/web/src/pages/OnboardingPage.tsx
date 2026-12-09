@@ -28,7 +28,6 @@ export default function OnboardingPage() {
   const [name, setName] = useState('');
   const [area, setArea] = useState('');
   const [town, setTown] = useState('');
-  const [birthYear, setBirthYear] = useState('');
   const [gender, setGender] = useState('');
   const [level, setLevel] = useState<Level>('recreational');
   const [picked, setPicked] = useState<string[]>([]);
@@ -137,7 +136,6 @@ export default function OnboardingPage() {
       sportIds: picked,
       level,
       town: town.trim() || undefined,
-      birthYear: birthYear ? Number(birthYear) : undefined,
       gender: gender.trim() || undefined,
     });
     if (!parsed.success) {
@@ -151,7 +149,6 @@ export default function OnboardingPage() {
         name: parsed.data.name,
         area: parsed.data.area,
         city: parsed.data.town ?? null,
-        birth_year: parsed.data.birthYear ?? null,
         gender: parsed.data.gender ?? null,
         photo_url: parsed.data.photoUrl ?? null,
       });
@@ -311,17 +308,6 @@ export default function OnboardingPage() {
           <>
             <h2>Almost done</h2>
             <p className="muted">Optional — helps place you in the right games.</p>
-            <label className="field">
-              Year of birth (shown only as an age band)
-              <input
-                className="input"
-                inputMode="numeric"
-                value={birthYear}
-                onChange={(e) => setBirthYear(e.target.value)}
-                placeholder="e.g. 1998"
-                maxLength={4}
-              />
-            </label>
             <label className="field">
               Gender (optional)
               <input

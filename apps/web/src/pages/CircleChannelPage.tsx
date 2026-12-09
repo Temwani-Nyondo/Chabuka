@@ -21,7 +21,7 @@ import type { CircleRulesValue } from '../components/CircleRules';
 export default function CircleChannelPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
-  const { session, user } = useAuth();
+  const { session, user, profile } = useAuth();
   const token = session?.access_token ?? '';
   const [view, setView] = useState<CircleView | null>(null);
   const [posts, setPosts] = useState<CirclePost[]>([]);
@@ -80,12 +80,14 @@ export default function CircleChannelPage() {
   const staff = !!view.role || !!view.moderator;
   const privacy = c.privacy ?? 'public';
   const rules = c.rules ?? [];
-  const join = () => {
+  // An age-banded circle asks the person to confirm the range, unless a birth year is already on their profile.
+  const confirmAge = (c.age_bands ?? []).length > 0 && !profile?.birth_year ? c.age_bands : [];
+  const join = (ageConfirmed = false) => {
     setJoining(true);
-    void act(() => joinCircleAction(id, token)).finally(() => { setJoining(false); setJoinOpen(false); });
+    void act(() => joinCircleAction(id, token, ageConfirmed)).finally(() => { setJoining(false); setJoinOpen(false); });
   };
-  // A join that shows the welcome and rules first; a public circle with neither joins in one tap.
-  const startJoin = () => (rules.length || c.welcome || (privacy === 'private' && !view.invited) ? setJoinOpen(true) : join());
+  // A join that shows the welcome, rules or age confirm first; a public circle with none of these joins in one tap.
+  const startJoin = () => (rules.length || c.welcome || confirmAge.length || (privacy === 'private' && !view.invited) ? setJoinOpen(true) : join());
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col pb-28 lg:pb-8">
@@ -266,7 +268,7 @@ export default function CircleChannelPage() {
       </div>
 
       {staff ? <AdminSheet open={admin} view={view} token={token} onClose={() => setAdmin(false)} onChanged={() => void load()} /> : null}
-      <CircleJoinSheet open={joinOpen} name={c.name} privacy={privacy} rules={rules} welcome={c.welcome ?? null} invited={view.invited} busy={joining} onJoin={join} onClose={() => setJoinOpen(false)} />
+      <CircleJoinSheet open={joinOpen} name={c.name} privacy={privacy} rules={rules} welcome={c.welcome ?? null} invited={view.invited} busy={joining} ageBands={confirmAge} onJoin={join} onClose={() => setJoinOpen(false)} />
       <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} circleId={id} circleName={c.name} token={token} />
       {view.myTeamsToAdd?.length ? <TeamJoinSheet open={teamOpen} onClose={() => setTeamOpen(false)} circleId={id} teams={view.myTeamsToAdd} token={token} onDone={() => void load()} /> : null}
     </div>

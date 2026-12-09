@@ -22,6 +22,7 @@ function world() {
 describe('my race details', () => {
   it('fills an entry from my profile and my own latest entry, never someone else', async () => {
     const r = await myRaceDetails(world().svc, ME);
-    expect(r).toEqual({ birthDate: '1990-04-02', birthYear: 1990, gender: 'female', phone: '0977000001', emergencyName: 'Chanda', emergencyPhone: '0977000002', club: 'Lusaka Runners', tshirt: 'L' });
+    // No date of birth comes back: entry forms never ask for it. The birth year only preselects an age group.
+    expect(r).toEqual({ birthYear: 1990, gender: 'female', phone: '0977000001', emergencyName: 'Chanda', emergencyPhone: '0977000002', club: 'Lusaka Runners', tshirt: 'L' });
   });
 });

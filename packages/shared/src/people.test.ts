@@ -24,11 +24,14 @@ describe('circleEligibility', () => {
     expect(circleEligibility({ birthYear: null, gender: null, ageBands: [], genders: [] })).toBeNull();
   });
   it('asks for missing profile facts', () => {
-    expect(circleEligibility({ birthYear: null, gender: null, ageBands: ['18–24'], genders: [] })).toMatch(/year of birth/);
+    expect(circleEligibility({ birthYear: null, gender: null, ageBands: ['18–24'], genders: [] })).toMatch(/Confirm you are in that age range/);
+    expect(circleEligibility({ birthYear: null, gender: null, ageBands: ['18–24'], genders: [], ageConfirmed: true })).toBeNull();
     expect(circleEligibility({ birthYear: 2000, gender: null, ageBands: [], genders: ['women'] })).toMatch(/gender/);
   });
   it('refuses outside the band or group', () => {
     expect(circleEligibility({ birthYear: 1990, gender: 'man', ageBands: ['18–24'], genders: [] })).toMatch(/18–24/);
+    // A birth year on the profile outside the band is not overridden by ticking the box.
+    expect(circleEligibility({ birthYear: 1990, gender: 'man', ageBands: ['18–24'], genders: [], ageConfirmed: true })).toMatch(/18–24/);
     expect(circleEligibility({ birthYear: 2000, gender: 'Man', ageBands: [], genders: ['women'] })).toMatch(/women/);
     expect(circleEligibility({ birthYear: 2000, gender: 'Woman', ageBands: ['25–34'], genders: ['women'] })).toBeNull();
   });

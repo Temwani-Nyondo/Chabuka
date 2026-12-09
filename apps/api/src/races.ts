@@ -1,8 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { RaceDiscipline } from '@chabuka/shared';
 import {
-  ageGroup,
-  ageOn,
   disciplineOfSport,
   checkInRunnerSchema,
   climb,
@@ -106,7 +104,9 @@ interface EntryRow {
   guest_email?: string | null;
   runner_name: string;
   gender: 'female' | 'male';
-  birth_date: string;
+  /** Older entries only: new entries confirm the age limit instead (age_confirmed_at). */
+  birth_date?: string | null;
+  age_confirmed_at?: string | null;
   age_group: string | null;
   club: string | null;
   expected_minutes: number | null;
@@ -458,11 +458,16 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
   if (race.registration_closes_at && new Date(race.registration_closes_at) < now) throw new ActionError(409, 'Entries for this race have closed.');
   const { distance } = await loadDistance(svc, input.distanceId);
   if (distance.competition_id !== race.id) throw new ActionError(400, 'That distance belongs to another race.');
-  const raceDay = venueYmd(distance.starts_at);
-  const age = ageOn(input.birthDate, raceDay);
-  if (age < 0 || age > 110) throw new ActionError(400, 'Check the date of birth.');
-  if (distance.min_age != null && age < distance.min_age) {
-    throw new ActionError(409, `Runners must be at least ${distance.min_age} on race day for the ${distance.name}.`);
+  const settings = settingsOf(race);
+  // No date of birth: the entrant confirms the age limit (only when the distance has one) and picks their age group
+  // (only when the race gives results by age group).
+  if (distance.min_age != null && !input.ageConfirmed) {
+    throw new ActionError(400, `Confirm the age limit to enter: the ${distance.name} is for ages ${distance.min_age} and over on race day.`);
+  }
+  let chosenGroup: string | null = null;
+  if (settings.ageGroups) {
+    chosenGroup = settings.ageBands.find((b) => b.label === (input.ageGroup ?? '').trim())?.label ?? null;
+    if (!chosenGroup) throw new ActionError(400, 'Pick your age group.');
   }
   await expireStalePending(svc, race.id, now);
   const entries = await entriesOf(svc, race.id);
@@ -474,11 +479,9 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
     (e) =>
       (userId ? e.user_id === userId : !e.user_id && e.guest_email === guestEmail) &&
       holding(e, now) &&
-      e.runner_name.toLowerCase() === input.runnerName.toLowerCase() &&
-      e.birth_date === input.birthDate,
+      e.runner_name.toLowerCase() === input.runnerName.toLowerCase(),
   );
   if (dupe) throw new ActionError(409, `${input.runnerName} is already entered in this race.`);
-  const settings = settingsOf(race);
   const required = (race.registration_questions ?? []).filter((q) => q.required);
   for (const q of required) {
     if (!input.answers.find((a) => a.label === q.label && a.answer.trim())) throw new ActionError(400, `Answer: ${q.label}`);
@@ -492,8 +495,8 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
     ...(guestEmail ? { guest_email: guestEmail, source: 'waitapp' } : {}),
     runner_name: input.runnerName,
     gender: input.gender,
-    birth_date: input.birthDate,
-    age_group: ageGroup(input.birthDate, raceDay, settings.ageBands),
+    age_group: chosenGroup,
+    age_confirmed_at: distance.min_age != null ? now.toISOString() : null,
     club: input.club || null,
     expected_minutes: input.expectedMinutes ?? null,
     wave: waveFor(input.expectedMinutes, settings.waves),
@@ -515,13 +518,9 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
   const entry = { ...row, bib: null, paid_ref: null, ticket_ids: [], checked_in_at: null } as EntryRow;
   // Entering themselves and happy to keep it: fill in what their profile is missing, so the next entry does not ask.
   if (userId && input.forSelf && input.saveToProfile) {
-    const { data: p } = await svc.from('profiles').select('birth_date,gender').eq('id', userId).maybeSingle();
-    const prof = p as { birth_date: string | null; gender: string | null } | null;
+    const { data: p } = await svc.from('profiles').select('gender').eq('id', userId).maybeSingle();
+    const prof = p as { gender: string | null } | null;
     const patch: Record<string, unknown> = {};
-    if (!prof?.birth_date) {
-      patch['birth_date'] = input.birthDate;
-      patch['birth_year'] = Number(input.birthDate.slice(0, 4));
-    }
     if (!prof?.gender) patch['gender'] = input.gender;
     if (Object.keys(patch).length) await svc.from('profiles').update(patch).eq('id', userId);
   }
@@ -1077,18 +1076,21 @@ export async function raceEntryForm(svc: SupabaseClient, raceId: string, now = n
     distances,
     tshirts: settings.tshirts,
     tshirtSizes: TSHIRT_SIZES,
+    /** Results by age group: when true the entrant picks one of `ageBands` (no date of birth is asked). */
+    ageGroups: settings.ageGroups,
+    ageBands: settings.ageGroups ? settings.ageBands.map((b) => b.label) : [],
     waiverText: settings.waiverText,
     questions: (race.registration_questions ?? []).map((q) => ({ label: q.label, required: q.required })),
   };
 }
 
 /**
- * What an entry form can fill in for the person entering themselves: date of birth and gender from their profile, and
+ * What an entry form can fill in for the person entering themselves: gender (and birth year, to preselect an age group) from their profile, and
  * the phone, emergency contact, club and T-shirt from their own most recent race entry. Theirs only, never anyone else's.
  */
 export async function myRaceDetails(svc: SupabaseClient, userId: string) {
-  const { data: p } = await svc.from('profiles').select('birth_date,birth_year,gender').eq('id', userId).maybeSingle();
-  const prof = p as { birth_date: string | null; birth_year: number | null; gender: string | null } | null;
+  const { data: p } = await svc.from('profiles').select('birth_year,gender').eq('id', userId).maybeSingle();
+  const prof = p as { birth_year: number | null; gender: string | null } | null;
   const g = (prof?.gender ?? '').trim().toLowerCase();
   const gender = g.startsWith('f') || g.startsWith('w') ? 'female' : g.startsWith('m') ? 'male' : null;
   const { data: mine } = await svc.from('race_entries').select('id,created_at,club,tshirt').eq('user_id', userId);
@@ -1098,7 +1100,6 @@ export async function myRaceDetails(svc: SupabaseClient, userId: string) {
     ? (((await svc.from('race_entry_private').select('phone,emergency_name,emergency_phone').eq('entry_id', last.id).maybeSingle()).data ?? null) as Contact | null)
     : null;
   return {
-    birthDate: prof?.birth_date ?? null,
     birthYear: prof?.birth_year ?? null,
     gender,
     phone: contact?.phone ?? null,

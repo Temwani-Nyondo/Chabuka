@@ -80,7 +80,7 @@ export function CircleRulesFields({ value, onChange }: { value: CircleRulesValue
 }
 
 /** Before joining: the circle's welcome and rules, with "I agree" when there are rules. */
-export function CircleJoinSheet({ open, name, privacy, rules, welcome, invited, busy, onJoin, onClose }: {
+export function CircleJoinSheet({ open, name, privacy, rules, welcome, invited, busy, ageBands = [], onJoin, onClose }: {
   open: boolean;
   name: string;
   privacy: string;
@@ -88,10 +88,13 @@ export function CircleJoinSheet({ open, name, privacy, rules, welcome, invited, 
   welcome: string | null;
   invited?: boolean;
   busy?: boolean;
-  onJoin: () => void;
+  /** The circle's age range, when the person has to confirm they are in it (no date of birth is asked). */
+  ageBands?: string[];
+  onJoin: (ageConfirmed: boolean) => void;
   onClose: () => void;
 }) {
   const [agreed, setAgreed] = useState(false);
+  const [ageOk, setAgeOk] = useState(false);
   const asks = privacy === 'private' && !invited;
   return (
     <Sheet open={open} onClose={onClose} title={asks ? `Ask to join ${name}` : `Join ${name}`}>
@@ -108,8 +111,13 @@ export function CircleJoinSheet({ open, name, privacy, rules, welcome, invited, 
             </label>
           </div>
         ) : null}
+        {ageBands.length ? (
+          <label className="flex items-center gap-2 text-[14px]">
+            <input type="checkbox" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} /> This circle is for {ageBands.join(', ')}. I confirm I am in that age range.
+          </label>
+        ) : null}
         {asks ? <p className="m-0 text-[13px] text-muted">This circle is private: the admins see your request and let you in.</p> : null}
-        <Button variant="primary" block disabled={busy || (rules.length > 0 && !agreed)} onClick={onJoin}>
+        <Button variant="primary" block disabled={busy || (rules.length > 0 && !agreed) || (ageBands.length > 0 && !ageOk)} onClick={() => onJoin(ageOk)}>
           {busy ? 'One moment…' : asks ? 'Send request' : invited ? 'Accept invite' : 'Join circle'}
         </Button>
       </div>

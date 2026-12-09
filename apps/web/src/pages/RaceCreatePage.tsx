@@ -68,6 +68,7 @@ export default function RaceCreatePage() {
   const [waiver, setWaiver] = useState(DEFAULT_RUN_WAIVER);
   const [closes, setCloses] = useState('');
   const [tshirts, setTshirts] = useState(true);
+  const [ageGroups, setAgeGroups] = useState(false);
   const [pack, setPack] = useState('');
   const [waves, setWaves] = useState<Wave[]>([]);
   const [busy, setBusy] = useState(false);
@@ -113,7 +114,7 @@ export default function RaceCreatePage() {
         bibFrom: Number(d.bibFrom) || 0,
         bibTo: Number(d.bibTo) || 0,
       })),
-      settings: { waiverText: waiver.trim(), ageBands: DEFAULT_AGE_BANDS, waves, tshirts, packCollection: pack.trim() },
+      settings: { waiverText: waiver.trim(), ageGroups, ageBands: DEFAULT_AGE_BANDS, waves, tshirts, packCollection: pack.trim() },
       registrationClosesAt: closes ? new Date(closes).toISOString() : null,
       ...detailsToInput(details),
     };
@@ -285,6 +286,13 @@ export default function RaceCreatePage() {
           <label className="flex items-center gap-2 text-[14px] font-semibold">
             <input type="checkbox" checked={tshirts} onChange={(e) => setTshirts(e.target.checked)} className="h-5 w-5" />
             Ask for a T-shirt size
+          </label>
+          <label className="flex items-start gap-2 text-[14px] font-semibold">
+            <input type="checkbox" checked={ageGroups} onChange={(e) => setAgeGroups(e.target.checked)} className="h-5 w-5" />
+            <span>
+              Results by age group
+              <span className="block text-[13px] font-normal text-muted">{w.Participants} pick their age group ({DEFAULT_AGE_BANDS.map((b) => b.label).join(', ')}) when they enter. No date of birth is asked.</span>
+            </span>
           </label>
           <Card className="flex flex-col gap-2 p-4">
             <strong className="text-[14px]">Start waves (optional)</strong>
