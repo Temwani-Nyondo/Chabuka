@@ -20,6 +20,7 @@ import {
   deleteTeam,
   deleteVenueSlot,
   joinMatch,
+  firstNameOf,
   updateMatch,
   postChallenge,
   proposeTime,
@@ -188,6 +189,15 @@ describe('joinMatch', () => {
     await expect(joinMatch(client, PLAYER_B, created.matchId)).rejects.toMatchObject({
       status: 409,
     });
+  });
+
+  it('names the joiner by first name for the organiser, and copes with no name', async () => {
+    const { client, profiles } = fakeDb();
+    profiles.set(PLAYER_A, { id: PLAYER_A, name: 'Mutale  Banda' });
+    profiles.set(PLAYER_B, { id: PLAYER_B, name: null });
+    expect(await firstNameOf(client, PLAYER_A)).toBe('Mutale');
+    expect(await firstNameOf(client, PLAYER_B)).toBeNull();
+    expect(await firstNameOf(client, ORGANISER)).toBeNull();
   });
 
   it('is idempotent for someone already in', async () => {

@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { useDataChanged } from '../lib/dataChanged';
 import { Link } from 'react-router-dom';
 import { CalendarDays, Radio, Shield, Ticket } from 'lucide-react';
-import GameCard, { dayLabel, dayShort, timeLabel } from '../components/GameCard';
+import GameCard, { NextGameHero, dayLabel, dayShort, seriesLine, sportLabel, timeLabel } from '../components/GameCard';
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
 import { requestCreate } from '../components/AppShell';
-import { Button, ButtonLink, Card, Crest, EmptyState, ErrorNote, FormGuide, ListRow, Section, SectionLink, Skeleton } from '../components/ui';
+import { Button, ButtonLink, Card, EmptyState, ErrorNote, FormGuide, ListRow, Section, SectionLink, Skeleton } from '../components/ui';
+import { TeamBadge } from '../components/ui/sport';
+import { collapseSeries } from '@chabuka/shared';
+import { useSportNames } from '../lib/useSports';
 import { useAuth } from '../auth/AuthContext';
 import { fetchMyMatches, fetchMyPastMatches, fetchOpenMatches } from '../lib/matches';
 import type { MatchListing } from '../lib/matches';
@@ -90,6 +93,7 @@ export default function HomePage() {
   }, [reload]);
 
   const { busyId, actionError, onJoin, celebration, dismissCelebration } = useMatchActions(reload);
+  const sportName = useSportNames();
   const join = (l: MatchListing) => onJoin(l.match.id, l.joinedCount, l.match.title);
 
   return (
@@ -122,13 +126,10 @@ export default function HomePage() {
         </Card>
       ) : null}
 
-      <Section title="Next up" action={upcoming.length > 0 ? <SectionLink to="/you#schedule">Schedule</SectionLink> : undefined}>
-        {loading ? (
-          <div className="flex gap-2.5 overflow-hidden">
-            <Skeleton className="h-[188px] w-[272px] shrink-0" />
-            <Skeleton className="h-[188px] w-[272px] shrink-0" />
-          </div>
-        ) : upcoming.length === 0 ? (
+      {loading ? (
+        <Skeleton className="h-[330px]" />
+      ) : upcoming.length === 0 ? (
+        <Section title="Your next game">
           <EmptyState
             icon={<CalendarDays size={22} />}
             title="Nothing on the calendar"
@@ -141,14 +142,41 @@ export default function HomePage() {
               </div>
             }
           />
-        ) : (
-          <div className="no-scrollbar -mx-4 flex gap-2.5 overflow-x-auto px-4 pb-1">
-            {upcoming.map((l) => (
-              <GameCard key={l.match.id} listing={l} variant="tile" />
-            ))}
-          </div>
-        )}
-      </Section>
+        </Section>
+      ) : (
+        (() => {
+          // One row per weekly series: its soonest game carries the later dates.
+          const rows = collapseSeries(upcoming, (l) => ({ seriesId: l.match.series_id, startsAt: l.match.starts_at }));
+          const [first, ...rest] = rows;
+          return (
+            <>
+              <Section title="Your next game" action={<SectionLink to="/you#schedule">Schedule</SectionLink>}>
+                {first ? <NextGameHero listing={first.item} laterDates={first.laterDates} /> : null}
+              </Section>
+              {rest.length > 0 ? (
+                <Section title="Later">
+                  <Card className="overflow-hidden">
+                    {rest.map(({ item: l, laterDates }) => (
+                      <ListRow
+                        key={l.match.id}
+                        to={`/games/${l.match.id}`}
+                        leading={
+                          <span className="flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-xl bg-surface-2 leading-none">
+                            <span className="text-[10px] font-bold uppercase text-brand-text">{dayShort(l.match.starts_at)}</span>
+                            <span className="tnum text-[13px] font-extrabold">{timeLabel(l.match.starts_at)}</span>
+                          </span>
+                        }
+                        title={l.match.title}
+                        sub={[l.sport ? sportLabel(l.sport.name) : null, laterDates.length ? seriesLine(l.match.starts_at, laterDates) : dayLabel(l.match.starts_at)].filter(Boolean).join(' · ')}
+                      />
+                    ))}
+                  </Card>
+                </Section>
+              ) : null}
+            </>
+          );
+        })()
+      )}
 
       {needs.length > 0 && token ? <NeedsYouList items={needs} token={token} onChange={setNeeds} /> : null}
 
@@ -170,14 +198,14 @@ export default function HomePage() {
                   key={t.team.id}
                   to={`/teams/${t.team.id}`}
                   chevron={false}
-                  leading={<Crest id={t.team.id} name={t.team.name} src={t.team.logo_url} />}
+                  leading={<TeamBadge team={t.team} sportName={sportName(t.team.sport_id)} />}
                   title={t.team.name}
-                  sub={
+                  sub={[sportName(t.team.sport_id) ? sportLabel(sportName(t.team.sport_id)) : null,
                     t.next
                       ? `Next: ${t.next.opponent}${t.next.when ? ` · ${dayLabel(t.next.when)} ${timeLabel(t.next.when)}` : ''}`
                       : t.last
                         ? `Last: ${resultWord(t.last.us, t.last.them)} ${t.last.us}–${t.last.them} vs ${t.last.opponent}`
-                        : 'No games yet'
+                        : 'No games yet'].filter(Boolean).join(' · ')
                   }
                   trailing={<FormGuide results={t.form} />}
                 />

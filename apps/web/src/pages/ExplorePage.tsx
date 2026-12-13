@@ -7,6 +7,7 @@ import ChallengeCard from '../components/ChallengeCard';
 import TeamSuggestions from '../components/TeamSuggestions';
 import ExploreMap from '../components/ExploreMap';
 import GameCard, { sportLabel } from '../components/GameCard';
+import { collapseSeries } from '@chabuka/shared';
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
 import { requestCreate } from '../components/AppShell';
 import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, Segmented, Skeleton } from '../components/ui';
@@ -135,6 +136,8 @@ export default function ExplorePage() {
     const joined = new Set(base.filter((l) => l.isParticipant).map((l) => l.match.id));
     return pickForYou(base, tuned, (profile?.area ?? '').toLowerCase(), joined, 100);
   }, [games, sport, when, q, forYou, tuned, profile?.area, ranking]);
+  // A weekly series lists once, at its soonest game, with the later dates on one line.
+  const gameRows = useMemo(() => collapseSeries(visibleGames, (l) => ({ seriesId: l.match.series_id, startsAt: l.match.starts_at })), [visibleGames]);
 
   // Sports that actually have games, so the chips never lead to nothing.
   const gameSports = useMemo(() => {
@@ -159,7 +162,7 @@ export default function ExplorePage() {
   );
 
   const counts: Record<Tab, number> = {
-    games: visibleGames.length,
+    games: gameRows.length,
     teams: visibleChallenges.length,
     competitions: visibleComps.length,
     venues: visibleVenues.length,
@@ -289,9 +292,9 @@ export default function ExplorePage() {
             />
           ) : (
             <div className="flex flex-col gap-2.5">
-              {visibleGames.map((l) => (
+              {gameRows.map(({ item: l, laterDates }) => (
                 <div key={l.match.id} className="flex flex-col gap-1">
-                  <GameCard listing={l} onJoin={(x) => onJoin(x.match.id, x.joinedCount, x.match.title)} busy={busyId === l.match.id} />
+                  <GameCard listing={l} laterDates={laterDates} onJoin={(x) => onJoin(x.match.id, x.joinedCount, x.match.title)} busy={busyId === l.match.id} />
                   {forYou && ranking?.get(l.match.id)?.reasons.length ? (
                     <span className="px-1 text-[12px] font-semibold text-brand-text">{ranking.get(l.match.id)!.reasons.join(' · ')}</span>
                   ) : null}

@@ -1,9 +1,12 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { MapPin } from 'lucide-react';
+import { MapPin, Repeat } from 'lucide-react';
 import { LEVEL_LABELS } from '@chabuka/shared';
-import type { MatchListing } from '../lib/matches';
+import { fetchMatchPeople, type MatchListing, type MatchPerson } from '../lib/matches';
 import { priceLabel } from '../lib/waitapp';
-import { Badge, Meter, cx } from './ui';
+import { WhatsAppInvite } from './ShareInvite';
+import { Avatar, Badge, ButtonLink, Meter, cx } from './ui';
+import { SportIcon, sportBackdrop as backdropFor } from './ui/sport';
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
@@ -13,23 +16,8 @@ export function sportLabel(name: string | null | undefined): string {
   return (name ?? '').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-// Atmosphere photo for a sport (match centre, onboarding). Decorative only:
-// never presented as a picture of a real venue.
-const BACKDROPS: [RegExp, string][] = [
-  [/futsal|5.?a.?side|five/i, '/sports/futsal.jpg'],
-  [/football|soccer/i, '/sports/football.jpg'],
-  [/basket/i, '/sports/basketball.jpg'],
-  [/netball/i, '/sports/netball.jpg'],
-  [/padel/i, '/sports/padel.jpg'],
-  [/tennis/i, '/sports/tennis.jpg'],
-  [/cycl|bike/i, '/sports/road-cycling.jpg'],
-  [/hik|trail/i, '/sports/trail.jpg'],
-  [/run|walk|marathon/i, '/sports/road-run.jpg'],
-];
-export function sportBackdrop(name: string | null | undefined, format?: string | null): string {
-  const key = `${format ?? ''} ${name ?? ''}`;
-  return BACKDROPS.find(([re]) => re.test(key))?.[1] ?? '/brand/hero-pitch.jpg';
-}
+// The sport photo lives with the other sport identity pieces; re-exported here for existing imports.
+export { sportBackdrop } from './ui/sport';
 
 // "Today", "Tomorrow", or "Sat 16 Nov".
 export function dayLabel(iso: string): string {
@@ -78,9 +66,20 @@ interface Props {
   variant?: 'tile' | 'row';
   onJoin?: (listing: MatchListing) => void;
   busy?: boolean;
+  /** Later games of the same weekly series, shown as one line instead of their own cards. */
+  laterDates?: string[];
 }
 
-export default function GameCard({ listing, variant = 'row', onJoin, busy }: Props) {
+const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
+const shortDateFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
+
+/** "Every Thursday · next 24 Dec, 31 Dec" for a weekly series. */
+export function seriesLine(startsAt: string, laterDates: string[]): string {
+  const next = laterDates.slice(0, 2).map((d) => shortDateFmt.format(new Date(d)));
+  return `Every ${weekdayFmt.format(new Date(startsAt))}${next.length ? ` · next ${next.join(', ')}` : ''}`;
+}
+
+export default function GameCard({ listing, variant = 'row', onJoin, busy, laterDates }: Props) {
   const { match, sport, joinedCount, isParticipant, isOrganiser, ticketing } = listing;
   const status = statusBadge(listing);
   const open = !status && match.kind === 'players';
@@ -100,8 +99,11 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy }: Pro
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5">
           <Badge tone="brand">
-            {sport ? sportLabel(sport.name) : 'Game'}
-            {match.format ? ` · ${match.format}` : ''}
+            <span className="inline-flex items-center gap-1">
+              <SportIcon name={sport?.name} size={12} strokeWidth={2.2} />
+              {sport ? sportLabel(sport.name) : 'Game'}
+              {match.format ? ` · ${match.format}` : ''}
+            </span>
           </Badge>
           {match.kind === 'team-vs-team' ? <Badge tone="muted">Team game</Badge> : null}
         </span>
@@ -127,6 +129,13 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy }: Pro
         <MapPin size={14} aria-hidden="true" />
         <span className="truncate">{placeLabel(listing)}</span>
       </span>
+
+      {laterDates && laterDates.length > 0 ? (
+        <span className="flex items-center gap-1.5 text-[13px] font-semibold text-brand-text">
+          <Repeat size={14} aria-hidden="true" />
+          <span className="truncate">{seriesLine(match.starts_at, laterDates)}</span>
+        </span>
+      ) : null}
 
       {match.kind === 'players' ? (
         <div className="flex flex-col gap-1.5 border-t border-line pt-2.5">
@@ -159,6 +168,103 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy }: Pro
           ) : null}
         </div>
       ) : null}
+    </article>
+  );
+}
+
+function countdownWords(iso: string): string {
+  const days = Math.round((new Date(iso).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Tomorrow';
+  return `In ${days} days`;
+}
+
+/**
+ * Today's hero: the next game you play, big, with its sport photo, who's in and the two things you do with it
+ * (invite people, open it).
+ */
+export function NextGameHero({ listing, laterDates = [] }: { listing: MatchListing; laterDates?: string[] }) {
+  const { match, sport, venue, joinedCount, isOrganiser } = listing;
+  const [people, setPeople] = useState<MatchPerson[]>([]);
+  useEffect(() => {
+    let live = true;
+    fetchMatchPeople(match.id, match.organiser_id)
+      .then((r) => {
+        if (live) setPeople(r.players);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [match.id, match.organiser_id]);
+
+  const status = statusBadge(listing);
+  const players = match.kind === 'players';
+  const spotsLeft = Math.max(0, match.capacity - joinedCount);
+  const place = venue?.name ?? match.venue_name ?? match.area ?? venue?.area ?? null;
+  const canInvite = players && !status && (isOrganiser || listing.isParticipant || match.visibility !== 'private');
+  const shown = people.slice(0, 4);
+
+  return (
+    <article className="overflow-hidden rounded-[20px] border border-line bg-surface shadow-[var(--shadow-lg)]">
+      <Link to={`/games/${match.id}`} className="relative block h-[150px] text-white no-underline">
+        <img src={backdropFor(sport?.name, match.format)} alt="" className="h-full w-full object-cover" />
+        <span className="absolute inset-0 bg-black/40" aria-hidden="true" />
+        <span className="absolute left-3.5 top-3 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[12px] font-bold text-brand-text">
+          <SportIcon name={sport?.name} size={13} strokeWidth={2.2} />
+          {sport ? sportLabel(sport.name) : 'Game'}
+          {match.format ? ` · ${match.format}` : ''}
+        </span>
+        <span className="absolute right-3.5 top-3 rounded-full bg-hl px-2.5 py-1 text-[12px] font-bold text-hl-text">{status ? status.label : countdownWords(match.starts_at)}</span>
+        <span className="absolute bottom-3 left-4">
+          <span className="tnum block text-[34px] font-extrabold leading-none tracking-[-0.03em]">{timeLabel(match.starts_at)}</span>
+          <span className="block text-[13px] font-semibold">
+            {new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(match.starts_at))}
+            {place ? ` · ${place}` : ''}
+          </span>
+        </span>
+      </Link>
+      <div className="flex flex-col gap-3 px-4 pb-4 pt-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <Link to={`/games/${match.id}`} className="min-w-0 truncate text-[18px] font-extrabold text-ink no-underline">
+            {match.title}
+          </Link>
+          <span className="shrink-0 rounded-full bg-brand-soft px-2 py-0.5 text-[12px] font-bold text-brand-text">{isOrganiser ? 'You host' : 'You’re in'}</span>
+        </div>
+        {players ? (
+          <>
+            <div className="flex items-center gap-2.5">
+              <span className="flex">
+                {shown.map((p, i) => (
+                  <span key={p.id} className={cx('rounded-full border-2 border-surface', i > 0 && '-ml-2')}>
+                    <Avatar name={p.name} src={p.photoUrl} size={28} />
+                  </span>
+                ))}
+                {spotsLeft > 0 ? <span className={cx('h-8 w-8 rounded-full border-2 border-dashed border-line-strong', shown.length > 0 && '-ml-2')} aria-hidden="true" /> : null}
+              </span>
+              <span className="text-[13px] text-muted">
+                <strong className="tnum text-ink">
+                  {joinedCount} of {match.capacity} in
+                </strong>
+                {spotsLeft > 0 ? ` · ${spotsLeft} spot${spotsLeft === 1 ? '' : 's'} left` : ' · full'}
+              </span>
+            </div>
+            <Meter value={joinedCount} max={match.capacity} />
+          </>
+        ) : null}
+        <div className={cx('grid gap-2.5', canInvite ? 'grid-cols-2' : 'grid-cols-1')}>
+          {canInvite ? <WhatsAppInvite matchId={match.id} block /> : null}
+          <ButtonLink to={`/games/${match.id}`} block>
+            Open game
+          </ButtonLink>
+        </div>
+        {laterDates.length > 0 ? (
+          <span className="flex items-center gap-1.5 text-[13px] text-muted">
+            <Repeat size={14} aria-hidden="true" />
+            {seriesLine(match.starts_at, laterDates)}
+          </span>
+        ) : null}
+      </div>
     </article>
   );
 }

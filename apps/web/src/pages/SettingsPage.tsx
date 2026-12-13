@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, Copy, LogOut, Monitor, Moon, Sun } from 'lucide-react';
+import { Check, ChevronDown, Copy, LogOut, Monitor, Moon, Sun } from 'lucide-react';
 import { GAME_TYPES, TIME_BANDS, WEEK_DAYS } from '@chabuka/shared';
 import type { GameType, ProfileVisibility, TimeBand } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -23,9 +23,38 @@ import { useIsAdmin } from '../lib/admin';
 import { CreatorSettings, PrivacySettings } from '../components/SettingsSocial';
 import { Avatar, Button, Card, Chip, ErrorNote, PageHeader, Segmented, cx } from '../components/ui';
 
+// Plain words for the stored game-type values.
+const GAME_TYPE_WORDS: Record<(typeof GAME_TYPES)[number], string> = {
+  corporate: 'Workplace games',
+  charitable: 'Charity games',
+  awareness: 'Awareness days',
+  neighbourhood: 'Neighbourhood games',
+  skill_based: 'Skills sessions',
+  reunion: 'Reunions',
+  routine: 'Regular weekly games',
+};
+
 const fieldCls = 'h-11 w-full rounded-xl border border-line bg-surface px-3 text-[15px] text-ink focus-visible:outline-2 focus-visible:outline-brand';
 
-function Block({ id, title, sub, children }: { id?: string; title: string; sub?: string; children: ReactNode }) {
+function Block({ id, title, sub, children, collapsible }: { id?: string; title: string; sub?: string; children: ReactNode; collapsible?: boolean }) {
+  // Rarely used settings sit closed as one row; a link straight to them (#creator) opens them.
+  if (collapsible) {
+    const linked = typeof window !== 'undefined' && !!id && window.location.hash === `#${id}`;
+    return (
+      <section id={id} className="scroll-mt-20" aria-label={title}>
+        <details open={linked} className="group rounded-2xl border border-line bg-surface">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
+            <span className="min-w-0">
+              <strong className="block text-[16px]">{title}</strong>
+              {sub ? <span className="block text-[13px] text-muted">{sub}</span> : null}
+            </span>
+            <ChevronDown size={18} className="shrink-0 text-muted transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="flex flex-col gap-3.5 border-t border-line p-4">{children}</div>
+        </details>
+      </section>
+    );
+  }
   return (
     <section id={id} className="flex scroll-mt-20 flex-col gap-2.5" aria-label={title}>
       <div>
@@ -275,7 +304,7 @@ export default function SettingsPage() {
       ) : null}
 
       {token ? (
-        <Block id="creator" title="Become a creator">
+        <Block id="creator" title="Become a creator" sub="Publish match reports and news people can follow." collapsible>
           <CreatorSettings token={token} />
         </Block>
       ) : null}
@@ -340,7 +369,7 @@ export default function SettingsPage() {
         </div>
       </Block>
 
-      <Block title="Games you want more of">
+      <Block title="Kinds of games you like" sub="Games like these are shown to you first.">
         <div className="flex flex-wrap gap-2">
           {GAME_TYPES.map((g) => (
             <Chip
@@ -351,7 +380,7 @@ export default function SettingsPage() {
                 setGameTypes((prev) => (prev.includes(g) ? prev.filter((x) => x !== g) : [...prev, g]));
               }}
             >
-              <span className="capitalize">{g.replace(/_/g, ' ')}</span>
+              {GAME_TYPE_WORDS[g]}
             </Chip>
           ))}
         </div>
@@ -363,7 +392,7 @@ export default function SettingsPage() {
         </div>
       </Block>
 
-      <Block title="Connect your AI assistant" sub="Let an assistant like Claude check your games, find courts and book for you.">
+      <Block id="assistant" title="Connect your AI assistant" sub="Let an assistant like Claude check your games, find courts and book for you." collapsible>
         <div className="flex flex-col gap-1.5">
           <span className="text-[13px] font-semibold">1. Server link</span>
           <div className="flex items-center gap-2">

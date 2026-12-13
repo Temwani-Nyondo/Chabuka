@@ -5,9 +5,13 @@ import { useAuth } from '../auth/AuthContext';
 import { fetchMyTeams } from '../lib/teams';
 import type { MyTeam } from '../lib/teams';
 import { requestCreate } from '../components/AppShell';
-import { Badge, Button, Card, Crest, EmptyState, ErrorNote, ListRow, PageHeader, Skeleton } from '../components/ui';
+import { Badge, Button, Card, EmptyState, ErrorNote, ListRow, PageHeader, Skeleton } from '../components/ui';
+import { TeamBadge } from '../components/ui/sport';
+import { useSportNames } from '../lib/useSports';
+import { sportLabel } from '../components/GameCard';
 
 export default function TeamsPage() {
+  const sportName = useSportNames();
   const { user } = useAuth();
   const [teams, setTeams] = useState<MyTeam[]>([]);
   const [loading, setLoading] = useState(true);
@@ -55,9 +59,9 @@ export default function TeamsPage() {
             <ListRow
               key={team.id}
               to={`/teams/${team.id}`}
-              leading={<Crest id={team.id} name={team.name} src={team.logo_url} size={44} />}
+              leading={<TeamBadge team={team} sportName={sportName(team.sport_id)} />}
               title={team.name}
-              sub={[TEAM_CATEGORY_LABELS[team.category], team.area].filter(Boolean).join(' · ')}
+              sub={[sportLabel(sportName(team.sport_id)) || null, TEAM_CATEGORY_LABELS[team.category], team.area].filter(Boolean).join(' · ')}
               trailing={role !== 'player' ? <Badge tone="brand">{role === 'owner' ? 'Owner' : 'Captain'}</Badge> : undefined}
             />
           ))}

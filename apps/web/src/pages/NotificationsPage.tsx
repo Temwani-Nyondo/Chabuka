@@ -3,7 +3,8 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Bell, Building, CalendarClock, CircleX, Radio, Shield, Shirt as ShirtIcon, Ticket, Timer, Trophy, UserPlus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
-import { describeNote, markAllRead } from '../lib/notifications';
+import { describeGroup, markAllRead } from '../lib/notifications';
+import { groupNotes, type NoteGroup } from '@chabuka/shared';
 import type { Note } from '../lib/notifications';
 import { supabase } from '../lib/supabase';
 import { Button, Card, EmptyState, ErrorNote, PageHeader, Skeleton, cx } from '../components/ui';
@@ -76,9 +77,11 @@ export default function NotificationsPage() {
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const groups: { label: string; items: Note[] }[] = [
-    { label: 'Today', items: notes.filter((n) => new Date(n.created_at) >= today) },
-    { label: 'Earlier', items: notes.filter((n) => new Date(n.created_at) < today) },
+  // Repeats about the same thing on the same day become one row ("Mutale and 3 others joined your game").
+  const rows = groupNotes(notes);
+  const groups: { label: string; items: NoteGroup<Note>[] }[] = [
+    { label: 'Today', items: rows.filter((g) => new Date(g.notes[0]!.created_at) >= today) },
+    { label: 'Earlier', items: rows.filter((g) => new Date(g.notes[0]!.created_at) < today) },
   ].filter((g) => g.items.length > 0);
 
   return (
@@ -94,16 +97,20 @@ export default function NotificationsPage() {
           <section key={g.label} className="flex flex-col gap-2" aria-label={g.label}>
             <h2 className="m-0 text-[13px] font-bold uppercase tracking-[0.06em] text-muted">{g.label}</h2>
             <Card className="overflow-hidden">
-              {g.items.map((n) => {
-                const d = describeNote(n);
-                const unread = n.read_at === null;
+              {g.items.map((grp) => {
+                const n = grp.notes[0]!;
+                const d = describeGroup(grp.notes);
+                const unread = grp.notes.some((x) => x.read_at === null);
                 const inner = (
                   <>
                     <span className={cx('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', unread ? 'bg-brand-soft text-brand-text' : 'bg-surface-2 text-muted')}>
                       {iconFor(n.type)}
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className={cx('text-[14px]', unread ? 'font-bold' : 'font-semibold')}>{d.title}</span>
+                      <span className={cx('text-[14px]', unread ? 'font-bold' : 'font-semibold')}>
+                        {d.title}
+                        {d.count > 1 ? <span className="ml-1.5 rounded-full bg-surface-2 px-1.5 py-0.5 text-[11px] font-bold text-muted">×{d.count}</span> : null}
+                      </span>
                       {d.body ? <span className="text-[13px] text-muted">{d.body}</span> : null}
                     </span>
                     <span className="flex shrink-0 flex-col items-end gap-1">
@@ -114,11 +121,11 @@ export default function NotificationsPage() {
                 );
                 const cls = 'flex items-start gap-3 px-3.5 py-3 text-ink no-underline [&+&]:border-t [&+&]:border-line';
                 return d.href ? (
-                  <Link key={n.id} to={d.href} className={cx(cls, 'hover:bg-surface-2/60')}>
+                  <Link key={grp.key} to={d.href} className={cx(cls, 'hover:bg-surface-2/60')}>
                     {inner}
                   </Link>
                 ) : (
-                  <div key={n.id} className={cls}>
+                  <div key={grp.key} className={cls}>
                     {inner}
                   </div>
                 );

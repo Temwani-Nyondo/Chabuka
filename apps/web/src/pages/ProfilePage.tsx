@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDataChanged } from '../lib/dataChanged';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Building, CalendarDays, LogOut, Plus, Radio, Settings, Shield, Users } from 'lucide-react';
+import { Building, CalendarDays, LogOut, Plus, Settings, Shield, Users } from 'lucide-react';
 import { LEVEL_LABELS, ageBand } from '@chabuka/shared';
 import type { Level } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -24,9 +24,12 @@ import { ShareInvite } from '../components/ShareInvite';
 import type { Sport } from '@chabuka/shared';
 import type { MyRace } from '../lib/races';
 import { formatDuration, pace } from '@chabuka/shared';
-import { dayShort, sportLabel, statusBadge, timeLabel } from '../components/GameCard';
+import { dayShort, seriesLine, sportLabel, statusBadge, timeLabel } from '../components/GameCard';
 import { requestCreate } from '../components/AppShell';
-import { Avatar, Badge, Button, ButtonLink, Card, Crest, EmptyState, ListRow, Section, SectionLink, Segmented, Skeleton, StatTile, cx } from '../components/ui';
+import { Avatar, Badge, Button, ButtonLink, Card, EmptyState, ListRow, Section, SectionLink, Segmented, Skeleton, StatTile, cx } from '../components/ui';
+import { SportThumb, TeamBadge } from '../components/ui/sport';
+import { collapseSeries } from '@chabuka/shared';
+import { useSportNames } from '../lib/useSports';
 
 interface SportLevel {
   name: string;
@@ -43,6 +46,7 @@ function weekStart(t: number): number {
 const WEEKS = 16;
 
 export default function ProfilePage() {
+  const sportName = useSportNames();
   const { profile, user, session, signOut } = useAuth();
   const token = session?.access_token;
   const [params, setParams] = useSearchParams();
@@ -248,17 +252,6 @@ export default function ProfilePage() {
           </>
         ) : (
           <>
-            <FreeTonightCard sports={allSports} />
-
-            {/* Personal invite link: friends who sign up with it are recorded as brought by this player. */}
-            <Card className="flex items-center justify-between gap-3 p-3.5">
-              <span className="min-w-0 text-[14px]">
-                <strong className="block">Bring your people</strong>
-                <span className="text-muted">More friends on Chabuka means fuller games near you.</span>
-              </span>
-              <ShareInvite size="sm" />
-            </Card>
-
             <Section title="Schedule" count={upcoming.length + bookings.length} action={<SectionLink to="/explore">Find games</SectionLink>}>
               <span id="schedule" className="sr-only" />
               {loading ? (
@@ -267,13 +260,20 @@ export default function ProfilePage() {
                 <EmptyState icon={<CalendarDays size={22} />} title="Nothing booked" body="Games you join or host, and courts you book, line up here." />
               ) : (
                 <Card className="overflow-hidden">
-                  {upcoming.map((l) => (
+                  {collapseSeries(upcoming, (l) => ({ seriesId: l.match.series_id, startsAt: l.match.starts_at })).map(({ item: l, laterDates }) => (
                     <ListRow
                       key={l.match.id}
                       to={`/games/${l.match.id}`}
                       leading={<DateBlock iso={l.match.starts_at} />}
                       title={l.match.title}
-                      sub={[sportLabel(l.sport?.name), l.isOrganiser ? 'You host' : null, statusBadge(l)?.label].filter(Boolean).join(' · ')}
+                      sub={[
+                        sportLabel(l.sport?.name),
+                        l.isOrganiser ? 'You host' : null,
+                        statusBadge(l)?.label,
+                        laterDates.length ? seriesLine(l.match.starts_at, laterDates) : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     />
                   ))}
                   {bookings.map((b) => (
@@ -315,9 +315,9 @@ export default function ProfilePage() {
                     <ListRow
                       key={team.id}
                       to={`/teams/${team.id}`}
-                      leading={<Crest id={team.id} name={team.name} src={team.logo_url} />}
+                      leading={<TeamBadge team={team} sportName={sportName(team.sport_id)} />}
                       title={team.name}
-                      sub={[team.area, team.category].filter(Boolean).join(' · ')}
+                      sub={[sportLabel(sportName(team.sport_id)) || null, team.area].filter(Boolean).join(' · ')}
                       trailing={role !== 'player' ? <Badge tone="brand">{role === 'owner' ? 'Owner' : 'Captain'}</Badge> : undefined}
                     />
                   ))}
@@ -333,23 +333,30 @@ export default function ProfilePage() {
                   {circles.map(({ circle, memberCount }) => (
                     <ListRow
                       key={circle.id}
-                      to="/circles"
-                      leading={
-                        circle.photo_url ? (
-                          <img src={circle.photo_url} alt="" className="h-10 w-10 shrink-0 rounded-xl object-cover" />
-                        ) : (
-                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
-                            <Radio size={20} />
-                          </span>
-                        )
-                      }
+                      to={`/circles/${circle.id}`}
+                      leading={<SportThumb name={sportName(circle.sport_id)} src={circle.photo_url} size={44} />}
                       title={circle.name}
-                      sub={`${memberCount} member${memberCount === 1 ? '' : 's'}`}
+                      sub={[sportLabel(sportName(circle.sport_id)) || null, `${memberCount} member${memberCount === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}
                     />
                   ))}
                 </Card>
               )}
             </Section>
+
+            {/* Your own things come first; these two prompts sit after them. */}
+            <FreeTonightCard sports={allSports} />
+
+            {/* Personal invite link: friends who sign up with it are recorded as brought by this player. Hidden once
+                they already play with a few people. */}
+            {circles.reduce((n, c) => n + Math.max(0, c.memberCount - 1), 0) + teams.length < 3 ? (
+              <Card className="flex items-center justify-between gap-3 p-3.5">
+                <span className="min-w-0 text-[14px]">
+                  <strong className="block">Bring your people</strong>
+                  <span className="text-muted">More friends on Chabuka means fuller games near you.</span>
+                </span>
+                <ShareInvite size="sm" />
+              </Card>
+            ) : null}
 
             <Section title="Venues you run" action={<SectionLink to="/venues/dashboard">{myVenues.length ? 'Dashboard' : 'List a venue'}</SectionLink>}>
               {myVenues.length === 0 ? (

@@ -203,8 +203,12 @@ export default function GamePage() {
     startsAt: match.starts_at,
     location: formatEventLocation({ name: venue?.name ?? match.venue_name, area: match.area ?? venue?.area, lat: lat ?? null, lng: lng ?? null }),
   });
-  const showScoreboard =
-    !!scoreboardSportFor(sport?.name) && !cancelled && (isOrganiser || isParticipant || Math.abs(now - new Date(match.starts_at).getTime()) < 6 * 3600 * 1000);
+  // The scoreboard gets its own section from 6 hours before kick-off (when people need it); before that the host
+  // finds it in Host tools.
+  const scoreboardSport = !!scoreboardSportFor(sport?.name) && !cancelled;
+  const nearKickOff = Math.abs(now - new Date(match.starts_at).getTime()) < 6 * 3600 * 1000 || started;
+  const showScoreboard = scoreboardSport && nearKickOff;
+  const scoreboardInTools = scoreboardSport && !nearKickOff && isOrganiser;
   const spotsLeft = Math.max(0, match.capacity - joinedCount);
   const sideNames = sides ? [sides.home.name, sides.away.name] : ['Bibs', 'No bibs'];
   const backdrop = sportBackdrop(sport?.name, match.format);
@@ -232,7 +236,7 @@ export default function GamePage() {
               <span className="text-[11px] font-bold tracking-[0.08em] opacity-80">{i === 0 ? 'HOME' : 'AWAY'}</span>
             </Link>
           ))}
-          <TopBar onBack={() => navigate(-1)} onShare={share} label={sport ? sportLabel(sport.name) : 'Game'} light />
+          <TopBar onBack={() => navigate(-1)} onShare={share} copied={copied} label={sport ? sportLabel(sport.name) : 'Game'} light />
           <div className="absolute left-1/2 top-[84px] flex min-w-[84px] -translate-x-1/2 flex-col items-center rounded-2xl bg-surface px-3 py-2 text-ink shadow-[var(--shadow-lg)]">
             {hasScore ? (
               <>
@@ -254,7 +258,7 @@ export default function GamePage() {
         <section className="overflow-hidden border-b border-line bg-surface lg:mt-4 lg:rounded-3xl lg:border">
           <div className="relative h-44 bg-cover bg-center" style={{ backgroundImage: `url(${backdrop})` }}>
             <div className="absolute inset-0 bg-black/35" aria-hidden="true" />
-            <TopBar onBack={() => navigate(-1)} onShare={share} label={sport ? sportLabel(sport.name) : 'Game'} light />
+            <TopBar onBack={() => navigate(-1)} onShare={share} copied={copied} label={sport ? sportLabel(sport.name) : 'Game'} light />
           </div>
           <div className="px-4 pb-5 pt-4">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -295,14 +299,12 @@ export default function GamePage() {
               <strong className="block">{spotsLeft > 0 ? `${spotsLeft} spot${spotsLeft === 1 ? '' : 's'} left` : 'Game is full'}</strong>
               <span className="text-muted">Send the link to friends. They can sign up and join from it.</span>
             </span>
-            <ShareInvite matchId={match.id} canNotify={isOrganiser || isParticipant} size="sm" variant={isOrganiser ? 'primary' : 'secondary'} />
+            <span className="flex shrink-0 flex-col items-end gap-1.5">
+              <ShareInvite matchId={match.id} canNotify={isOrganiser || isParticipant} size="sm" variant={isOrganiser ? 'primary' : 'secondary'} />
+              {/* Not in a circle yet: its organiser or a player can post it into one of their circles. */}
+              {!match.circle_id && (isOrganiser || isParticipant) && token ? <ShareToCircle matchId={match.id} token={token} onDone={() => void reload()} /> : null}
+            </span>
           </Card>
-        ) : null}
-        {/* Not in a circle yet: its organiser or a player can post it into one of their circles. */}
-        {!match.circle_id && !cancelled && (isOrganiser || isParticipant) && token ? (
-          <div className="flex justify-end">
-            <ShareToCircle matchId={match.id} token={token} onDone={() => void reload()} />
-          </div>
         ) : null}
         {cancelled ? (
           <Card className="border-live p-3.5 text-[14px]">
@@ -329,10 +331,17 @@ export default function GamePage() {
                   {venue.name}
                 </Link>
               ) : (
-                <strong>{match.venue_name ?? 'Place to be confirmed'}</strong>
+                <strong>{match.venue_name ?? match.area ?? 'Place to be confirmed'}</strong>
               )}
               {(() => {
-                // The second line adds the area; it used to repeat the place name already shown above it.
+                // The second line adds the area; it used to repeat the place name already shown above it. With only an
+                // area to go on, it says the exact spot is still to come.
+                if (!venue && !match.venue_name && match.area) return (
+                  <>
+                    <br />
+                    <span className="text-[13px] text-muted">Exact place to be confirmed</span>
+                  </>
+                );
                 const name = venue?.name ?? match.venue_name ?? '';
                 const rest = placeLabel(listing).split(' · ').filter((p) => p && p !== name).join(' · ');
                 return rest ? (
@@ -415,7 +424,7 @@ export default function GamePage() {
         {!cancelled ? (
           <>
             {sides && !finished ? <AvailabilityCard type="match" id={match.id} title="Availability" /> : null}
-            <LineupsPanel type="match" id={match.id} title={sides ? 'Lineups' : 'Sides'} />
+            <LineupsPanel type="match" id={match.id} title={sides ? 'Lineups' : 'Sides'} compactWhenEmpty={!sides} />
           </>
         ) : null}
 
@@ -490,8 +499,16 @@ export default function GamePage() {
                 <ToolRow icon={<Clock size={18} />} title="Postpone" sub="Keep the players, set a time later" onClick={() => setSheet('postpone')} />
               ) : null}
               {!finished ? <ToolRow icon={<Ban size={18} />} title="Cancel game" sub="Everyone who joined is told" onClick={() => setSheet('cancel')} danger /> : null}
-              <ToolRow icon={copied ? <Copy size={18} /> : <Share2 size={18} />} title={copied ? 'Link copied' : 'Share game link'} sub="Send it to your group" onClick={() => void share()} />
             </Card>
+            {scoreboardInTools ? (
+              <Card className="flex flex-col gap-3 p-3.5">
+                <span className="text-[14px]">
+                  <strong className="block">Scoreboard and officials</strong>
+                  <span className="text-muted">Live score, match clock and cards. Shows on this page from 6 hours before kick-off.</span>
+                </span>
+                <ScoreboardButton target={{ matchId: match.id }} />
+              </Card>
+            ) : null}
             {venue?.waitapp_restaurant_id ? <GameVenueBooking matchId={match.id} venueId={venue.id} startsAt={match.starts_at} /> : null}
             {match.kind === 'players' && !finished ? <TicketingPanel matchId={match.id} ticketing={ticketing} onChanged={() => void reload()} /> : null}
           </Section>
@@ -601,15 +618,15 @@ export default function GamePage() {
   );
 }
 
-function TopBar({ onBack, onShare, label, light }: { onBack: () => void; onShare: () => void; label: string; light?: boolean }) {
+function TopBar({ onBack, onShare, label, light, copied }: { onBack: () => void; onShare: () => void; label: string; light?: boolean; copied?: boolean }) {
   return (
     <div className={cx('flex h-14 items-center justify-between', light ? 'absolute inset-x-0 top-0 z-10 px-1.5 text-white' : '-mx-2.5')}>
       <button type="button" aria-label="Back" onClick={onBack} className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border-0 bg-transparent text-inherit">
         <ChevronLeft size={22} />
       </button>
       <span className={cx('text-[12px] font-bold uppercase tracking-[0.08em]', light ? 'text-white' : 'text-muted')}>{label}</span>
-      <button type="button" aria-label="Share" onClick={onShare} className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border-0 bg-transparent text-inherit">
-        <Share2 size={19} />
+      <button type="button" aria-label={copied ? 'Link copied' : 'Share'} onClick={onShare} className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border-0 bg-transparent text-inherit">
+        {copied ? <Copy size={19} /> : <Share2 size={19} />}
       </button>
     </div>
   );

@@ -20,6 +20,8 @@ export interface NeedsItem {
   sub: string;
   to: string;
   cta: string;
+  /** Sport name, for the row's icon, when the item is about one game. */
+  sport?: string | null;
 }
 
 export interface TeamGame {
@@ -171,6 +173,7 @@ export async function fetchNeedsYou(userId: string, past: MatchListing[], teams:
     items.push({
       id: `result-${l.match.id}`,
       kind: 'result',
+      sport: l.sport?.name ?? null,
       title: `Add the result: ${l.match.title}`,
       sub: 'Played games count in everyone’s record once the score is in.',
       to: `/games/${l.match.id}?result=1`,

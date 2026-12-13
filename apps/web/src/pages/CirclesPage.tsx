@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Newspaper, Plus, Radio, Trophy } from 'lucide-react';
+import { SportThumb, sportAccent } from '../components/ui/sport';
 import { AGE_BANDS, LEVEL_LABELS, circleEligibility } from '@chabuka/shared';
 import type { Circle, Level, Profile, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -35,14 +36,9 @@ function blockReason(circle: Circle, profile: Profile | null, levels: Record<str
   return null;
 }
 
-function CircleAvatar({ circle, size = 48 }: { circle: Circle; size?: number }) {
-  return circle.photo_url ? (
-    <img src={circle.photo_url} alt="" className="shrink-0 rounded-2xl object-cover" style={{ width: size, height: size }} />
-  ) : (
-    <span className="flex shrink-0 items-center justify-center rounded-2xl bg-brand-soft text-brand-text" style={{ width: size, height: size }}>
-      <Radio size={size / 2.2} />
-    </span>
-  );
+// The circle's own photo if it has one, else its sport's photo, with the sport badge in the corner.
+function CircleAvatar({ circle, sport, size = 48 }: { circle: Circle; sport: string | null; size?: number }) {
+  return <SportThumb name={sport} src={circle.photo_url} size={size} />;
 }
 
 export default function CirclesPage() {
@@ -118,12 +114,17 @@ export default function CirclesPage() {
           <Card className="overflow-hidden">
             {data.yours.map((c) => (
               <Link key={c.circle.id} to={`/circles/${c.circle.id}`} className="flex items-center gap-3 px-3.5 py-3 text-ink no-underline hover:bg-surface-2/60 [&+&]:border-t [&+&]:border-line">
-                <CircleAvatar circle={c.circle} />
+                <CircleAvatar circle={c.circle} sport={sportName(c.circle.sport_id)} size={52} />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="flex items-baseline justify-between gap-2">
                     <strong className="truncate">{c.circle.name}</strong>
                     {c.last ? <span className="shrink-0 text-[12px] text-muted">{timeAgo(c.last.at)}</span> : null}
                   </span>
+                  {sportName(c.circle.sport_id) || c.circle.area ? (
+                    <span className="truncate text-[12px] font-bold" style={{ color: sportAccent(sportName(c.circle.sport_id)) }}>
+                      {[sportName(c.circle.sport_id), c.circle.area].filter(Boolean).join(' · ')}
+                    </span>
+                  ) : null}
                   <span className="flex items-center justify-between gap-2">
                     <span className="truncate text-[14px] text-muted">{c.last?.body || `${c.memberCount} member${c.memberCount === 1 ? '' : 's'}`}</span>
                     {c.unread ? <CountBadge n={c.unread} className="static border-0" /> : c.notify === 'none' ? <Badge tone="muted">Muted</Badge> : null}
@@ -150,7 +151,7 @@ export default function CirclesPage() {
                 <div className="flex gap-3 overflow-x-auto pb-1">
                   {data.trending.map((c) => (
                     <Link key={c.circle.id} to={`/circles/${c.circle.id}`} className="flex w-44 shrink-0 flex-col gap-1.5 rounded-2xl border border-line p-3 text-ink no-underline hover:bg-surface-2">
-                      <CircleAvatar circle={c.circle} size={36} />
+                      <CircleAvatar circle={c.circle} sport={sportName(c.circle.sport_id)} size={40} />
                       <strong className="line-clamp-1 text-[14px]">{c.circle.name}</strong>
                       <span className="text-[12px] text-muted">{c.activity} posts · {c.memberCount} members</span>
                     </Link>
@@ -177,7 +178,7 @@ export default function CirclesPage() {
                 return (
                   <Card key={c.circle.id} className="flex flex-col gap-2 p-3.5">
                     <Link to={`/circles/${c.circle.id}`} className="flex items-center gap-3 text-ink no-underline">
-                      <CircleAvatar circle={c.circle} size={44} />
+                      <CircleAvatar circle={c.circle} sport={sportName(c.circle.sport_id)} size={44} />
                       <span className="min-w-0">
                         <strong className="block truncate">{c.circle.name}</strong>
                         <span className="text-[13px] text-muted">{[sportName(c.circle.sport_id), c.circle.area, c.circle.category, `${c.memberCount} members`, privacy === 'private' ? 'Private' : null].filter(Boolean).join(' · ')}</span>

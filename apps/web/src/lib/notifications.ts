@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { peopleLabel } from '@chabuka/shared';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { supabase } from './supabase';
@@ -65,7 +66,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       };
     case 'player_joined':
       return {
-        title: 'A player joined your match',
+        title: `${text(p.playerName) || 'A player'} joined your game`,
         body: text(p.title),
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
       };
@@ -465,4 +466,17 @@ export async function markAllRead(userId: string): Promise<void> {
     .eq('user_id', userId)
     .is('read_at', null);
   if (!error) window.dispatchEvent(new Event(READ_EVENT));
+}
+
+/**
+ * One row for a group of notes (see groupNotes): joins to one game read "Mutale and 3 others joined your game";
+ * other repeats keep the newest note's words and carry a count.
+ */
+export function describeGroup(notes: Note[]): { title: string; body: string; href: string | null; count: number } {
+  const face = describeNote(notes[0]!);
+  if (notes.length > 1 && notes[0]!.type === 'player_joined') {
+    const who = peopleLabel(notes.map((n) => text(n.payload['playerName'])), notes.length);
+    return { ...face, title: `${who} joined your game`, count: 1 };
+  }
+  return { ...face, count: notes.length };
 }

@@ -4,6 +4,7 @@ import { API_BASE } from '../lib/api';
 import { DISMISSIBLE, needsTarget } from '../lib/today';
 import type { NeedsItem } from '../lib/today';
 import { Card, ListRow, Section } from './ui';
+import { SportTile } from './ui/sport';
 
 // "Needs you" on Home: at most three at a time, each reminder can be snoozed for a week or cleared for good, and the
 // whole list cleared at once. Clearing never changes the game: the score can still be added from the game page.
@@ -48,6 +49,7 @@ export default function NeedsYouList({ items, token, onChange }: { items: NeedsI
               <ListRow
                 to={n.to}
                 chevron={false}
+                leading={n.sport ? <SportTile name={n.sport} /> : undefined}
                 title={n.title}
                 sub={n.sub}
                 trailing={<span className="shrink-0 rounded-[10px] bg-brand px-3 py-2 text-[13px] font-bold text-on-brand">{n.cta}</span>}

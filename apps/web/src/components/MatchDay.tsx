@@ -156,7 +156,18 @@ export function AvailabilityCard({ type, id, compact, title }: { type: LineupSub
 
 // Both published lineups on one pitch, home bottom, away top, with links for
 // captains (or the pickup host) to set theirs.
-export function LineupsPanel({ type, id, title = 'Lineups' }: { type: LineupSubject; id: string; title?: string }) {
+export function LineupsPanel({
+  type,
+  id,
+  title = 'Lineups',
+  compactWhenEmpty = false,
+}: {
+  type: LineupSubject;
+  id: string;
+  title?: string;
+  /** Open games: until a side is set, show one short row (hosts) or nothing (players), not an empty pitch. */
+  compactWhenEmpty?: boolean;
+}) {
   const { session } = useAuth();
   const token = session?.access_token;
   const [view, setView] = useState<LineupsView | null>(null);
@@ -176,6 +187,25 @@ export function LineupsPanel({ type, id, title = 'Lineups' }: { type: LineupSubj
   const editable = view.sides.filter((s) => s.canEdit);
   const shown = view.sides.filter((s) => s.lineup);
   const colourOf = (s: (typeof view.sides)[number]) => s.kitColour ?? (s.teamId ? kitColour(s.teamId) : s.side === 'home' ? '#f2c230' : '#1d3f8f');
+
+  if (compactWhenEmpty && shown.length === 0) {
+    if (editable.length === 0) return null;
+    return (
+      <Card className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+        <span className="min-w-0 text-[14px]">
+          <strong className="block">{title}: not set yet</strong>
+          <span className="text-muted">Pick who plays in which bibs, if you want to.</span>
+        </span>
+        <span className="flex flex-wrap gap-2">
+          {editable.map((s) => (
+            <ButtonLink key={s.side} to={`/lineup/${type}/${id}?side=${s.side}`} size="sm" icon={<ShirtIcon size={15} />}>
+              {`Set ${s.name}`}
+            </ButtonLink>
+          ))}
+        </span>
+      </Card>
+    );
+  }
 
   return (
     <Section

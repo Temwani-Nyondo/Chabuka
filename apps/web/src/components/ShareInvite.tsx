@@ -4,7 +4,7 @@ import { useAuth } from '../auth/AuthContext';
 import { inviteToMatchAction, shareLinkAction, type ShareLinkResult } from '../lib/api';
 import { fetchCircles } from '../lib/circles';
 import { fetchMyTeams } from '../lib/teams';
-import { Button, ErrorNote, Sheet } from './ui';
+import { Button, ErrorNote, Sheet, buttonClass } from './ui';
 
 // One share sheet for both kinds of link:
 // - a game (matchId): a link anyone can open to see the game and join it, plus (for players in it) a nudge to one
@@ -166,5 +166,45 @@ export function ShareInvite({
         </div>
       </Sheet>
     </>
+  );
+}
+
+/**
+ * One tap to WhatsApp with the game's invite link (the Today hero). The link is fetched when this shows (the server
+ * hands back the same live link every time), so the tap opens WhatsApp straight away. If the link can't be made, it
+ * falls back to the full share sheet.
+ */
+export function WhatsAppInvite({ matchId, block }: { matchId: string; block?: boolean }) {
+  const { session } = useAuth();
+  const token = session?.access_token;
+  const [link, setLink] = useState<ShareLinkResult | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!token) return;
+    let live = true;
+    shareLinkAction(matchId, token)
+      .then((l) => {
+        if (live) setLink(l);
+      })
+      .catch(() => {
+        if (live) setFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [matchId, token]);
+
+  if (failed) return <ShareInvite matchId={matchId} canNotify variant="primary" block={block} label="Invite players" />;
+  return (
+    <a
+      className={`${buttonClass('primary', 'md', block)} no-underline ${link ? '' : 'pointer-events-none opacity-60'}`}
+      href={link ? `https://wa.me/?text=${encodeURIComponent(link.text)}` : undefined}
+      target="_blank"
+      rel="noreferrer"
+      aria-disabled={!link}
+    >
+      <MessageCircle size={16} aria-hidden="true" /> Invite on WhatsApp
+    </a>
   );
 }

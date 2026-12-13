@@ -332,6 +332,17 @@ async function refuseIfTicketed(db: SupabaseClient, matchId: string, what: 'join
   );
 }
 
+/** A player's first name from their public card, or null. Never fails the caller. */
+export async function firstNameOf(db: SupabaseClient, userId: string): Promise<string | null> {
+  try {
+    const { data } = await privilegedClient(db).from('public_profiles').select('name').eq('id', userId).maybeSingle();
+    const first = ((data as { name?: string | null } | null)?.name ?? '').trim().split(/\s+/)[0];
+    return first || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function joinMatch(
   db: SupabaseClient,
   userId: string,
@@ -363,7 +374,9 @@ export async function joinMatch(
     .upsert({ match_id: matchId, user_id: userId, status: 'joined' }, { onConflict: 'match_id,user_id' });
   if (error) throw dbError(error);
   if (match.organiser_id !== userId) {
-    await notifyUsers([match.organiser_id], 'player_joined', { matchId, title: match.title });
+    // The joiner's first name, so the organiser reads "Mutale joined" (they see the same name on the roster).
+    const playerName = await firstNameOf(db, userId);
+    await notifyUsers([match.organiser_id], 'player_joined', { matchId, title: match.title, ...(playerName ? { playerName } : {}) });
   }
   const after = await joinedCount(db, matchId);
   return resultFor(match, userId, true, after, 'joined');

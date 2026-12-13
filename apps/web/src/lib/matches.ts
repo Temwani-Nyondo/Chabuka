@@ -149,6 +149,22 @@ export interface MatchDetail {
   sides: { home: MatchSide; away: MatchSide } | null;
 }
 
+/** Who has joined a game (names and photos from public profiles), plus the organiser's card. */
+export async function fetchMatchPeople(matchId: string, organiserId: string): Promise<{ players: MatchPerson[]; people: Map<string, MatchPerson> }> {
+  const people = new Map<string, MatchPerson>();
+  if (!supabase) return { players: [], people };
+  const { data: parts } = await supabase.from('match_participants').select('user_id').eq('match_id', matchId).eq('status', 'joined');
+  const ids = [...new Set([...((parts ?? []) as { user_id: string }[]).map((p) => p.user_id), organiserId])];
+  if (ids.length > 0) {
+    const { data: profs } = await supabase.from('public_profiles').select('id,name,photo_url').in('id', ids);
+    for (const p of (profs ?? []) as { id: string; name: string | null; photo_url: string | null }[]) {
+      people.set(p.id, { id: p.id, name: p.name, photoUrl: p.photo_url });
+    }
+  }
+  const players = ((parts ?? []) as { user_id: string }[]).map((p) => people.get(p.user_id) ?? { id: p.user_id, name: null, photoUrl: null });
+  return { players, people };
+}
+
 export async function fetchMatchDetail(matchId: string, userId: string): Promise<MatchDetail | null> {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { data: row, error } = await supabase.from('matches').select('*').eq('id', matchId).maybeSingle();
@@ -157,22 +173,7 @@ export async function fetchMatchDetail(matchId: string, userId: string): Promise
   const [listing] = await buildListings([row], userId);
   if (!listing) return null;
 
-  const { data: parts } = await supabase
-    .from('match_participants')
-    .select('user_id')
-    .eq('match_id', matchId)
-    .eq('status', 'joined');
-  const ids = [...new Set([...((parts ?? []) as { user_id: string }[]).map((p) => p.user_id), listing.match.organiser_id])];
-  const people = new Map<string, MatchPerson>();
-  if (ids.length > 0) {
-    const { data: profs } = await supabase.from('public_profiles').select('id,name,photo_url').in('id', ids);
-    for (const p of (profs ?? []) as { id: string; name: string | null; photo_url: string | null }[]) {
-      people.set(p.id, { id: p.id, name: p.name, photoUrl: p.photo_url });
-    }
-  }
-  const players = ((parts ?? []) as { user_id: string }[]).map(
-    (p) => people.get(p.user_id) ?? { id: p.user_id, name: null, photoUrl: null },
-  );
+  const { players, people } = await fetchMatchPeople(matchId, listing.match.organiser_id);
 
   let sides: MatchDetail['sides'] = null;
   if (listing.match.kind === 'team-vs-team') {
