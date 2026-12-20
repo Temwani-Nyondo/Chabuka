@@ -93,9 +93,24 @@ export async function createOrg(svc: SupabaseClient, userId: string, raw: unknow
   }
   // And by email, so a club setting up on a Saturday isn't left waiting for someone to open the app.
   const { sendAdminAlert } = await import('./alerts.js');
+  const { brandedEmail, esc } = await import('./emailLayout.js');
+  const kindLabel = input.kind.charAt(0).toUpperCase() + input.kind.slice(1);
+  const reviewUrl = `${appBase()}/admin/venues`;
   await sendAdminAlert(
     `New ${input.kind} to check: ${input.name}`,
-    `${input.name} (${input.kind}${input.area ? `, ${input.area}` : ''}) was just set up on Chabuka and is waiting to be checked.\n\nReview it: ${appBase()}/admin/venues`,
+    `${input.name} (${input.kind}${input.area ? `, ${input.area}` : ''}) was just set up on Chabuka and is waiting to be checked.\n\nReview it: ${reviewUrl}`,
+    fetch,
+    brandedEmail({
+      preheader: `${input.name} is waiting to be checked.`,
+      heading: `New ${input.kind} to check`,
+      paragraphs: [
+        (PENDING_ADULT_KINDS as readonly string[]).includes(input.kind)
+          ? `A ${esc(input.kind)} was just set up on Chabuka. It can add adult teams and players now; under-18 teams, rosters and parent links open once you approve it.`
+          : `A ${esc(input.kind)} was just set up on Chabuka. Its teams, rosters and events open once you approve it.`,
+      ],
+      details: [['Name', esc(input.name)], ['Type', esc(kindLabel)], ...(input.area ? [['Area', esc(input.area)] as [string, string]] : [])],
+      button: { label: 'Review in admin', url: reviewUrl },
+    }),
   );
   return { orgId, reviewStatus: 'pending' as const };
 }
