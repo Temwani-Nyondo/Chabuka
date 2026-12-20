@@ -2,7 +2,8 @@
 // RESEND_API_KEY and ADMIN_ALERT_EMAIL are set (Cloud Run secrets); otherwise nothing is sent and the in-app
 // notification is the only alert. Never throws: an alert must not fail the action that caused it.
 
-const FROM_DEFAULT = 'Chabuka <alerts@chabuka.waitapp.online>';
+// Must be on a domain verified in Resend: waitapp.online is (shared with WaitApp); chabuka.waitapp.online is not.
+const FROM_DEFAULT = 'Chabuka <no-reply@waitapp.online>';
 
 export async function sendAdminAlert(subject: string, text: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   const key = process.env['RESEND_API_KEY'];
@@ -14,8 +15,10 @@ export async function sendAdminAlert(subject: string, text: string, fetcher: typ
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ from: process.env['ALERT_FROM_EMAIL'] || FROM_DEFAULT, to: to.split(',').map((x) => x.trim()).filter(Boolean), subject, text }),
     });
+    if (!res.ok) console.error(`admin alert not sent: Resend ${res.status} ${(await res.text().catch(() => '')).slice(0, 300)}`);
     return res.ok;
-  } catch {
+  } catch (err) {
+    console.error('admin alert not sent:', err);
     return false;
   }
 }

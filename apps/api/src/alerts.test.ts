@@ -21,6 +21,8 @@ describe('sendAdminAlert', () => {
     const fake = (async (_url: string, init: RequestInit) => { body = JSON.parse(String(init.body)); return new Response('{}'); }) as unknown as typeof fetch;
     expect(await sendAdminAlert('New club: Matero United', 'Check it', fake)).toBe(true);
     expect(body).toMatchObject({ to: ['team@example.com'], subject: 'New club: Matero United' });
+    // Resend refuses senders on chabuka.waitapp.online (not verified); waitapp.online is.
+    expect(body['from']).toBe('Chabuka <no-reply@waitapp.online>');
     const broken = (async () => { throw new Error('offline'); }) as typeof fetch;
     expect(await sendAdminAlert('x', 'y', broken)).toBe(false);
   });
