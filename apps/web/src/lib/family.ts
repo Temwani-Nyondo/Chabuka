@@ -80,8 +80,9 @@ export const removeChild = (token: string, childId: string) =>
   call<{ state: 'deleted' | 'unlinked' }>('/api/family/children/remove', token, { method: 'POST', body: { childId } }, 'Could not remove.');
 export const inviteGuardian = (token: string, childId: string) =>
   call<{ code: string; url: string; expiresAt: string }>('/api/family/children/invite', token, { method: 'POST', body: { childId } }, 'Could not make the link.');
-export const guardianInvitePreview = (code: string) =>
-  call<{ state: 'open' | 'used' | 'expired' | 'not_found'; childFirstName?: string; invitedBy?: string }>(`/api/family/join/${encodeURIComponent(code)}`, null);
+/** The child's first name comes back only when signed in (pass the token). */
+export const guardianInvitePreview = (code: string, token: string | null = null) =>
+  call<{ state: 'open' | 'used' | 'expired' | 'not_found'; childFirstName?: string; invitedBy?: string }>(`/api/family/join/${encodeURIComponent(code)}`, token);
 export const claimGuardianInvite = (token: string, code: string) =>
   call<{ childId: string }>('/api/family/claim', token, { method: 'POST', body: { code } }, 'Could not link you.');
 export const enableOwnLogin = (token: string, childId: string, email: string) =>

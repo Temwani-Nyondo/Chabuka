@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Building, CalendarCheck, MapPin, Moon, Navigation, Search, Shield, Sun, Timer, Trophy, UserPlus } from 'lucide-react';
+import { Building, CalendarCheck, GraduationCap, MapPin, Moon, Navigation, Search, Shield, Sun, Timer, Trophy, UserPlus } from 'lucide-react';
 import AuthForm from '../components/AuthForm';
 import { Badge, Button, ButtonLink, Meter, Sheet, Wordmark, cx } from '../components/ui';
 import { sportBackdrop, sportLabel } from '../components/GameCard';
@@ -42,7 +42,8 @@ const STEPS = [
 
 const ORGANISERS = [
   { icon: Shield, title: 'Run your team', body: 'Squad, captains, availability for every fixture and your lineup on the pitch.' },
-  { icon: Trophy, title: 'Run a league', body: 'Entries, fixtures, results both captains confirm, and a live table.' },
+  { icon: Trophy, title: 'Run a league', body: 'Add teams yourself or invite captains on WhatsApp. Fixtures, confirmed results and a live table.' },
+  { icon: GraduationCap, title: 'Clubs and schools', body: 'Your teams, coaches and players in one place. Share one link in the club WhatsApp group; schools add pupils with parent links.' },
   { icon: Timer, title: 'Officiate', body: 'A shared match clock, score and cards that everyone can follow live.' },
   { icon: Building, title: 'List a venue', body: 'Publish slots, take booking requests and check players in.' },
 ];
@@ -266,9 +267,9 @@ export default function LandingPage() {
         </section>
 
         <section id="organisers" className="mx-auto max-w-[1120px] scroll-mt-20 px-4 pt-14" aria-label="For organisers">
-          <h2 className="m-0 text-[24px] font-extrabold tracking-[-0.02em]">For captains, organisers and venues</h2>
+          <h2 className="m-0 text-[24px] font-extrabold tracking-[-0.02em]">For captains, clubs, schools, organisers and venues</h2>
           <p className="m-0 mb-4 mt-1 text-[15px] text-muted">The admin side of grassroots sport, without the spreadsheets and group chats.</p>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {ORGANISERS.map((o) => (
               <div key={o.title} className="flex flex-col gap-2 rounded-2xl border border-line bg-surface p-5">
                 <o.icon size={22} className="text-brand-text" />

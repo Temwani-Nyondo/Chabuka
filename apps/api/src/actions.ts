@@ -27,6 +27,7 @@ import {
   competitionIdSchema,
   competitionSchema,
   createInviteLinkSchema,
+  addEntryTeamSchema,
   createMatchSchema,
   createTeamSchema,
   createVenueSchema,
@@ -95,6 +96,8 @@ import {
   joinSeries,
   leaveSeries,
   registerTeam,
+  addEntryTeam,
+  captainLinks,
   removeSponsor,
   reportResult,
   reviewEntry,
@@ -2482,6 +2485,15 @@ export async function runAction(
       return invites.shareLink(privilegedClient(db), userId, body);
     case 'invite_to_match':
       return invites.inviteToMatch(privilegedClient(db), userId, body);
+    case 'group_invite_link':
+      // One reusable link per person for a team, a club or a competition.
+      return invites.groupInviteLink(privilegedClient(db), userId, body);
+    case 'revoke_team_links':
+      return invites.revokeTeamLinks(privilegedClient(db), userId, body);
+    case 'add_entry_team':
+      return addEntryTeam(privilegedClient(db), userId, addEntryTeamSchema.parse(body));
+    case 'captain_links':
+      return captainLinks(privilegedClient(db), userId, competitionIdSchema.parse(body).competitionId);
     case 'enter_golf_day':
       return golfDays.enterGolfDay(privilegedClient(db), userId, body);
     case 'log_round':

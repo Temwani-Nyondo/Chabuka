@@ -102,6 +102,10 @@ export default function App() {
       <Route path="/e/:id/embed" element={<EmbedPage />} />
       <Route path="/o/:id" element={<PublicOrgPage />} />
       <Route path="/pass/:token" element={<ChildPassPage />} />
+      {/* Links organisations and families send: they open signed out too (sign-up right on the page). */}
+      <Route path="/family/join/:code" element={<FamilyJoinPage />} />
+      <Route path="/org/join/:code" element={<StaffJoinPage />} />
+      <Route path="/r/:code" element={<RosterClaimPage />} />
       <Route element={<ProtectedRoute />}>
         <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/connect/waitapp" element={<WaitAppConnectPage />} />
@@ -139,7 +143,6 @@ export default function App() {
           <Route path="you" element={<ProfilePage />} />
           <Route path="you/settings" element={<SettingsPage />} />
             <Route path="family" element={<FamilyPage />} />
-            <Route path="family/join/:code" element={<FamilyJoinPage />} />
             <Route path="orgs" element={<OrgsPage />} />
             <Route path="seasons" element={<SeasonsPage />} />
             <Route path="seasons/:id" element={<SeasonPage />} />
@@ -147,8 +150,6 @@ export default function App() {
             <Route path="pool/new" element={<PoolCreatePage />} />
             <Route path="pool/:id" element={<PoolEventPage />} />
             <Route path="orgs/:id" element={<OrgPage />} />
-            <Route path="org/join/:code" element={<StaffJoinPage />} />
-            <Route path="r/:code" element={<RosterClaimPage />} />
           <Route path="profile" element={<Navigate to="/you" replace />} />
           <Route path="venues/dashboard" element={<VenueDashboardPage />} />
           <Route path="admin/venues" element={<AdminVenuesPage />} />

@@ -44,6 +44,9 @@ function client() {
     match_participants: (r) => `${String(r['match_id'])}:${String(r['user_id'])}`,
     circle_members: (r) => `${String(r['circle_id'])}:${String(r['user_id'])}`,
     team_members: (r) => `${String(r['team_id'])}:${String(r['user_id'])}`,
+    org_members: (r) => `${String(r['org_id'])}:${String(r['player_id'])}`,
+    org_staff: (r) => `${String(r['org_id'])}:${String(r['user_id'])}`,
+    competition_entries: (r) => `${String(r['competition_id'])}:${String(r['team_id'])}`,
   };
   return {
     from: (name: string) => {
@@ -206,5 +209,107 @@ describe('inviteToMatch', () => {
   it('needs exactly one circle or team', async () => {
     await expect(inv.inviteToMatch(client(), P1, { matchId: GAME }, { now: NOW })).rejects.toThrow();
     await expect(inv.inviteToMatch(client(), P1, { matchId: GAME, circleId: CIRCLE, teamId: TEAM }, { now: NOW })).rejects.toThrow();
+  });
+});
+
+const CLUB = id(50);
+const SCHOOL = id(51);
+const CLUB_TEAM = id(52);
+const LEAGUE = id(60);
+const PAPER_TEAM = id(61);
+
+describe('team links', () => {
+  it('one reusable link per member, used by many, with a richer preview', async () => {
+    put('teams', { id: TEAM, name: 'Kabulonga FC', sport_id: SPORT, kit_colour: '#1d5fa8', logo_url: null });
+    t['team_members']!.set(`${TEAM}:${ORG}`, { team_id: TEAM, user_id: ORG, role: 'owner' });
+    const a = await inv.groupInviteLink(client(), P2, { teamId: TEAM });
+    const b = await inv.groupInviteLink(client(), P2, { teamId: TEAM });
+    expect(a.code).toBe(b.code);
+    expect(a.url).toMatch(/\/i\/CHB-/);
+    const p = await inv.invitePreview(client(), a.code, { now: NOW });
+    expect(p).toMatchObject({ kind: 'team', sportId: SPORT, team: { name: 'Kabulonga FC', sport: 'football', members: 2, captain: 'Mwila', kitColour: '#1d5fa8' } });
+    await inv.claimInvite(client(), NEWBIE, { code: a.code }, { now: NOW });
+    await inv.claimInvite(client(), STRANGER, { code: a.code }, { now: NOW });
+    expect(t['team_members']!.has(`${TEAM}:${NEWBIE}`)).toBe(true);
+    expect(t['team_members']!.has(`${TEAM}:${STRANGER}`)).toBe(true);
+    expect(t['invite_links']!.get(a.code)!['use_count']).toBe(2);
+  });
+
+  it('outsiders cannot make one; only captains switch links off', async () => {
+    await expect(inv.groupInviteLink(client(), P1, { teamId: TEAM })).rejects.toMatchObject({ status: 403 });
+    const { code } = await inv.groupInviteLink(client(), P2, { teamId: TEAM });
+    await expect(inv.revokeTeamLinks(client(), P2, { teamId: TEAM })).rejects.toMatchObject({ status: 403 });
+    t['team_members']!.set(`${TEAM}:${ORG}`, { team_id: TEAM, user_id: ORG, role: 'owner' });
+    await inv.revokeTeamLinks(client(), ORG, { teamId: TEAM });
+    expect(await inv.invitePreview(client(), code, { now: NOW })).toMatchObject({ valid: false, reason: 'revoked' });
+  });
+});
+
+describe('club links', () => {
+  beforeEach(() => {
+    put('organisations', { id: CLUB, kind: 'club', name: 'Matero United', area: 'Matero', city: 'Lusaka', logo_url: null, review_status: 'pending' });
+    put('organisations', { id: SCHOOL, kind: 'school', name: 'Kabulonga Primary', area: 'Kabulonga', city: 'Lusaka', logo_url: null, review_status: 'approved' });
+    put('org_staff', { org_id: CLUB, user_id: ORG, role: 'director' }, `${CLUB}:${ORG}`);
+    put('org_staff', { org_id: SCHOOL, user_id: ORG, role: 'director' }, `${SCHOOL}:${ORG}`);
+    put('teams', { id: CLUB_TEAM, name: 'Matero United Men', sport_id: SPORT, org_id: CLUB });
+  });
+
+  it('a club still being checked takes adults straight onto its roster and team', async () => {
+    const link = await inv.groupInviteLink(client(), ORG, { orgId: CLUB, orgTeamId: CLUB_TEAM });
+    expect(link.text).toContain('Matero United Men at Matero United');
+    const p = await inv.invitePreview(client(), link.code, { now: NOW });
+    expect(p).toMatchObject({ kind: 'club', sportId: SPORT, club: { name: 'Matero United', pending: true, team: { id: CLUB_TEAM } } });
+    const out = await inv.claimInvite(client(), NEWBIE, { code: link.code }, { now: NOW });
+    expect(out).toMatchObject({ orgId: CLUB, teamId: CLUB_TEAM, joined: 'joined', joinError: null });
+    expect(t['org_members']!.get(`${CLUB}:${NEWBIE}`)).toMatchObject({ status: 'active' });
+    expect(t['team_members']!.get(`${CLUB_TEAM}:${NEWBIE}`)).toMatchObject({ role: 'player' });
+    expect(sent.find((s) => s.type === 'club_member_joined')).toMatchObject({ ids: [ORG], payload: { name: 'Natasha' } });
+  });
+
+  it('refuses under-18s, schools, and people who are not its directors or admins', async () => {
+    const link = await inv.groupInviteLink(client(), ORG, { orgId: CLUB });
+    t['profiles']!.set(NEWBIE, { ...t['profiles']!.get(NEWBIE)!, birth_year: 2012 });
+    const out = await inv.claimInvite(client(), NEWBIE, { code: link.code }, { now: NOW });
+    expect(out.joinError).toMatch(/Under-18s/);
+    expect(t['org_members']?.has(`${CLUB}:${NEWBIE}`) ?? false).toBe(false);
+    await expect(inv.groupInviteLink(client(), ORG, { orgId: SCHOOL })).rejects.toMatchObject({ status: 409 });
+    await expect(inv.groupInviteLink(client(), P1, { orgId: CLUB })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('a rejected club link stops working', async () => {
+    const link = await inv.groupInviteLink(client(), ORG, { orgId: CLUB });
+    put('organisations', { ...t['organisations']!.get(CLUB)!, review_status: 'rejected' });
+    expect(await inv.invitePreview(client(), link.code, { now: NOW })).toMatchObject({ valid: false });
+  });
+});
+
+describe('competition links and captain hand-over', () => {
+  beforeEach(() => {
+    put('competitions', { id: LEAGUE, name: 'Saturday League', kind: 'league', sport_id: SPORT, starts_on: '2027-01-09', ends_on: null, area: 'Matero', max_entries: 8, status: 'registration', organiser_id: ORG, org_id: null, team_entry_fee: 0 });
+    put('competition_entries', { competition_id: LEAGUE, team_id: TEAM, status: 'approved' }, `${LEAGUE}:${TEAM}`);
+  });
+
+  it('the organiser shares an "enter your team" link', async () => {
+    const link = await inv.groupInviteLink(client(), ORG, { competitionId: LEAGUE });
+    const p = await inv.invitePreview(client(), link.code, { now: NOW });
+    expect(p).toMatchObject({ kind: 'competition', sportId: SPORT, competition: { name: 'Saturday League', spotsLeft: 7, maxEntries: 8, entryFee: null } });
+    expect(await inv.claimInvite(client(), NEWBIE, { code: link.code }, { now: NOW })).toMatchObject({ competitionId: LEAGUE });
+    await expect(inv.groupInviteLink(client(), P1, { competitionId: LEAGUE })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('a captain takes over a team the organiser added; nobody else can after', async () => {
+    put('teams', { id: PAPER_TEAM, name: 'Matero Stars', sport_id: SPORT, created_by: ORG, logo_url: null });
+    const { code } = await inv.captainClaimLink(client(), ORG, PAPER_TEAM, LEAGUE);
+    expect((await inv.captainClaimLink(client(), ORG, PAPER_TEAM, LEAGUE)).code).toBe(code);
+    expect(await inv.invitePreview(client(), code, { now: NOW })).toMatchObject({ kind: 'team', team: { name: 'Matero Stars', captainClaim: true, competition: { name: 'Saturday League' } } });
+    const out = await inv.claimInvite(client(), P1, { code }, { now: NOW });
+    expect(out).toMatchObject({ teamId: PAPER_TEAM, competitionId: LEAGUE, joined: 'captain' });
+    expect(t['team_members']!.get(`${PAPER_TEAM}:${P1}`)).toMatchObject({ role: 'owner' });
+    expect(t['teams']!.get(PAPER_TEAM)!['created_by']).toBe(P1);
+    expect(sent.find((s) => s.type === 'captain_claimed')).toMatchObject({ ids: [ORG], payload: { teamName: 'Matero Stars', name: 'Chanda' } });
+    await expect(inv.claimInvite(client(), P2, { code }, { now: NOW })).rejects.toMatchObject({ status: 409 });
+    // A new hand-over link is made only for teams still without a captain.
+    const again = await inv.captainClaimLink(client(), ORG, PAPER_TEAM, LEAGUE);
+    expect(again.code).not.toBe(code);
   });
 });

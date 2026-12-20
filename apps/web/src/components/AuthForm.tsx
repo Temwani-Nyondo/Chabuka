@@ -5,6 +5,7 @@ import { useAuth } from '../auth/AuthContext';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import Turnstile, { TURNSTILE_SITE_KEY } from './Turnstile';
 import type { TurnstileHandle } from './Turnstile';
+import { pendingForSignUp, pendingQuery } from '../lib/pendingInvite';
 
 type Mode = 'signin' | 'signup' | 'forgot';
 
@@ -170,11 +171,13 @@ export default function AuthForm({
         email: email.trim(),
         password,
         options: {
-          data: { name: name.trim() },
+          // The invite (or page) that brought them here rides on the account, so it survives the confirmation
+          // email being opened in another browser.
+          data: { name: name.trim(), ...pendingForSignUp() },
           captchaToken: captcha ?? undefined,
           // The confirmation email bounces back to OUR url; Supabase
           // verifies the link and hands the session to the app there.
-          emailRedirectTo: `${window.location.origin}/login?confirmed=1`,
+          emailRedirectTo: `${window.location.origin}/login?confirmed=1${pendingQuery()}`,
         },
       });
       if (error) throw error;
@@ -206,7 +209,7 @@ export default function AuthForm({
       email: email.trim(),
       options: {
         captchaToken: captcha ?? undefined,
-        emailRedirectTo: `${window.location.origin}/login?confirmed=1`,
+        emailRedirectTo: `${window.location.origin}/login?confirmed=1${pendingQuery()}`,
       },
     });
     captchaRef.current?.reset();
@@ -425,6 +428,7 @@ export default function AuthForm({
           <p>
             <strong>Check your inbox.</strong> We sent a confirmation email to {email.trim()}.
             Click the link in it and you will be signed straight in.
+            {pendingQuery() ? ' It brings you back to your invite, on this phone or any other.' : ''}
           </p>
           <p className="muted">No email yet? Check spam, then resend it.</p>
           {captchaWidget}

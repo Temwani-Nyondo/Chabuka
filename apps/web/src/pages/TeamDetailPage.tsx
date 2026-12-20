@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ChevronLeft, Copy, Crown, ScrollText, Settings2, Shirt as ShirtIcon, UserPlus } from 'lucide-react';
+import LinkShare from '../components/LinkShare';
+import { ChevronLeft, Crown, ScrollText, Settings2, Shirt as ShirtIcon, UserPlus } from 'lucide-react';
 import { JOIN_POLICY_LABELS, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
 import type { JoinPolicy, Team, TeamRole } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -15,10 +16,10 @@ import { fetchTeamDetail, isCaptainRole } from '../lib/teams';
 import type { TeamDetail, TeamFixture, TeamMemberDetail } from '../lib/teams';
 import { uploadImage } from '../lib/upload';
 import {
-  createInviteLinkAction,
   deleteTeamAction,
   removeMemberAction,
-  revokeInviteLinkAction,
+  revokeTeamLinksAction,
+  groupInviteLinkAction,
   setPositionAction,
   setRoleAction,
   updateTeamAction,
@@ -78,8 +79,6 @@ export default function TeamDetailPage() {
   const [busy, setBusy] = useState(false);
   const [member, setMember] = useState<TeamMemberDetail | null>(null);
   const [editOpen, setEditOpen] = useState(false);
-  const [invite, setInvite] = useState<{ code: string; expires_at: string | null } | null>(null);
-  const [copied, setCopied] = useState(false);
   const [teamRec, setTeamRec] = useState<TeamRecordView | null>(null);
   const [challengeFor, setChallengeFor] = useState<{ teamId: string; area: string | null } | null>(null);
   useEffect(() => {
@@ -426,30 +425,13 @@ export default function TeamDetailPage() {
                 );
               })}
             </Card>
-            {myRole ? (
+            {myRole && token ? (
               <InviteCard
                 team={team}
-                invite={invite}
-                copied={copied}
+                token={token}
+                isLeader={isLeader}
                 busy={busy}
-                onCreate={() => {
-                  setCopied(false);
-                  void act(async (t) => {
-                    const out = await createInviteLinkAction({ teamId: team.id }, t);
-                    setInvite(out.invite);
-                  }, 'Invite link created.');
-                }}
-                onCopy={() => {
-                  if (!invite) return;
-                  void navigator.clipboard.writeText(`${window.location.origin}/invite/${invite.code}`).then(() => setCopied(true));
-                }}
-                onRevoke={() => {
-                  if (!invite) return;
-                  void act(async (t) => {
-                    await revokeInviteLinkAction(invite.code, t);
-                    setInvite(null);
-                  }, 'Invite link revoked.');
-                }}
+                onRevoke={() => void act((t) => revokeTeamLinksAction(team.id, t), 'Invite links switched off. New ones can be made.')}
               />
             ) : null}
           </Section>
@@ -683,42 +665,29 @@ function ResultsList({ results }: { results: TeamFixture[] }) {
 
 function InviteCard({
   team,
-  invite,
-  copied,
+  token,
+  isLeader,
   busy,
-  onCreate,
-  onCopy,
   onRevoke,
 }: {
   team: Team;
-  invite: { code: string; expires_at: string | null } | null;
-  copied: boolean;
+  token: string;
+  isLeader: boolean;
   busy: boolean;
-  onCreate: () => void;
-  onCopy: () => void;
   onRevoke: () => void;
 }) {
   return (
     <Card className="flex flex-col gap-2.5 p-3.5">
       <strong>Invite players</strong>
-      <p className="m-0 text-[13px] text-muted">New players join Chabuka and land straight in {team.name}. Each link works once.</p>
-      {invite ? (
-        <>
-          <div className="flex items-center gap-2">
-            <code className="min-w-0 flex-1 truncate rounded-[10px] bg-surface-2 px-3 py-2 text-[13px]">{`${window.location.origin}/invite/${invite.code}`}</code>
-            <Button size="sm" icon={<Copy size={14} />} onClick={onCopy}>
-              {copied ? 'Copied' : 'Copy'}
-            </Button>
-          </div>
-          <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={onRevoke}>
-            Revoke link
-          </Button>
-        </>
-      ) : (
-        <Button variant="primary" className="self-start" disabled={busy} onClick={onCreate}>
-          Create invite link
+      <p className="m-0 text-[13px] text-muted">
+        One link for the whole squad: send it to your team&apos;s WhatsApp group. New players sign up and land straight in {team.name}.
+      </p>
+      <LinkShare deps={`${team.id}:${busy ? 1 : 0}`} load={() => groupInviteLinkAction({ teamId: team.id }, token)} />
+      {isLeader ? (
+        <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={onRevoke}>
+          Switch off invite links
         </Button>
-      )}
+      ) : null}
     </Card>
   );
 }

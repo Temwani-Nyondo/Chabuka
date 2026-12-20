@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Building2, Plus } from 'lucide-react';
+import { Building2, CalendarRange, Plus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import * as api from '../lib/orgs';
 import type { MyOrg, OrgKind } from '../lib/orgs';
@@ -45,7 +45,7 @@ export default function OrgsPage() {
     <div className="mx-auto flex max-w-2xl flex-col gap-4 px-4 pb-24 pt-4">
       <PageHeader
         title="Schools and clubs"
-        sub={<>Run your school, club, academy or association. <Link to="/seasons" className="font-semibold text-brand">Seasons and leagues</Link></>}
+        sub="Run your school, club, academy or association."
         back="/you"
         actions={<Button size="sm" variant="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>Set one up</Button>}
       />
@@ -69,6 +69,15 @@ export default function OrgsPage() {
           />
         ))}
       </div>
+      <Link to="/seasons" className="flex items-center gap-3 rounded-2xl border border-line bg-surface p-4 text-ink no-underline hover:bg-surface-2">
+        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
+          <CalendarRange size={20} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <strong className="block text-[15px]">Seasons and leagues across schools and clubs</strong>
+          <span className="block text-[13px] text-muted">For associations: zones, entry fees and qualifiers. Schools and clubs register their teams here.</span>
+        </span>
+      </Link>
       <Sheet open={creating} onClose={() => setCreating(false)} title="Set up a school or club">
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Kind">
@@ -82,7 +91,10 @@ export default function OrgsPage() {
           <Field label="Area (optional)">
             <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Kabulonga" />
           </Field>
-          <p className="text-[13px] text-muted">You become its director. You can add coaches and admins after.</p>
+          <p className="text-[13px] text-muted">
+            You become its director. Chabuka checks every new organisation, usually within a day.
+            {kind === 'club' || kind === 'academy' ? ' A club can start straight away with adult teams and players.' : ''}
+          </p>
           <Button variant="primary" disabled={busy || name.trim().length < 2} onClick={() => void create()}>
             Create
           </Button>

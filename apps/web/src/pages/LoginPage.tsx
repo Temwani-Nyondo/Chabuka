@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import AuthForm, { clearStashedFrom, readStashedFrom } from '../components/AuthForm';
 import { LogoMark } from '../components/ui';
 import { SIGNED_OUT_KEY, useAuth } from '../auth/AuthContext';
-import { takePendingInvite } from '../lib/pendingInvite';
+import { clearPendingInvite, peekPendingInvite, peekPendingNext, stashPendingInvite, stashPendingNext } from '../lib/pendingInvite';
 
 // Coming back from Google: Supabase puts the session in the address
 // (#access_token=… or ?code=…). Read once, before the client clears it.
@@ -29,13 +29,28 @@ export default function LoginPage() {
     } catch {
       // Nothing to clear.
     }
+    // A confirmation link carries the invite (or page) that brought them, for a browser that never saw it.
+    const q = new URLSearchParams(window.location.search);
+    const invite = q.get('invite');
+    const next = q.get('next');
+    if (invite) stashPendingInvite(invite);
+    if (next) stashPendingNext(next);
   }, []);
 
   const goHome = useCallback(() => {
-    const pending = takePendingInvite();
-    if (pending) navigate(`/invite/${encodeURIComponent(pending)}`, { replace: true });
-    else navigate('/today', { replace: true });
-  }, [navigate]);
+    const pending = peekPendingInvite(user);
+    if (pending) {
+      navigate(`/i/${encodeURIComponent(pending)}`, { replace: true });
+      return;
+    }
+    const next = peekPendingNext(user);
+    if (next) {
+      clearPendingInvite();
+      navigate(next, { replace: true });
+      return;
+    }
+    navigate('/today', { replace: true });
+  }, [navigate, user]);
 
   // While a sign-in is finishing, show that instead of a form that would
   // appear for a moment and vanish.

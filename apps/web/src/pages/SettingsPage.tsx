@@ -21,6 +21,7 @@ import {
 import type { AgentTokenRow } from '../lib/api';
 import { useIsAdmin } from '../lib/admin';
 import { CreatorSettings, PrivacySettings } from '../components/SettingsSocial';
+import MySportsEditor from '../components/MySportsEditor';
 import { Avatar, Button, Card, Chip, ErrorNote, PageHeader, Segmented, cx } from '../components/ui';
 
 // Plain words for the stored game-type values.
@@ -295,6 +296,10 @@ export default function SettingsPage() {
             <Saved msg={imgBusy ? 'Uploading…' : profileMsg} />
           </div>
         </form>
+      </Block>
+
+      <Block id="sports" title="Your sports" sub="Games, teams and circles in these are shown to you first.">
+        <MySportsEditor />
       </Block>
 
       {token && user ? (

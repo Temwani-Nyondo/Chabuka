@@ -307,6 +307,10 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: 'Your charity registration was verified', body: text(p.title), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
     case 'charity_rejected':
       return { title: 'Your charity registration was not verified', body: [text(p.title), text(p.note)].filter(Boolean).join(' - '), href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : '/orgs' };
+    case 'club_member_joined':
+      return { title: `${text(p.name) || 'Someone'} joined your club`, body: 'Through your join link.', href: text(p.orgId) ? `/orgs/${text(p.orgId)}?tab=players` : '/orgs' };
+    case 'captain_claimed':
+      return { title: `${text(p.name) || 'A captain'} took over ${text(p.teamName) || 'a team'}`, body: 'They captain it now: squad, line-ups and results.', href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}` : text(p.teamId) ? `/teams/${text(p.teamId)}` : '/today' };
     case 'org_pending':
       return { title: 'A school or club is waiting for approval', body: text(p.title), href: '/admin/venues' };
     case 'org_approved':

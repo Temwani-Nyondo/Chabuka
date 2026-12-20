@@ -262,6 +262,22 @@ export async function invitePageHtml(svc: SupabaseClient, code: string, fetcher:
     if (p.kind === 'match' && p.game) {
       return withEventMeta(html, { title: `${p.game.title} | Chabuka`, description: `${who} to a game${p.game.area ? ` in ${p.game.area}` : ''}. Tap to join.`, image: null, url: `${APP_URL()}/i/${code}` });
     }
+    if (p.kind === 'team' && p.team) {
+      if (p.team.captainClaim) {
+        const comp = p.team.competition?.name;
+        return withEventMeta(html, { title: `Take over ${p.team.name} on Chabuka`, description: `${p.inviter?.firstName ?? 'The organiser'} added ${p.team.name}${comp ? ` to ${comp}` : ''}. Tap to take over as captain.`, image: p.team.logoUrl ?? null, url: `${APP_URL()}/i/${code}` });
+      }
+      const size = p.team.members ? ` ${p.team.members} ${p.team.members === 1 ? 'player' : 'players'}.` : '';
+      return withEventMeta(html, { title: `Join ${p.team.name} on Chabuka`, description: `${who} to ${p.team.name}${p.team.sport ? `, a ${p.team.sport.toLowerCase()} team` : ''}.${size}`, image: p.team.logoUrl ?? null, url: `${APP_URL()}/i/${code}` });
+    }
+    if (p.kind === 'club' && p.club) {
+      const into = p.club.team ? `${p.club.team.name} at ${p.club.name}` : p.club.name;
+      return withEventMeta(html, { title: `Join ${into} on Chabuka`, description: `${who} to ${into}${p.club.area ? ` in ${p.club.area}` : ''}.`, image: p.club.logoUrl, url: `${APP_URL()}/i/${code}` });
+    }
+    if (p.kind === 'competition' && p.competition) {
+      const c = p.competition;
+      return withEventMeta(html, { title: `Enter your team: ${c.name}`, description: `${who} to enter a team in ${c.name}${c.area ? ` in ${c.area}` : ''}. ${c.spotsLeft} of ${c.maxEntries} places left.`, image: null, url: `${APP_URL()}/i/${code}` });
+    }
     return withEventMeta(html, { title: 'Join me on Chabuka', description: `${who} to Chabuka: find games, teams and places to play near you.`, image: null, url: `${APP_URL()}/i/${code}` });
   } catch {
     return html;

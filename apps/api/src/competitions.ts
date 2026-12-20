@@ -13,6 +13,7 @@ import {
   qualifiersToSeeds,
 } from '@chabuka/shared';
 import type {
+  AddEntryTeamInput,
   Competition,
   CreateCompetitionV2Input,
   CreateSeriesInput,
@@ -240,6 +241,66 @@ export async function cancelCompetition(service: SupabaseClient, userId: string,
 }
 
 // --- Registration ------------------------------------------------------------------------
+
+/**
+ * The organiser adds a team to their own league or tournament (grassroots organisers hold the team list on paper).
+ * The team has no members until its captain takes it over through a single-use hand-over link, so fixture and result
+ * notices don't go to the organiser twice. The entry is approved straight away.
+ */
+export async function addEntryTeam(service: SupabaseClient, userId: string, input: AddEntryTeamInput): Promise<{ teamId: string; url: string; code: string }> {
+  const c = await loadCompetitionV2(service, input.competitionId);
+  await requireOrganiser(service, c, userId);
+  if (c.kind !== 'tournament' && c.kind !== 'league') throw new ActionError(409, 'Teams are added to leagues and tournaments.');
+  if (c.status !== 'registration') throw new ActionError(409, 'Entries are closed. Add teams before the fixtures are made.');
+  const entries = await entriesOf(service, c.id);
+  const taken = entries.filter((e) => e.status === 'approved' || e.status === 'pending').length;
+  if (taken >= c.max_entries) throw new ActionError(409, `This competition is full (${c.max_entries} teams). Raise the limit in its settings first.`);
+  const { data, error } = await service
+    .from('teams')
+    .insert({
+      name: input.name,
+      sport_id: c.sport_id,
+      category: c.category === 'corporate' ? 'corporate' : 'recreational',
+      area: input.area || c.area || null,
+      created_by: userId,
+    })
+    .select('id')
+    .single();
+  if (error || !data) throw new ActionError(500, 'Could not add the team. Try again.');
+  const teamId = (data as { id: string }).id;
+  const now = new Date().toISOString();
+  const { error: eErr } = await service
+    .from('competition_entries')
+    .insert({ competition_id: c.id, team_id: teamId, status: 'approved', created_at: now, decided_at: now });
+  if (eErr) {
+    await service.from('teams').delete().eq('id', teamId);
+    throw new ActionError(500, 'Could not add the team. Try again.');
+  }
+  const { captainClaimLink } = await import('./invites.js');
+  const link = await captainClaimLink(service, userId, teamId, c.id);
+  return { teamId, ...link };
+}
+
+/** The organiser's teams still waiting for a captain, each with its hand-over link. */
+export async function captainLinks(service: SupabaseClient, userId: string, competitionId: string): Promise<{ teams: { teamId: string; name: string; url: string; code: string }[] }> {
+  const c = await loadCompetitionV2(service, competitionId);
+  await requireOrganiser(service, c, userId);
+  const entries = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved' || e.status === 'pending');
+  const ids = entries.map((e) => e.team_id);
+  if (ids.length === 0) return { teams: [] };
+  const [{ data: teams }, { data: members }] = await Promise.all([
+    service.from('teams').select('id,name').in('id', ids),
+    service.from('team_members').select('team_id').in('team_id', ids),
+  ]);
+  const manned = new Set(((members ?? []) as { team_id: string }[]).map((m) => m.team_id));
+  const { captainClaimLink } = await import('./invites.js');
+  const out: { teamId: string; name: string; url: string; code: string }[] = [];
+  for (const t of (teams ?? []) as { id: string; name: string }[]) {
+    if (manned.has(t.id)) continue;
+    out.push({ teamId: t.id, name: t.name, ...(await captainClaimLink(service, userId, t.id, c.id)) });
+  }
+  return { teams: out.sort((a, b) => a.name.localeCompare(b.name)) };
+}
 
 export async function registerTeam(service: SupabaseClient, userId: string, input: RegisterTeamInput): Promise<{ status: 'pending' | 'approved' }> {
   const c = await loadCompetitionV2(service, input.competitionId);

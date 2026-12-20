@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { stashPendingNext } from '../lib/pendingInvite';
 import { BadgeCheck, CalendarDays, Globe, Heart, MapPin, Share2 } from 'lucide-react';
 import { API_BASE } from '../lib/api';
 import { useAuth } from '../auth/AuthContext';
@@ -30,6 +31,17 @@ export default function PublicOrgPage() {
   const token = session?.access_token ?? '';
   const [standing, setStanding] = useState<{ member: boolean; requested: boolean; staff: string | null } | null>(null);
   const [joinError, setJoinError] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  // Came back from signing in to join: send the request without a second tap.
+  useEffect(() => {
+    if (params.get('join') !== '1' || !token || !id || !standing) return;
+    setParams({}, { replace: true });
+    if (standing.member || standing.requested || standing.staff) return;
+    void askToJoinOrg(token, id)
+      .then((r) => setStanding({ member: r.state === 'member', requested: r.state === 'requested', staff: null }))
+      .catch((e: unknown) => setJoinError(e instanceof Error ? e.message : 'Could not send your request.'));
+  }, [params, token, id, standing, setParams]);
   useEffect(() => {
     if (!id || !token) return;
     fetchOrgStanding(token, id).then(setStanding).catch(() => setStanding(null));
@@ -107,7 +119,17 @@ export default function PublicOrgPage() {
       <div className="flex flex-wrap items-center gap-2">
         {data.takesMembers ? (
           !token ? (
-            <ButtonLink to="/login" variant="primary">Sign in to join</ButtonLink>
+            <Button
+              variant="primary"
+              onClick={() => {
+                // Back here after sign-up or sign-in (even from a confirmation email), and the request goes in.
+                const back = `/o/${org.id}?join=1`;
+                stashPendingNext(back);
+                navigate('/login', { state: { from: back } });
+              }}
+            >
+              Join
+            </Button>
           ) : standing?.staff ? (
             <ButtonLink to={`/orgs/${org.id}`} variant="primary">Manage</ButtonLink>
           ) : standing?.member ? (

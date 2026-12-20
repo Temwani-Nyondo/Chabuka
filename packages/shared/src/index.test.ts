@@ -62,14 +62,14 @@ describe('onboardingSchema', () => {
     expect(result.success).toBe(false);
   });
 
-  it('rejects zero sports', () => {
+  it('accepts no sports: they are picked later or come from the invite', () => {
     const result = onboardingSchema.safeParse({
       name: 'Demo Captain',
       area: 'Woodlands',
-      sportIds: [],
       level: 'recreational',
     });
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
+    expect(result.success && result.data.sportIds).toEqual([]);
   });
 
   it('rejects a bad level', () => {

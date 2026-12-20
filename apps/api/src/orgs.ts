@@ -40,7 +40,21 @@ async function loadOrg(svc: SupabaseClient, orgId: string) {
   return data as { id: string; kind: string; name: string; area: string | null; city: string | null; logo_url: string | null; verified: boolean; review_status: string; review_note: string | null };
 }
 
-/** Children's data (rosters, parent links, teams, seasons) is only handled once Chabuka has approved the organisation. */
+/** Clubs and academies can start with adults while Chabuka checks them: adult teams, their circles and a join link. */
+const PENDING_ADULT_KINDS = ['club', 'academy'];
+/** A team label that says it is for under-18s ("U14 Girls", "Under 16", "Juniors"). */
+export const YOUTH_LABEL = /\bu\s?-?\d{1,2}s?\b|\bunder[\s-]?\d{1,2}\b|\bjunior|\byouth|\bminis?\b|\bkids?\b/i;
+
+/** Approved, or a club or academy still being checked (adults only). Rejected organisations get the refusal. */
+export async function requireApprovedOrAdultStart(svc: SupabaseClient, orgId: string): Promise<{ pending: boolean }> {
+  const org = await loadOrg(svc, orgId);
+  if (org.review_status === 'approved') return { pending: false };
+  if (org.review_status === 'pending' && PENDING_ADULT_KINDS.includes(org.kind)) return { pending: true };
+  await requireApproved(svc, orgId);
+  return { pending: false };
+}
+
+/** Children's data (rosters, parent links, under-18 teams, seasons) is only handled once Chabuka has approved the organisation. */
 export async function requireApproved(svc: SupabaseClient, orgId: string): Promise<void> {
   const org = await loadOrg(svc, orgId);
   if (org.review_status === 'approved') return;
@@ -77,6 +91,12 @@ export async function createOrg(svc: SupabaseClient, userId: string, raw: unknow
   } catch {
     // the admin screen lists it anyway
   }
+  // And by email, so a club setting up on a Saturday isn't left waiting for someone to open the app.
+  const { sendAdminAlert } = await import('./alerts.js');
+  await sendAdminAlert(
+    `New ${input.kind} to check: ${input.name}`,
+    `${input.name} (${input.kind}${input.area ? `, ${input.area}` : ''}) was just set up on Chabuka and is waiting to be checked.\n\nReview it: ${appBase()}/admin/venues`,
+  );
   return { orgId, reviewStatus: 'pending' as const };
 }
 
@@ -448,7 +468,10 @@ export const createOrgTeamSchema = z.object({
 export async function createOrgTeam(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = createOrgTeamSchema.parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'coach']);
-  await requireApproved(svc, input.orgId);
+  const { pending } = await requireApprovedOrAdultStart(svc, input.orgId);
+  if (pending && input.categoryLabel && YOUTH_LABEL.test(input.categoryLabel)) {
+    throw new ActionError(403, 'Under-18 teams open once Chabuka has checked your club. You can add adult teams now.');
+  }
   const org = await loadOrg(svc, input.orgId);
   const { data, error } = await svc
     .from('teams')
@@ -536,7 +559,7 @@ export async function createOrgCircle(svc: SupabaseClient, userId: string, raw: 
     })
     .parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
-  await requireApproved(svc, input.orgId);
+  await requireApprovedOrAdultStart(svc, input.orgId);
   const org = await loadOrg(svc, input.orgId);
   const { data: existing } = await svc.from('circles').select('id').eq('org_id', org.id).eq('sport_id', input.sportId).maybeSingle();
   if (existing) throw new ActionError(409, `${org.name} already has its circle for this sport.`);
@@ -620,12 +643,7 @@ export async function decideOrgJoin(svc: SupabaseClient, userId: string, raw: un
   if (!req) throw new ActionError(404, 'That request is no longer waiting.');
   await svc.from('org_join_requests').delete().eq('org_id', input.orgId).eq('user_id', input.userId);
   if (!input.approve) return { state: 'declined' as const };
-  await svc.from('org_members').upsert({ org_id: input.orgId, player_id: input.userId, status: 'active' }, { onConflict: 'org_id,player_id' });
-  // Into the club's official circles for the sports they play.
-  const { data: circles } = await svc.from('circles').select('id,sport_id').eq('org_id', input.orgId);
-  const { data: theirs } = await svc.from('user_sports').select('sport_id').eq('user_id', input.userId);
-  const plays = new Set(((theirs ?? []) as { sport_id: string }[]).map((x) => x.sport_id));
-  for (const c of (circles ?? []) as { id: string; sport_id: string | null }[]) if (c.sport_id && plays.has(c.sport_id)) await joinQuietly(svc, input.userId, c.id);
+  await addClubMember(svc, input.orgId, input.userId);
   const org = await loadOrg(svc, input.orgId);
   await notifyUsers([input.userId], 'org_join_approved', { orgId: input.orgId, title: org.name });
   return { state: 'approved' as const };
@@ -639,4 +657,34 @@ export async function myOrgStanding(svc: SupabaseClient, userId: string, orgId: 
     staffRole(svc, orgId, userId),
   ]);
   return { member: (m as { status?: string } | null)?.status === 'active', requested: !!r, staff: role };
+}
+
+/**
+ * Puts an adult on a club's roster, into the club's official circles for the sports they play, and (when given) into
+ * one of the club's teams as a player. Used by approved join requests and by the club's join link.
+ */
+export async function addClubMember(svc: SupabaseClient, orgId: string, userId: string, teamId?: string | null) {
+  await svc.from('org_members').upsert({ org_id: orgId, player_id: userId, status: 'active' }, { onConflict: 'org_id,player_id' });
+  const { data: circles } = await svc.from('circles').select('id,sport_id').eq('org_id', orgId);
+  const { data: theirs } = await svc.from('user_sports').select('sport_id').eq('user_id', userId);
+  const plays = new Set(((theirs ?? []) as { sport_id: string }[]).map((x) => x.sport_id));
+  if (teamId) {
+    const { data: t } = await svc.from('teams').select('id,org_id,sport_id').eq('id', teamId).maybeSingle();
+    const team = t as { id: string; org_id: string | null; sport_id: string } | null;
+    if (team && team.org_id === orgId) {
+      await svc.from('team_members').upsert({ team_id: team.id, user_id: userId, role: 'player' }, { onConflict: 'team_id,user_id', ignoreDuplicates: true });
+      plays.add(team.sport_id);
+      const { syncNewTeamMember } = await import('./circles.js');
+      await syncNewTeamMember(svc, team.id, userId);
+    }
+  }
+  for (const c of (circles ?? []) as { id: string; sport_id: string | null }[]) if (c.sport_id && plays.has(c.sport_id)) await joinQuietly(svc, userId, c.id);
+}
+
+/** Can this club take adults through a join link now (approved, or a club or academy still being checked)? */
+export async function clubLinkTarget(svc: SupabaseClient, orgId: string) {
+  const org = await loadOrg(svc, orgId);
+  if (!(ADULT_JOIN_KINDS as readonly string[]).includes(org.kind)) throw new ActionError(409, `${org.name} adds its players itself.`);
+  if (org.review_status === 'rejected') throw new ActionError(403, 'Chabuka did not approve this organisation.');
+  return org;
 }

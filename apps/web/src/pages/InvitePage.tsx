@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { CalendarDays, MapPin, Users } from 'lucide-react';
+import { CalendarDays, MapPin, Trophy, Users } from 'lucide-react';
 import type { InvitePreview } from '@chabuka/shared';
 import AuthForm from '../components/AuthForm';
 import { useAuth } from '../auth/AuthContext';
-import { claimInviteLinkAction, fetchInvitePreview } from '../lib/api';
+import { afterClaimPath, claimInviteLinkAction, fetchInvitePreview } from '../lib/api';
+import { TeamBadge } from '../components/ui/sport';
 import { clearPendingInvite, stashPendingInvite } from '../lib/pendingInvite';
 import { Avatar, Button, Card, ErrorNote, Skeleton, Wordmark } from '../components/ui';
 
@@ -55,21 +56,9 @@ export default function InvitePage() {
     try {
       const out = await claimInviteLinkAction(inviteCode, token);
       clearPendingInvite();
-      if (out.circleId) {
-        navigate(`/circles/${out.circleId}`, { replace: true, state: out.joinError ? { inviteNotice: out.joinError } : undefined });
-      } else if (out.matchId) {
-        if (out.joinError) {
-          // Still useful: show the game, and say why they weren't added.
-          setNotice(out.joinError);
-          navigate(`/games/${out.matchId}`, { replace: true, state: { inviteNotice: out.joinError } });
-        } else {
-          navigate(`/games/${out.matchId}`, { replace: true });
-        }
-      } else if (out.teamId) {
-        navigate(`/teams/${out.teamId}`, { replace: true });
-      } else {
-        navigate('/today', { replace: true });
-      }
+      const { path, notice: why } = afterClaimPath(out);
+      if (why) setNotice(why);
+      navigate(path, { replace: true, state: why ? { inviteNotice: why } : undefined });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not use this invite.');
     } finally {
@@ -119,14 +108,30 @@ export default function InvitePage() {
   const inviter = preview?.inviter?.firstName ?? 'A friend';
   const spotsLeft = game ? Math.max(0, game.capacity - game.joined) : 0;
   const circle = preview?.circle ?? null;
+  const team = preview?.team ?? null;
+  const club = preview?.club ?? null;
+  const comp = preview?.competition ?? null;
   const headline = preview?.kind === 'circle' && circle
     ? `${inviter} invited you to ${circle.name}`
     : preview?.kind === 'match' && game
     ? `${inviter} invited you to a game`
-    : preview?.kind === 'team' && preview.team
-      ? `${inviter} invited you to join ${preview.team.name}`
+    : preview?.kind === 'team' && team?.captainClaim
+      ? `${inviter} added ${team.name}${team.competition ? ` to ${team.competition.name}` : ''}`
+    : preview?.kind === 'team' && team
+      ? `${inviter} invited you to join ${team.name}`
+    : preview?.kind === 'club' && club
+      ? `${inviter} invited you to join ${club.team ? `${club.team.name} at ${club.name}` : club.name}`
+    : preview?.kind === 'competition' && comp
+      ? `${inviter} invited your team to ${comp.name}`
       : `${inviter} invited you to Chabuka`;
-  const cta = preview?.kind === 'circle' ? 'Join the circle' : preview?.kind === 'match' ? 'Join this game' : preview?.kind === 'team' ? 'Join the team' : 'Continue to Chabuka';
+  const cta =
+    preview?.kind === 'circle' ? 'Join the circle'
+    : preview?.kind === 'match' ? 'Join this game'
+    : preview?.kind === 'team' && team?.captainClaim ? 'Take over as captain'
+    : preview?.kind === 'team' ? 'Join the team'
+    : preview?.kind === 'club' ? 'Join the club'
+    : preview?.kind === 'competition' ? 'Enter your team'
+    : 'Continue to Chabuka';
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-5 px-4 py-8">
@@ -173,6 +178,70 @@ export default function InvitePage() {
                   <MapPin size={16} className="shrink-0 text-muted" /> {circle.area}
                 </p>
               ) : null}
+            </Card>
+          ) : null}
+
+          {team ? (
+            <Card className="flex flex-col gap-3 p-4">
+              <div className="flex items-center gap-3">
+                <TeamBadge team={{ id: team.id, logo_url: team.logoUrl ?? null, kit_colour: team.kitColour ?? null }} sportName={team.sport} size={56} />
+                <div>
+                  {team.sport ? <span className="text-[12px] font-bold uppercase tracking-wider text-muted">{team.sport}</span> : null}
+                  <h2 className="text-[19px] font-extrabold leading-snug">{team.name}</h2>
+                </div>
+              </div>
+              {team.captainClaim ? (
+                <p className="m-0 text-[14px]">The organiser entered this team for you. Take it over to become its captain: you invite your players, see fixtures and report results.</p>
+              ) : (
+                <p className="flex items-center gap-2 text-[14px]">
+                  <Users size={16} className="shrink-0 text-muted" /> {team.members ?? 0} {team.members === 1 ? 'player' : 'players'}
+                  {team.captain ? <span className="text-muted"> · captain {team.captain}</span> : null}
+                </p>
+              )}
+            </Card>
+          ) : null}
+
+          {club ? (
+            <Card className="flex flex-col gap-3 p-4">
+              <div className="flex items-center gap-3">
+                {club.logoUrl ? <img src={club.logoUrl} alt="" className="h-14 w-14 rounded-2xl object-cover" /> : null}
+                <div>
+                  <span className="text-[12px] font-bold uppercase tracking-wider text-muted">{club.kind === 'academy' ? 'Academy' : 'Club'}</span>
+                  <h2 className="text-[19px] font-extrabold leading-snug">{club.name}</h2>
+                </div>
+              </div>
+              {club.team ? <p className="m-0 text-[14px]">You join the club and its team <strong>{club.team.name}</strong>.</p> : null}
+              {club.area ? (
+                <p className="flex items-center gap-2 text-[14px]">
+                  <MapPin size={16} className="shrink-0 text-muted" /> {club.area}
+                </p>
+              ) : null}
+              {club.pending ? <p className="m-0 text-[13px] text-muted">New on Chabuka: Chabuka is still checking this club.</p> : null}
+              <p className="m-0 text-[13px] text-muted">For adults. Under-18s join through a parent or guardian, or the club adds them.</p>
+            </Card>
+          ) : null}
+
+          {comp ? (
+            <Card className="flex flex-col gap-3 p-4">
+              <div>
+                {comp.sport ? <span className="text-[12px] font-bold uppercase tracking-wider text-muted">{comp.sport} · {comp.kind === 'league' ? 'League' : 'Tournament'}</span> : null}
+                <h2 className="text-[19px] font-extrabold leading-snug">{comp.name}</h2>
+              </div>
+              {comp.startsOn ? (
+                <p className="flex items-center gap-2 text-[14px]">
+                  <CalendarDays size={16} className="shrink-0 text-muted" /> Starts {new Date(comp.startsOn).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
+                </p>
+              ) : null}
+              {comp.area ? (
+                <p className="flex items-center gap-2 text-[14px]">
+                  <MapPin size={16} className="shrink-0 text-muted" /> {comp.area}
+                </p>
+              ) : null}
+              <p className="flex items-center gap-2 text-[14px]">
+                <Trophy size={16} className="shrink-0 text-muted" /> {comp.spotsLeft} of {comp.maxEntries} places left
+                {comp.entryFee ? <span className="text-muted"> · entry {comp.feeCurrency === 'ZMW' ? 'K' : `${comp.feeCurrency} `}{comp.entryFee}</span> : null}
+              </p>
+              <p className="m-0 text-[13px] text-muted">No team on Chabuka yet? You make it while entering.</p>
             </Card>
           ) : null}
 
@@ -226,7 +295,7 @@ export default function InvitePage() {
             // One sign-up card, not a card inside a card: the form already has its own heading.
             <div className="flex flex-col gap-2">
               <p className="m-0 text-[13px] text-muted">
-                {preview.kind === 'match' ? 'Create your account to join. It takes a minute.' : 'Create your account to continue. It takes a minute.'} Already on Chabuka? Choose Log in.
+                {preview.kind === 'match' ? 'Create your account to join. It takes a minute.' : 'Create your account to continue. It takes a minute.'} Already on Chabuka? Choose Log in. Signing up with email? The confirmation link brings you back here, on any phone.
               </p>
               <AuthForm key={inviteCode} initialMode="signup" onAuthenticated={() => { autoClaim.current = true; }} />
             </div>

@@ -150,8 +150,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const user = session?.user ?? null;
-  const needsOnboarding =
-    user !== null && (!profile || !profile.name || !profile.area || sportsCount === 0);
+  // A name and an area are all it takes to start: sports are asked for later (Today nudges until some are picked), so
+  // someone who came from an invite, or a parent, is not stopped by a sports list.
+  const needsOnboarding = user !== null && (!profile || !profile.name || !profile.area);
 
   return (
     <AuthContext.Provider

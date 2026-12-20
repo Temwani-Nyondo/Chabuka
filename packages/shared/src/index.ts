@@ -56,7 +56,8 @@ export const onboardingSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(80),
   area: z.string().trim().min(1, 'Area is required').max(80),
   photoUrl: z.string().url().optional(),
-  sportIds: z.array(z.string().uuid()).min(1, 'Pick at least one sport'),
+  // Optional since setup takes just a name and an area (sports are picked later, or come from the invite).
+  sportIds: z.array(z.string().uuid()).max(20).default([]),
   level: levelSchema,
   town: z.string().trim().max(80).optional(),
   birthYear: z.number().int().min(1930).max(2025).optional(),
@@ -1097,6 +1098,10 @@ export const ACTION_NAMES = [
   // Share links (invites.ts) and golf actions Gaffer can take.
   'share_link',
   'invite_to_match',
+  'group_invite_link',
+  'revoke_team_links',
+  'add_entry_team',
+  'captain_links',
   'enter_golf_day',
   'log_round',
 ] as const;
@@ -1276,6 +1281,26 @@ export const inviteCodeSchema = z.object({
 });
 export type InviteCodeInput = z.infer<typeof inviteCodeSchema>;
 
+/** A reusable invite link for one team, club (optionally into one of its teams) or competition. Exactly one target. */
+export const groupLinkSchema = z
+  .object({
+    teamId: z.string().uuid().optional(),
+    orgId: z.string().uuid().optional(),
+    orgTeamId: z.string().uuid().optional(),
+    competitionId: z.string().uuid().optional(),
+  })
+  .refine((v) => (v.teamId ? 1 : 0) + (v.orgId ? 1 : 0) + (v.competitionId ? 1 : 0) === 1, { message: 'Pick one team, club or competition.' })
+  .refine((v) => !v.orgTeamId || !!v.orgId, { message: 'A club team link needs the club.' });
+export type GroupLinkInput = z.infer<typeof groupLinkSchema>;
+
+/** An organiser adds a team to their competition themselves; its captain takes it over later through a link. */
+export const addEntryTeamSchema = z.object({
+  competitionId: z.string().uuid(),
+  name: z.string().trim().min(2, 'Name the team.').max(80),
+  area: z.string().trim().max(80).optional(),
+});
+export type AddEntryTeamInput = z.infer<typeof addEntryTeamSchema>;
+
 /** A reusable share link: for one game (matchId), or the player's personal "join Chabuka" link (no matchId). */
 export const shareLinkSchema = z.object({
   matchId: z.string().uuid().optional(),
@@ -1298,9 +1323,47 @@ export interface InvitePreview {
   valid: boolean;
   /** Why it can't be used: revoked, expired, used, or not_found. */
   reason?: 'revoked' | 'expired' | 'used' | 'not_found';
-  kind: 'platform' | 'team' | 'match' | 'circle';
+  kind: 'platform' | 'team' | 'match' | 'circle' | 'club' | 'competition';
   inviter: { firstName: string; avatarUrl: string | null } | null;
-  team?: { id: string; name: string } | null;
+  /** The sport the link is about (game, circle, team, club team or competition), so setup can pre-pick it. */
+  sportId?: string | null;
+  /** The area the link is about, so setup can suggest it. */
+  area?: string | null;
+  team?: {
+    id: string;
+    name: string;
+    sport?: string | null;
+    kitColour?: string | null;
+    logoUrl?: string | null;
+    members?: number;
+    captain?: string | null;
+    /** A hand-over link: the organiser added this team to a competition and the person becomes its captain. */
+    captainClaim?: boolean;
+    competition?: { id: string; name: string } | null;
+  } | null;
+  club?: {
+    id: string;
+    name: string;
+    kind: string;
+    area: string | null;
+    logoUrl: string | null;
+    /** Not yet checked by Chabuka. */
+    pending: boolean;
+    team: { id: string; name: string } | null;
+  } | null;
+  competition?: {
+    id: string;
+    name: string;
+    sport: string | null;
+    kind: string;
+    startsOn: string | null;
+    endsOn: string | null;
+    area: string | null;
+    entryFee: number | null;
+    feeCurrency: string | null;
+    spotsLeft: number;
+    maxEntries: number;
+  } | null;
   circle?: { id: string; name: string; description: string | null; sport: string | null; area: string | null; photoUrl: string | null; members: number; upcomingGames: number } | null;
   game?: {
     id: string;

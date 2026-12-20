@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { peekPendingInvite } from '../lib/pendingInvite';
+import { clearPendingInvite, peekPendingInvite, peekPendingNext } from '../lib/pendingInvite';
+import { afterClaimPath, claimInviteLinkAction, fetchInvitePreview } from '../lib/api';
+import type { InvitePreview } from '@chabuka/shared';
 import { clearStashedFrom, readStashedFrom } from '../components/AuthForm';
 import type { ChangeEvent, FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -8,7 +10,7 @@ import type { Level, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { supabase } from '../lib/supabase';
 import OnboardingChat from '../components/OnboardingChat';
-import { LogoMark, Segmented, cx } from '../components/ui';
+import { Button, Card, Chip, ErrorNote, LogoMark, Segmented, cx } from '../components/ui';
 import { sportBackdrop, sportLabel } from '../components/GameCard';
 
 const LEVELS: { value: Level; label: string }[] = [
@@ -19,10 +21,37 @@ const LEVELS: { value: Level; label: string }[] = [
 
 type SetupMode = 'wizard' | 'chat';
 
+/** What the invite is for, in a few words: "Thursday 5s", "Matero United", "the Saturday League". */
+function inviteTarget(p: InvitePreview): string {
+  if (p.kind === 'match' && p.game) return p.game.title;
+  if (p.kind === 'circle' && p.circle) return p.circle.name;
+  if (p.kind === 'team' && p.team) return p.team.name;
+  if (p.kind === 'club' && p.club) return p.club.team ? p.club.team.name : p.club.name;
+  if (p.kind === 'competition' && p.competition) return p.competition.name;
+  return 'Chabuka';
+}
+
 export default function OnboardingPage() {
-  const { user, refreshProfile, signOut } = useAuth();
+  const { user, session, refreshProfile, signOut } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<SetupMode>('wizard');
+  // Came from an invite (or a staff, parent or family link): one short step, then straight to it.
+  const [pendingCode] = useState(() => peekPendingInvite(user));
+  const [pendingNext] = useState(() => peekPendingNext(user));
+  const [invite, setInvite] = useState<InvitePreview | null>(null);
+  const [fullSetup, setFullSetup] = useState(false);
+  useEffect(() => {
+    if (!pendingCode) return;
+    fetchInvitePreview(pendingCode)
+      .then((p) => {
+        if (!p.valid) return;
+        setInvite(p);
+        if (p.sportId) setPicked((cur) => (cur.length ? cur : [p.sportId as string]));
+        if (p.area) setArea((cur) => cur || (p.area as string));
+      })
+      .catch(() => undefined);
+  }, [pendingCode]);
+  const quick = !fullSetup && (!!invite || (!pendingCode && !!pendingNext));
   const [sports, setSports] = useState<Sport[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -64,10 +93,6 @@ export default function OnboardingPage() {
     setError(null);
     if (step === 0 && (!name.trim() || !area.trim())) {
       setError('Add your name and area to continue.');
-      return;
-    }
-    if (step === 1 && picked.length === 0) {
-      setError('Pick at least one sport to continue.');
       return;
     }
     setStep((s) => Math.min(2, s + 1));
@@ -153,21 +178,19 @@ export default function OnboardingPage() {
         photo_url: parsed.data.photoUrl ?? null,
       });
       if (pErr) throw pErr;
-      const { error: dErr } = await supabase.from('user_sports').delete().eq('user_id', user.id);
-      if (dErr) throw dErr;
-      const rows = parsed.data.sportIds.map((sport_id) => ({
-        user_id: user.id,
-        sport_id,
-        level: parsed.data.level,
-      }));
-      const { error: iErr } = await supabase.from('user_sports').insert(rows);
-      if (iErr) throw iErr;
+      if (parsed.data.sportIds.length) {
+        const { error: dErr } = await supabase.from('user_sports').delete().eq('user_id', user.id);
+        if (dErr) throw dErr;
+        const rows = parsed.data.sportIds.map((sport_id) => ({
+          user_id: user.id,
+          sport_id,
+          level: parsed.data.level,
+        }));
+        const { error: iErr } = await supabase.from('user_sports').insert(rows);
+        if (iErr) throw iErr;
+      }
       await refreshProfile();
-      // Back to what brought them here: an invite (a circle, game or team) or the page they were trying to open.
-      const pending = peekPendingInvite();
-      const from = readStashedFrom();
-      if (from) clearStashedFrom();
-      navigate(pending ? `/i/${encodeURIComponent(pending)}` : from && from.startsWith('/') && !from.startsWith('/onboarding') ? from : '/', { replace: true });
+      await afterSetup();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save your profile.');
     } finally {
@@ -175,7 +198,107 @@ export default function OnboardingPage() {
     }
   };
 
+  /**
+   * Back to what brought them here. An invite is claimed straight away (no second tap) and they land on the game,
+   * circle, team, club or competition; a staff, parent or family link reopens; otherwise the page they wanted, or Today.
+   */
+  const afterSetup = async () => {
+    const code = peekPendingInvite(user);
+    const token = session?.access_token;
+    if (code && token) {
+      try {
+        const out = await claimInviteLinkAction(code, token);
+        clearPendingInvite();
+        const { path, notice } = afterClaimPath(out);
+        navigate(path, { replace: true, state: notice ? { inviteNotice: notice } : undefined });
+        return;
+      } catch {
+        // Expired or revoked since: the invite page says why.
+        navigate(`/i/${encodeURIComponent(code)}`, { replace: true });
+        return;
+      }
+    }
+    const next = peekPendingNext(user);
+    if (next) {
+      clearPendingInvite();
+      navigate(next, { replace: true });
+      return;
+    }
+    const from = readStashedFrom();
+    if (from) clearStashedFrom();
+    navigate(from && from.startsWith('/') && !from.startsWith('/onboarding') ? from : '/', { replace: true });
+  };
+
   const firstSport = sports.find((s) => s.id === picked[0])?.name ?? null;
+
+  if (quick) {
+    const target = invite ? inviteTarget(invite) : null;
+    const inviteSport = invite?.sportId ? sports.find((s) => s.id === invite.sportId) ?? null : null;
+    const cta = !invite
+      ? 'Continue'
+      : invite.kind === 'competition'
+        ? 'Continue to enter your team'
+        : invite.kind === 'team' && invite.team?.captainClaim
+          ? `Take over ${target}`
+          : `Join ${target}`;
+    return (
+      <div className="min-h-dvh bg-bg pb-10">
+        <div className="relative flex h-40 items-end bg-cover bg-center" style={{ backgroundImage: `url(${sportBackdrop(inviteSport?.name ?? null)})` }}>
+          <div className="absolute inset-0 bg-black/45" aria-hidden="true" />
+          <div className="relative mx-auto w-full max-w-[480px] px-4 pb-5 text-white">
+            <span className="mb-2 inline-flex items-center gap-2 text-[15px] font-extrabold tracking-[-0.02em]">
+              <LogoMark size={24} /> Chabuka
+            </span>
+            <h1 className="m-0 text-white">{target ? `One step, then you're in ${target}` : 'One step, then back to your link'}</h1>
+          </div>
+        </div>
+        <form
+          className="mx-auto flex max-w-[480px] flex-col gap-4 px-4 pt-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!name.trim() || !area.trim()) {
+              setError('Add your name and area to continue.');
+              return;
+            }
+            void submit(e);
+          }}
+        >
+          <Card className="flex flex-col gap-3 p-4">
+            <label className="field">
+              Your name
+              <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" maxLength={80} autoComplete="name" />
+            </label>
+            <label className="field">
+              Your area
+              <input className="input" value={area} onChange={(e) => setArea(e.target.value)} placeholder="e.g. Woodlands" maxLength={80} />
+            </label>
+            {inviteSport ? (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[13px] font-semibold">You play</span>
+                <div className="flex flex-wrap gap-2">
+                  <Chip on={picked.includes(inviteSport.id)} onClick={() => toggleSport(inviteSport.id)}>
+                    {sportLabel(inviteSport.name)}
+                  </Chip>
+                </div>
+                <span className="text-[12px] text-muted">Add more sports later in Settings.</span>
+              </div>
+            ) : null}
+          </Card>
+          {warning ? <p className="hint">{warning}</p> : null}
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
+          <Button type="submit" variant="primary" size="lg" block disabled={busy}>
+            {busy ? 'One moment…' : cta}
+          </Button>
+          <button className="btn btn-ghost" type="button" onClick={() => setFullSetup(true)}>
+            Set up my full profile instead
+          </button>
+          <button className="btn btn-ghost" type="button" onClick={() => void signOut()}>
+            Use a different account
+          </button>
+        </form>
+      </div>
+    );
+  }
   const STEP_NAMES = ['You', 'Your sports', 'Finish'];
 
   return (
@@ -272,6 +395,7 @@ export default function OnboardingPage() {
         {step === 1 ? (
           <>
             <h2>What do you play?</h2>
+            <p className="muted">Optional. You can pick these later in Settings.</p>
             <div className="field">
               <span>My sports</span>
               <div className="chips">
@@ -345,7 +469,7 @@ export default function OnboardingPage() {
         <OnboardingChat
           onDone={async () => {
             await refreshProfile();
-            navigate('/', { replace: true });
+            await afterSetup();
           }}
         />
       </div>

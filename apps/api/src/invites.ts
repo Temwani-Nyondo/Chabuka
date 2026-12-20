@@ -6,12 +6,15 @@
 // - claimInvite: claiming as a signed-in player. Game links join the game, team links join the team, and the first
 //   link a player ever uses records who brought them (profiles.invited_by). Old single-use team links still work.
 // - circleInviteLink: a circle's link for WhatsApp; claiming it joins the circle under the circle's own rules.
+// - groupInviteLink: one reusable link per person for a team, a club (optionally straight into one of its teams) or a
+//   competition ("enter your team"). captainClaimLink: the single-use hand-over link for a team an organiser added.
 // - inviteToMatch: nudge one of your circles or teams about a game you're in (once per game per audience).
 //
 // Writes use the service client: invite rows belong to their creator under RLS, so a claimer can't update them.
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { inviteCodeSchema, inviteToMatchSchema, shareLinkSchema, type InvitePreview } from '@chabuka/shared';
+import { groupLinkSchema, inviteCodeSchema, inviteToMatchSchema, shareLinkSchema, type InvitePreview } from '@chabuka/shared';
 import { ActionError, joinCircle, joinMatch, notifyUsers } from './actions.js';
+import { isMinor } from './guardians.js';
 
 type Deps = { now?: Date };
 
@@ -21,6 +24,10 @@ interface LinkRow {
   team_id: string | null;
   match_id: string | null;
   circle_id?: string | null;
+  org_id?: string | null;
+  org_team_id?: string | null;
+  competition_id?: string | null;
+  captain_claim?: boolean | null;
   multi_use: boolean | null;
   use_count: number | null;
   expires_at: string | null;
@@ -110,7 +117,7 @@ export async function shareLink(svc: SupabaseClient, userId: string, raw: unknow
   }
   const live = async () => {
     const base = svc.from('invite_links').select('*').eq('created_by', userId).eq('multi_use', true).is('revoked_at', null);
-    const { data } = await (input.matchId ? base.eq('match_id', input.matchId) : base.is('match_id', null).is('team_id', null).is('circle_id', null)).maybeSingle();
+    const { data } = await (input.matchId ? base.eq('match_id', input.matchId) : base.is('match_id', null).is('team_id', null).is('circle_id', null).is('org_id', null).is('competition_id', null)).maybeSingle();
     return data as LinkRow | null;
   };
   const existing = await live();
@@ -159,6 +166,8 @@ export async function invitePreview(svc: SupabaseClient, code: string, deps: Dep
         circle.sport_id ? svc.from('sports').select('name').eq('id', circle.sport_id).maybeSingle() : Promise.resolve({ data: null }),
         svc.from('matches').select('id').eq('circle_id', circle.id).gt('starts_at', now.toISOString()),
       ]);
+      base.sportId = circle.sport_id;
+      base.area = circle.area;
       base.circle = {
         id: circle.id,
         name: circle.name,
@@ -178,15 +187,82 @@ export async function invitePreview(svc: SupabaseClient, code: string, deps: Dep
     }
   }
   if (row.team_id) {
-    const { data: t } = await svc.from('teams').select('id,name').eq('id', row.team_id).maybeSingle();
     base.kind = 'team';
-    base.team = (t as { id: string; name: string } | null) ?? null;
+    base.team = await teamPreview(svc, row.team_id);
+    if (base.team) {
+      base.sportId = (await teamSportId(svc, row.team_id)) ?? null;
+      if (row.captain_claim) {
+        base.team.captainClaim = true;
+        if (row.competition_id) {
+          const { data: comp } = await svc.from('competitions').select('id,name').eq('id', row.competition_id).maybeSingle();
+          base.team.competition = (comp as { id: string; name: string } | null) ?? null;
+        }
+      }
+    }
+  }
+  if (row.org_id) {
+    const { data: o } = await svc.from('organisations').select('id,name,kind,area,logo_url,review_status').eq('id', row.org_id).maybeSingle();
+    const org = o as { id: string; name: string; kind: string; area: string | null; logo_url: string | null; review_status: string } | null;
+    base.kind = 'club';
+    if (!org || org.review_status === 'rejected') {
+      base.club = null;
+      base.valid = false;
+      base.reason = 'revoked';
+    } else {
+      let team: { id: string; name: string } | null = null;
+      if (row.org_team_id) {
+        const { data: t } = await svc.from('teams').select('id,name,sport_id').eq('id', row.org_team_id).maybeSingle();
+        const tr = t as { id: string; name: string; sport_id: string } | null;
+        if (tr) {
+          team = { id: tr.id, name: tr.name };
+          base.sportId = tr.sport_id;
+        }
+      }
+      base.club = { id: org.id, name: org.name, kind: org.kind, area: org.area, logoUrl: org.logo_url, pending: org.review_status !== 'approved', team };
+      base.area = org.area;
+    }
+  }
+  if (row.competition_id && !row.captain_claim) {
+    const { data: cr } = await svc.from('competitions').select('*').eq('id', row.competition_id).maybeSingle();
+    const comp = cr as { id: string; name: string; kind: string; sport_id: string; starts_on: string | null; ends_on: string | null; area: string | null; max_entries: number; status: string; team_entry_fee?: number | string | null; fee_currency?: string | null } | null;
+    base.kind = 'competition';
+    if (!comp) {
+      base.competition = null;
+    } else {
+      const [{ data: sp }, { data: ent }] = await Promise.all([
+        svc.from('sports').select('name').eq('id', comp.sport_id).maybeSingle(),
+        svc.from('competition_entries').select('status').eq('competition_id', comp.id),
+      ]);
+      const taken = ((ent ?? []) as { status: string }[]).filter((e) => ['approved', 'pending', 'registered'].includes(e.status)).length;
+      const fee = Number(comp.team_entry_fee ?? 0);
+      base.competition = {
+        id: comp.id,
+        name: comp.name,
+        sport: (sp as { name?: string } | null)?.name ?? null,
+        kind: comp.kind,
+        startsOn: comp.starts_on,
+        endsOn: comp.ends_on,
+        area: comp.area,
+        entryFee: fee > 0 ? fee : null,
+        feeCurrency: fee > 0 ? comp.fee_currency ?? 'ZMW' : null,
+        spotsLeft: Math.max(0, comp.max_entries - taken),
+        maxEntries: comp.max_entries,
+      };
+      base.sportId = comp.sport_id;
+      base.area = comp.area;
+      if (comp.status !== 'registration') {
+        base.valid = false;
+        base.reason = 'expired';
+      }
+    }
   }
   if (row.match_id) {
     const { data: m } = await svc.from('matches').select('*').eq('id', row.match_id).maybeSingle();
     base.kind = 'match';
     const match = m as MatchRow | null;
     if (match) {
+      base.sportId = match.sport_id;
+      base.area = match.area;
       const { data: s } = await svc.from('sports').select('name').eq('id', match.sport_id).maybeSingle();
       base.game = {
         id: match.id,
@@ -243,9 +319,32 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
     if (firstTime) await svc.from('profiles').update({ invited_by: row.created_by }).eq('id', userId).is('invited_by', null);
     const { data: meName } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
     const name = ((meName as { name?: string | null } | null)?.name ?? '').trim().split(/\s+/)[0] || 'Someone';
-    if (!row.match_id && !row.team_id && !row.circle_id && firstTime) {
+    if (!row.match_id && !row.team_id && !row.circle_id && !row.org_id && !row.competition_id && firstTime) {
       await notifyUsers([row.created_by], 'invite_joined', { name });
     }
+  }
+
+  if (row.captain_claim && row.team_id) {
+    if (own) return { state: 'claimed', teamId: row.team_id, matchId: null, circleId: null, orgId: null, competitionId: row.competition_id ?? null, joined: null, joinError: null };
+    return await takeOverTeam(svc, userId, row, now);
+  }
+
+  if (row.org_id && !own) {
+    if (await isMinor(svc, userId, now)) {
+      return { state: 'claimed', teamId: null, matchId: null, circleId: null, orgId: row.org_id, competitionId: null, joined: null, joinError: 'Under-18s join a club through a parent or guardian, or the club adds them.' };
+    }
+    const { addClubMember, clubLinkTarget } = await import('./orgs.js');
+    try {
+      await clubLinkTarget(svc, row.org_id);
+      await addClubMember(svc, row.org_id, userId, row.org_team_id ?? null);
+      const { data: staff } = await svc.from('org_staff').select('user_id').eq('org_id', row.org_id).in('role', ['director', 'admin']);
+      const { data: meName } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
+      const first = ((meName as { name?: string | null } | null)?.name ?? '').trim().split(/\s+/)[0] || 'Someone';
+      await notifyUsers(((staff ?? []) as { user_id: string }[]).map((x) => x.user_id), 'club_member_joined', { orgId: row.org_id, name: first });
+    } catch (err) {
+      return { state: 'claimed', teamId: null, matchId: null, circleId: null, orgId: row.org_id, competitionId: null, joined: null, joinError: err instanceof ActionError ? err.message : 'Could not add you to the club.' };
+    }
+    return { state: 'claimed', teamId: row.org_team_id ?? null, matchId: null, circleId: null, orgId: row.org_id, competitionId: null, joined: 'joined', joinError: null };
   }
 
   if (row.team_id && !own) {
@@ -275,7 +374,149 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
       joinError = err instanceof ActionError ? err.message : 'Could not add you to the game.';
     }
   }
-  return { state: 'claimed', teamId: row.team_id, matchId: row.match_id, circleId: row.circle_id ?? null, joined, joinError };
+  return { state: 'claimed', teamId: row.team_id, matchId: row.match_id, circleId: row.circle_id ?? null, orgId: row.org_id ?? null, competitionId: row.competition_id ?? null, joined, joinError };
+}
+
+/** The organiser added this team; whoever claims the hand-over link becomes its owner and captain. */
+async function takeOverTeam(svc: SupabaseClient, userId: string, row: LinkRow, now: Date) {
+  const teamId = row.team_id as string;
+  const { data: claimed } = await svc
+    .from('invite_links')
+    .update({ claimed_by: userId, claimed_at: now.toISOString() })
+    .eq('code', row.code)
+    .is('claimed_by', null)
+    .select('code')
+    .maybeSingle();
+  // The single-use bookkeeping in claimInvite may already have marked it as this person's: read it again.
+  const fresh = claimed ? null : await loadLink(svc, row.code);
+  if (!claimed && fresh?.claimed_by !== userId) throw new ActionError(409, 'Someone has already taken over this team.');
+  const { data: members } = await svc.from('team_members').select('user_id,role').eq('team_id', teamId);
+  const others = ((members ?? []) as { user_id: string; role: string }[]).filter((m) => m.user_id !== userId && m.role === 'owner');
+  if (others.length) throw new ActionError(409, 'This team already has a captain.');
+  const { error } = await svc.from('team_members').upsert({ team_id: teamId, user_id: userId, role: 'owner' }, { onConflict: 'team_id,user_id' });
+  if (error) throw new ActionError(500, 'Could not hand the team over. Try again.');
+  await svc.from('teams').update({ created_by: userId }).eq('id', teamId);
+  const { syncNewTeamMember } = await import('./circles.js');
+  await syncNewTeamMember(svc, teamId, userId);
+  const { data: t } = await svc.from('teams').select('name').eq('id', teamId).maybeSingle();
+  const { data: meName } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
+  const first = ((meName as { name?: string | null } | null)?.name ?? '').trim().split(/\s+/)[0] || 'Someone';
+  await notifyUsers([row.created_by], 'captain_claimed', { teamId, teamName: (t as { name?: string } | null)?.name ?? 'your team', name: first, competitionId: row.competition_id ?? null });
+  return { state: 'claimed', teamId, matchId: null, circleId: null, orgId: null, competitionId: row.competition_id ?? null, joined: 'captain', joinError: null };
+}
+
+async function teamSportId(svc: SupabaseClient, teamId: string): Promise<string | null> {
+  const { data } = await svc.from('teams').select('sport_id').eq('id', teamId).maybeSingle();
+  return (data as { sport_id?: string } | null)?.sport_id ?? null;
+}
+
+/** What a team link shows: its sport, kit, size and captain's first name. */
+async function teamPreview(svc: SupabaseClient, teamId: string): Promise<NonNullable<InvitePreview['team']> | null> {
+  const { data: t } = await svc.from('teams').select('id,name,sport_id,kit_colour,logo_url').eq('id', teamId).maybeSingle();
+  const team = t as { id: string; name: string; sport_id: string; kit_colour?: string | null; logo_url: string | null } | null;
+  if (!team) return null;
+  const [{ data: sp }, { data: members }] = await Promise.all([
+    svc.from('sports').select('name').eq('id', team.sport_id).maybeSingle(),
+    svc.from('team_members').select('user_id,role').eq('team_id', team.id),
+  ]);
+  const rows = (members ?? []) as { user_id: string; role: string }[];
+  const lead = rows.find((m) => m.role === 'captain') ?? rows.find((m) => m.role === 'owner');
+  let captain: string | null = null;
+  if (lead) {
+    const { data: p } = await svc.from('profiles').select('name').eq('id', lead.user_id).maybeSingle();
+    captain = ((p as { name?: string | null } | null)?.name ?? '').trim().split(/\s+/)[0] || null;
+  }
+  return { id: team.id, name: team.name, sport: (sp as { name?: string } | null)?.name ?? null, kitColour: team.kit_colour ?? null, logoUrl: team.logo_url, members: rows.length, captain };
+}
+
+/**
+ * One reusable link per person for a team (any member), a club (its directors and admins; clubs and academies only,
+ * optionally straight into one of its teams) or a competition (its organisers, while entries are open).
+ */
+export async function groupInviteLink(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = groupLinkSchema.parse(raw ?? {});
+  let target: Record<string, string | null>;
+  let text: (url: string) => string;
+  if (input.teamId) {
+    const { data: t } = await svc.from('teams').select('id,name').eq('id', input.teamId).maybeSingle();
+    const team = t as { id: string; name: string } | null;
+    if (!team) throw new ActionError(404, 'Team not found.');
+    const { data: m } = await svc.from('team_members').select('role').eq('team_id', team.id).eq('user_id', userId).maybeSingle();
+    if (!m) throw new ActionError(403, 'Join the team to invite people.');
+    target = { team_id: team.id };
+    text = (url) => `Join ${team.name} on Chabuka. ${url}`;
+  } else if (input.orgId) {
+    const { requireStaff, clubLinkTarget } = await import('./orgs.js');
+    await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
+    const org = await clubLinkTarget(svc, input.orgId);
+    let teamName: string | null = null;
+    if (input.orgTeamId) {
+      const { data: t } = await svc.from('teams').select('id,name,org_id').eq('id', input.orgTeamId).maybeSingle();
+      const team = t as { id: string; name: string; org_id: string | null } | null;
+      if (!team || team.org_id !== org.id) throw new ActionError(404, 'That team is not part of this club.');
+      teamName = team.name;
+    }
+    target = { org_id: org.id, org_team_id: input.orgTeamId ?? null };
+    text = (url) => `Join ${teamName ? `${teamName} at ` : ''}${org.name} on Chabuka. ${url}`;
+  } else {
+    const competitionId = input.competitionId as string;
+    const { data: cr } = await svc.from('competitions').select('id,name,kind,status,organiser_id,org_id').eq('id', competitionId).maybeSingle();
+    const comp = cr as { id: string; name: string; kind: string; status: string; organiser_id: string; org_id: string | null } | null;
+    if (!comp) throw new ActionError(404, 'Competition not found.');
+    const { isEventAdmin } = await import('./competitions.js');
+    if (!(await isEventAdmin(svc, comp, userId))) throw new ActionError(403, 'Only the organiser can invite teams.');
+    if (comp.kind !== 'tournament' && comp.kind !== 'league') throw new ActionError(409, 'Captains are invited to leagues and tournaments.');
+    if (comp.status !== 'registration') throw new ActionError(409, 'Entries are closed.');
+    target = { competition_id: comp.id };
+    text = (url) => `Enter your team in ${comp.name} on Chabuka. ${url}`;
+  }
+  const live = async () => {
+    let q = svc.from('invite_links').select('*').eq('created_by', userId).eq('multi_use', true).is('revoked_at', null);
+    for (const [k, v] of Object.entries(target)) q = v === null ? q.is(k, null) : q.eq(k, v);
+    if (!target['team_id']) q = q.is('team_id', null);
+    return ((await q.maybeSingle()).data as LinkRow | null) ?? null;
+  };
+  let row = await live();
+  if (!row) {
+    const { data, error } = await svc.from('invite_links').insert({ code: mintCode(), created_by: userId, multi_use: true, ...target }).select('*').single();
+    row = error ? await live() : (data as LinkRow);
+    if (!row) throw new ActionError(500, 'Could not make the link. Try again.');
+  }
+  const url = inviteUrl(row.code);
+  return { code: row.code, url, text: text(url), uses: row.use_count ?? 0 };
+}
+
+/** A team's captains turn off every reusable link to it (new ones can be made after). */
+export async function revokeTeamLinks(svc: SupabaseClient, userId: string, raw: unknown) {
+  const teamId = String((raw as { teamId?: unknown } | null)?.teamId ?? '');
+  const { data: m } = await svc.from('team_members').select('role').eq('team_id', teamId).eq('user_id', userId).maybeSingle();
+  const role = (m as { role?: string } | null)?.role;
+  if (role !== 'owner' && role !== 'captain') throw new ActionError(403, 'Only the captains can do that.');
+  await svc.from('invite_links').update({ revoked_at: new Date().toISOString() }).eq('team_id', teamId).eq('multi_use', true).is('revoked_at', null);
+  return { state: 'revoked' };
+}
+
+/** The open hand-over link for a team an organiser added (made once, reused until someone claims it). */
+export async function captainClaimLink(svc: SupabaseClient, organiserId: string, teamId: string, competitionId: string) {
+  const { data: open } = await svc
+    .from('invite_links')
+    .select('code')
+    .eq('team_id', teamId)
+    .eq('captain_claim', true)
+    .is('revoked_at', null)
+    .is('claimed_by', null)
+    .maybeSingle();
+  let code = (open as { code?: string } | null)?.code ?? null;
+  if (!code) {
+    const { data, error } = await svc
+      .from('invite_links')
+      .insert({ code: mintCode(), created_by: organiserId, team_id: teamId, competition_id: competitionId, captain_claim: true, multi_use: false })
+      .select('code')
+      .single();
+    if (error || !data) throw new ActionError(500, 'Could not make the captain link. Try again.');
+    code = (data as { code: string }).code;
+  }
+  return { code, url: inviteUrl(code) };
 }
 
 /** Tell one of your circles or teams about a game you're in. Once per game per circle/team. */

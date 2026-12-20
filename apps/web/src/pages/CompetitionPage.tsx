@@ -7,8 +7,10 @@ import {
   ChevronLeft,
   Globe,
   HandHeart,
+  MessageCircle,
   MapPin,
   Phone,
+  Plus,
   ScrollText,
   Share2,
   Shirt as ShirtIcon,
@@ -18,7 +20,8 @@ import {
 import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SPONSOR_TIER_LABELS, roundName } from '@chabuka/shared';
 import type { Fixture } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
-import { followCompetitionAction, runAction } from '../lib/api';
+import { addEntryTeamAction, captainLinksAction, followCompetitionAction, groupInviteLinkAction, runAction } from '../lib/api';
+import LinkShare from '../components/LinkShare';
 import SpectatorTickets from '../components/SpectatorTickets';
 import Fundraising from '../components/Fundraising';
 import Sponsorship from '../components/Sponsorship';
@@ -39,7 +42,7 @@ import {
   registrationToInput,
 } from '../components/CompetitionForms';
 import type { EventDetails, RegistrationSettings } from '../components/CompetitionForms';
-import { Badge, Button, ButtonLink, Card, Crest, EmptyState, ErrorNote, Section, Segmented, Sheet, Skeleton, cx } from '../components/ui';
+import { Badge, Button, ButtonLink, Card, Crest, EmptyState, ErrorNote, Section, Segmented, Sheet, Skeleton, buttonClass, cx } from '../components/ui';
 import PublishToCircle from '../components/PublishToCircle';
 
 type Tab = 'overview' | 'table' | 'fixtures' | 'teams' | 'news' | 'manage';
@@ -817,6 +820,9 @@ function Manage({
 
   return (
     <div className="flex flex-col gap-5">
+      {c.status === 'registration' && token && (c.kind === 'league' || c.kind === 'tournament') ? (
+        <TeamsAndCaptains competitionId={c.id} name={c.name} token={token} full={approved >= c.max_entries} onChanged={reload} />
+      ) : null}
       <Section title="Next step">
         <Card className="flex flex-col gap-3 p-3.5">
           {c.status === 'registration' ? (
@@ -1067,6 +1073,95 @@ function Manage({
         <SponsorManager competitionId={c.id} sponsors={view.sponsors} onChanged={() => void reload()} />
       </Sheet>
     </div>
+  );
+}
+
+/**
+ * Getting teams in, the grassroots way: the organiser types in the teams they already have on paper (each gets a
+ * hand-over link for its captain), and shares one "enter your team" link for the rest.
+ */
+function TeamsAndCaptains({ competitionId, name, token, full, onChanged }: { competitionId: string; name: string; token: string; full: boolean; onChanged: () => Promise<void> }) {
+  const [waiting, setWaiting] = useState<{ teamId: string; name: string; url: string }[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [teamName, setTeamName] = useState('');
+  const [area, setArea] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    captainLinksAction(competitionId, token).then((r) => setWaiting(r.teams)).catch(() => setWaiting([]));
+  }, [competitionId, token]);
+  useEffect(load, [load]);
+
+  const add = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await addEntryTeamAction({ competitionId, name: teamName.trim(), ...(area.trim() ? { area: area.trim() } : {}) }, token);
+      setTeamName('');
+      setArea('');
+      load();
+      await onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not add the team.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Section title="Get teams in">
+      <Card className="flex flex-col gap-3 p-3.5">
+        <div className="flex flex-col gap-1.5">
+          <strong className="text-[15px]">Invite captains</strong>
+          <p className="m-0 text-[13px] text-muted">One link for your captains&apos; WhatsApp group. Each captain signs up, makes their team if it isn&apos;t on Chabuka yet, and enters it.</p>
+          <LinkShare deps={competitionId} load={() => groupInviteLinkAction({ competitionId }, token)} whatsappLabel="Invite captains on WhatsApp" />
+        </div>
+        <div className="flex flex-col gap-2 border-t border-line pt-3">
+          <strong className="text-[15px]">Add teams yourself</strong>
+          <p className="m-0 text-[13px] text-muted">Have the team list already? Add each team here. It is in straight away, and you send its captain a link to take it over.</p>
+          {adding ? (
+            <div className="flex flex-col gap-2">
+              <input className={fieldCls} value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder="Team name, e.g. Matero Stars" maxLength={80} aria-label="Team name" />
+              <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Area (optional)" maxLength={80} aria-label="Area" />
+              {error ? <ErrorNote>{error}</ErrorNote> : null}
+              <div className="flex gap-2">
+                <Button variant="primary" disabled={busy || full || teamName.trim().length < 2} onClick={() => void add()}>
+                  {busy ? 'Adding…' : 'Add team'}
+                </Button>
+                <Button variant="ghost" onClick={() => setAdding(false)}>Done</Button>
+              </div>
+              {full ? <p className="m-0 text-[13px] text-muted">The competition is full. Raise the team limit in Edit details to add more.</p> : null}
+            </div>
+          ) : (
+            <Button className="self-start" icon={<Plus size={15} />} disabled={full} onClick={() => setAdding(true)}>
+              Add a team
+            </Button>
+          )}
+        </div>
+        {waiting.length ? (
+          <div className="flex flex-col gap-2 border-t border-line pt-3">
+            <strong className="text-[15px]">Waiting for a captain ({waiting.length})</strong>
+            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+              {waiting.map((w) => (
+                <li key={w.teamId} className="flex flex-wrap items-center gap-2 text-[14px]">
+                  <span className="min-w-0 flex-1 font-semibold">{w.name}</span>
+                  <a
+                    className={`${buttonClass('secondary', 'sm')} no-underline`}
+                    href={`https://wa.me/?text=${encodeURIComponent(`You're captain of ${w.name} in ${name}. Take the team over on Chabuka: ${w.url}`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <MessageCircle size={14} aria-hidden="true" /> Send captain link
+                  </a>
+                </li>
+              ))}
+            </ul>
+            <p className="m-0 text-[13px] text-muted">Each link works once. Until a captain takes over, you report that team&apos;s results.</p>
+          </div>
+        ) : null}
+      </Card>
+    </Section>
   );
 }
 

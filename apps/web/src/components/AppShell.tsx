@@ -21,6 +21,7 @@ import {
   Users,
   Volleyball,
   LogOut,
+  CalendarRange,
 } from 'lucide-react';
 import CreateMatchForm from './CreateMatchForm';
 import CreateTeamForm from './CreateTeamForm';
@@ -50,6 +51,22 @@ const TABS = [
 
 function isOn(pathname: string, prefixes: readonly string[]): boolean {
   return prefixes.some((p) => pathname.startsWith(p));
+}
+
+/** After an invite: why it didn't fully go through ("This game is full."), or what to do next as a new captain. */
+function InviteNotice() {
+  const location = useLocation();
+  const text = (location.state as { inviteNotice?: string } | null)?.inviteNotice ?? null;
+  const [hidden, setHidden] = useState<string | null>(null);
+  if (!text || hidden === location.key) return null;
+  return (
+    <div className="mx-auto mt-3 flex max-w-[720px] items-start gap-3 rounded-2xl border border-line bg-hl px-4 py-3 text-[14px] text-hl-text" role="status">
+      <span className="flex-1">{text}</span>
+      <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-[13px] font-bold text-hl-text" onClick={() => setHidden(location.key)}>
+        OK
+      </button>
+    </div>
+  );
 }
 
 export default function AppShell() {
@@ -189,6 +206,7 @@ export default function AppShell() {
 
         <main className={cx(detail ? 'pb-28' : 'pb-28 lg:pb-12')}>
           {/* A screen that loads on first open shows this inside the frame; the navigation stays put. */}
+          <InviteNotice />
           <Suspense fallback={<div className="px-4 py-6 text-[14px] text-muted">Loading…</div>}>
             <Outlet />
           </Suspense>
@@ -234,7 +252,8 @@ export default function AppShell() {
               <CreateItem icon={<CircleDot size={20} />} title="Pool and billiards" sub="Challenge a player or run a tournament, with rankings" onClick={() => go('/pool')} />
           <CreateItem icon={<Flag size={20} />} title="Organise a golf day" sub="Flights, tee times, live Stableford or stroke play scores" onClick={() => go('/golf/new')} />
               <CreateItem icon={<Users size={20} />} title="Start a circle" sub="The community for a sport in your area" onClick={() => go('/circles?create=1')} />
-              <CreateItem icon={<Building size={20} />} title="Start a club, school or academy" sub="Staff, rosters and teams, with a circle for each sport" onClick={() => go('/orgs?create=1')} />
+              <CreateItem icon={<Building size={20} />} title="Start a club, school or academy" sub="Teams, coaches and players. One link for your club's WhatsApp group" onClick={() => go('/orgs?create=1')} />
+              <CreateItem icon={<CalendarRange size={20} />} title="Run a schools or association league" sub="A season across many schools or clubs: zones, fees, qualifiers" onClick={() => go('/seasons')} />
             </CreateGroup>
             <CreateGroup label="Venue">
               <CreateItem icon={<Building size={20} />} title="List a venue" sub="Publish slots and take bookings" onClick={() => go('/venues/dashboard')} />

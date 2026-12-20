@@ -1377,10 +1377,31 @@ app.post('/api/family/children/:id/actions/:name', async (req, res) => {
     sendError(res, err, 'act for child');
   }
 });
+/**
+ * A child's first name is shown on parent and family links only to someone signed in: a link opened signed out (a
+ * forwarded message, a preview bot) shows the school or the sender, not the child.
+ */
+async function signedInViewer(req: express.Request): Promise<boolean> {
+  const token = /^Bearer\s+(.+)$/.exec(req.header('authorization') ?? '')?.[1];
+  if (!token) return false;
+  try {
+    const { data, error } = await createUserClient(token).auth.getUser(token);
+    return !error && !!data.user;
+  } catch {
+    return false;
+  }
+}
+function withoutChildName<T extends Record<string, unknown>>(preview: T, signedIn: boolean): T {
+  if (signedIn) return preview;
+  const { childFirstName: _hidden, ...rest } = preview;
+  return rest as T;
+}
+
 app.get('/api/family/join/:code', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
-    res.json(await guardians.guardianInvitePreview(createServiceClient(), String(req.params['code']).slice(0, 40)));
+    const preview = await guardians.guardianInvitePreview(createServiceClient(), String(req.params['code']).slice(0, 40));
+    res.json(withoutChildName(preview as Record<string, unknown>, await signedInViewer(req)));
   } catch (err) {
     sendError(res, err, 'guardian invite preview');
   }
@@ -1469,7 +1490,8 @@ app.get('/api/orgs/join/:code', async (req, res) => {
 app.get('/api/orgs/roster-claim/:code', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
-    res.json(await orgs.rosterClaimPreview(createServiceClient(), String(req.params['code']).slice(0, 40)));
+    const preview = await orgs.rosterClaimPreview(createServiceClient(), String(req.params['code']).slice(0, 40));
+    res.json(withoutChildName(preview as Record<string, unknown>, await signedInViewer(req)));
   } catch (err) {
     sendError(res, err, 'roster claim preview');
   }

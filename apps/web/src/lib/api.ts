@@ -347,6 +347,46 @@ export interface ClaimInviteResult {
   joined?: string | null;
   /** Why a game link couldn't add them (full, started, paid game...). */
   joinError?: string | null;
+  /** A club link: the club they joined. */
+  orgId?: string | null;
+  /** A competition link ("enter your team") or a captain hand-over link: the competition. */
+  competitionId?: string | null;
+}
+
+/** Where to go after claiming a link: the game, circle, team, club or competition it was for. */
+export function afterClaimPath(out: ClaimInviteResult): { path: string; notice?: string } {
+  const notice = out.joinError ?? undefined;
+  if (out.circleId) return { path: `/circles/${out.circleId}`, notice };
+  if (out.matchId) return { path: `/games/${out.matchId}`, notice };
+  if (out.joined === 'captain' && out.teamId) return { path: `/teams/${out.teamId}`, notice: 'You are the captain now. Invite your players with the WhatsApp button.' };
+  if (out.competitionId) return { path: `/competitions/${out.competitionId}/register`, notice };
+  if (out.teamId) return { path: `/teams/${out.teamId}`, notice };
+  if (out.orgId) return { path: `/o/${out.orgId}`, notice };
+  return { path: '/today', notice };
+}
+
+export interface GroupLinkResult {
+  code: string;
+  url: string;
+  text: string;
+  uses: number;
+}
+
+/** One reusable link per person for a team, a club (optionally into one of its teams) or a competition. */
+export function groupInviteLinkAction(input: { teamId?: string; orgId?: string; orgTeamId?: string; competitionId?: string }, accessToken: string): Promise<GroupLinkResult> {
+  return runAction('group_invite_link', input, accessToken);
+}
+
+export function revokeTeamLinksAction(teamId: string, accessToken: string): Promise<unknown> {
+  return runAction('revoke_team_links', { teamId }, accessToken);
+}
+
+export function addEntryTeamAction(input: { competitionId: string; name: string; area?: string }, accessToken: string): Promise<{ teamId: string; url: string; code: string }> {
+  return runAction('add_entry_team', input, accessToken);
+}
+
+export function captainLinksAction(competitionId: string, accessToken: string): Promise<{ teams: { teamId: string; name: string; url: string; code: string }[] }> {
+  return runAction('captain_links', { competitionId }, accessToken);
 }
 
 export function claimInviteLinkAction(code: string, accessToken: string): Promise<ClaimInviteResult> {

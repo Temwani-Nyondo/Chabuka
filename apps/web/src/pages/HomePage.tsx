@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useDataChanged } from '../lib/dataChanged';
 import { Link } from 'react-router-dom';
-import { CalendarDays, Radio, Shield, Ticket } from 'lucide-react';
+import { CalendarDays, Radio, Shield, Ticket, Trophy } from 'lucide-react';
 import GameCard, { NextGameHero, dayLabel, dayShort, seriesLine, sportLabel, timeLabel } from '../components/GameCard';
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
 import { requestCreate } from '../components/AppShell';
@@ -30,7 +30,7 @@ function greeting(): string {
 const longDate = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 
 export default function HomePage() {
-  const { user, profile, session } = useAuth();
+  const { user, profile, session, sportsCount } = useAuth();
   const token = session?.access_token;
   const firstName = profile?.name ? profile.name.split(' ')[0] : null;
   const [upcoming, setUpcoming] = useState<MatchListing[]>([]);
@@ -46,7 +46,7 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [pendingInvite, setPendingInvite] = useState<string | null>(null);
 
-  useEffect(() => setPendingInvite(peekPendingInvite()), []);
+  useEffect(() => setPendingInvite(peekPendingInvite(user)), [user]);
 
   const reload = useCallback(async () => {
     if (!user) return;
@@ -120,8 +120,25 @@ export default function HomePage() {
             <br />
             <span className="text-[13px] text-muted">Someone asked you to join them.</span>
           </span>
-          <ButtonLink to={`/invite/${encodeURIComponent(pendingInvite)}`} variant="primary" size="sm">
+          <ButtonLink to={`/i/${encodeURIComponent(pendingInvite)}`} variant="primary" size="sm">
             Open
+          </ButtonLink>
+        </Card>
+      ) : null}
+
+      {/* Sports are no longer asked before you're in: a short nudge until some are picked. */}
+      {sportsCount === 0 && !pendingInvite ? (
+        <Card className="flex items-center gap-3 p-3.5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
+            <Trophy size={20} />
+          </span>
+          <span className="flex-1">
+            <strong>Pick your sports</strong>
+            <br />
+            <span className="text-[13px] text-muted">So we can show you games and teams near you.</span>
+          </span>
+          <ButtonLink to="/you/settings#sports" variant="primary" size="sm">
+            Pick
           </ButtonLink>
         </Card>
       ) : null}

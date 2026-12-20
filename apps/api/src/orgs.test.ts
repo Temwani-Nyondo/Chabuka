@@ -212,9 +212,17 @@ describe('official circles and adult members', () => {
     return { ...w, orgId };
   }
 
+  it('a club still being checked can start with adults: adult teams and its circle, but no under-18 teams', async () => {
+    const w = await club();
+    await expect(o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Avondale FC Seniors', sportId: FOOTBALL })).resolves.toMatchObject({ teamId: expect.any(String) });
+    await expect(o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Avondale FC Juniors', sportId: FOOTBALL, categoryLabel: 'U14 Boys' })).rejects.toThrow(/Under-18 teams open once/);
+    await expect(o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: FOOTBALL })).resolves.toMatchObject({ circleId: expect.any(String) });
+    // Children's data still waits for the check.
+    await expect(o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Mwila Banda', birthDate: '2015-03-02', sex: 'female' }] }, { now: NOW })).rejects.toThrow(/still checking/);
+  });
+
   it('one official circle per sport, run by staff, with the club teams of that sport in it', async () => {
     const w = await club();
-    await expect(o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: FOOTBALL })).rejects.toThrow(/still checking/);
     w.t['organisations']!.get(w.orgId)!['review_status'] = 'approved';
     const { teamId: footballTeam } = await o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Avondale FC Seniors', sportId: FOOTBALL });
     const { teamId: netballTeam } = await o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Avondale Netball', sportId: SPORT });

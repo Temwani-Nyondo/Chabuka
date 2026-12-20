@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { FakeQuery } from './testing.js';
 import type { Row } from './testing.js';
 import {
+  addEntryTeam,
+  captainLinks,
   confirmResult,
   createCompetitionV2,
   createSeries,
@@ -46,6 +48,7 @@ function world(teams = 4) {
     match_ticketing: new Map(),
     match_series: new Map(),
     series_regulars: new Map(),
+    invite_links: new Map(),
   };
   const keys: Record<string, (r: Row) => string> = {
     competition_entries: (r) => `${String(r['competition_id'])}:${String(r['team_id'])}`,
@@ -55,6 +58,7 @@ function world(teams = 4) {
     series_regulars: (r) => `${String(r['series_id'])}:${String(r['user_id'])}`,
     follows: (r) => `${String(r['user_id'])}:${String(r['competition_id'])}`,
     user_follows: (r) => `${String(r['user_id'])}:${String(r['subject_type'])}:${String(r['subject_id'])}`,
+    invite_links: (r) => String(r['code']),
   };
   const client = {
     from(table: string) {
@@ -285,5 +289,39 @@ describe('weekly series', () => {
     expect(added.length).toBeGreaterThan(0);
     expect(t.matches!.get(added[0]!)?.['status']).toBe('full');
     await expect(skipOccurrence(client, STRANGER, { matchId: matchIds[1]! })).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('organiser adds teams', () => {
+  it('adds an approved team with no members and a reusable hand-over link', async () => {
+    const w = world(0);
+    const { competitionId } = await createCompetitionV2(w.client, ORG, { ...base, kind: 'league', format: 'round_robin', maxEntries: 2 } as never);
+    const out = await addEntryTeam(w.client, ORG, { competitionId, name: 'Matero Stars', area: 'Matero' });
+    expect(out.url).toMatch(/\/i\/CHB-/);
+    expect(w.t.teams!.get(out.teamId)).toMatchObject({ name: 'Matero Stars', sport_id: SPORT, created_by: ORG, area: 'Matero' });
+    expect(w.t.competition_entries!.get(`${competitionId}:${out.teamId}`)).toMatchObject({ status: 'approved' });
+    expect([...w.t.team_members!.values()].some((m) => m['team_id'] === out.teamId)).toBe(false);
+    expect(w.t.invite_links!.get(out.code)).toMatchObject({ captain_claim: true, team_id: out.teamId, competition_id: competitionId, multi_use: false });
+    // Asking again gives the same link.
+    const links = await captainLinks(w.client, ORG, competitionId);
+    expect(links.teams).toEqual([{ teamId: out.teamId, name: 'Matero Stars', code: out.code, url: out.url }]);
+  });
+
+  it('only the organiser can add, and not past the limit', async () => {
+    const w = world(0);
+    const { competitionId } = await createCompetitionV2(w.client, ORG, { ...base, format: 'round_robin', maxEntries: 2 } as never);
+    await expect(addEntryTeam(w.client, STRANGER, { competitionId, name: 'Gatecrashers' })).rejects.toMatchObject({ status: 403 });
+    await addEntryTeam(w.client, ORG, { competitionId, name: 'One' });
+    await addEntryTeam(w.client, ORG, { competitionId, name: 'Two' });
+    await expect(addEntryTeam(w.client, ORG, { competitionId, name: 'Three' })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('teams the organiser added play in the fixtures like any other', async () => {
+    const w = world(1);
+    const { competitionId } = await createCompetitionV2(w.client, ORG, { ...base, format: 'round_robin', requiresApproval: false } as never);
+    await registerTeam(w.client, captain(1), reg(1, competitionId));
+    await addEntryTeam(w.client, ORG, { competitionId, name: 'Paper team' });
+    const out = await generateFixtures(w.client, ORG, competitionId);
+    expect(out.fixtures).toBe(1);
   });
 });

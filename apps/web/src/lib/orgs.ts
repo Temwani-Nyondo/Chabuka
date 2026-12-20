@@ -106,8 +106,9 @@ export const setSquad = (token: string, teamId: string, add: string[], remove: s
 export const addTeamCoach = (token: string, teamId: string, staffUserId: string) => post('/api/orgs/teams/coach', token, { teamId, staffUserId }, 'Could not add the coach.');
 export const staffInvitePreview = (code: string) =>
   call<{ state: 'open' | 'used' | 'expired' | 'not_found'; orgName?: string; kind?: string; role?: string }>(`/api/orgs/join/${encodeURIComponent(code)}`, null);
-export const rosterClaimPreview = (code: string) =>
-  call<{ state: 'open' | 'used' | 'expired' | 'not_found'; orgName?: string; kind?: string; childFirstName?: string }>(`/api/orgs/roster-claim/${encodeURIComponent(code)}`, null);
+/** The child's first name comes back only when signed in (pass the token). */
+export const rosterClaimPreview = (code: string, token: string | null = null) =>
+  call<{ state: 'open' | 'used' | 'expired' | 'not_found'; orgName?: string; kind?: string; childFirstName?: string }>(`/api/orgs/roster-claim/${encodeURIComponent(code)}`, token);
 
 export const ORG_KIND_LABEL: Record<OrgKind, string> = {
   school: 'School',
