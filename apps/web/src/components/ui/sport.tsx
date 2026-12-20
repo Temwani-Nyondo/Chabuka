@@ -7,6 +7,9 @@ import { cx, kitColour } from './index';
 // Atmosphere photo for a sport (match centre, onboarding, lists). Decorative only:
 // never presented as a picture of a real venue.
 const BACKDROPS: [RegExp, string][] = [
+  [/snooker/i, '/sports/snooker.jpg'],
+  [/pool|billiard/i, '/sports/pool.jpg'],
+  [/golf/i, '/sports/golf.jpg'],
   [/futsal|5.?a.?side|five/i, '/sports/futsal.jpg'],
   [/football|soccer/i, '/sports/football.jpg'],
   [/basket/i, '/sports/basketball.jpg'],
@@ -20,6 +23,25 @@ const BACKDROPS: [RegExp, string][] = [
 export function sportBackdrop(name: string | null | undefined, format?: string | null): string {
   const key = `${format ?? ''} ${name ?? ''}`;
   return BACKDROPS.find(([re]) => re.test(key))?.[1] ?? '/brand/hero-pitch.jpg';
+}
+
+/** Each sport brings its own palette, from its playing surface. Kit colours lead on top of it; brand green is app chrome only. */
+export interface SportTheme {
+  /** The playing surface, dark enough to sit text on. */
+  surface: string;
+  /** A lift colour for numbers and small marks. */
+  accent: string;
+}
+const THEMES: [RegExp, SportTheme][] = [
+  [/pool|billiard|snooker/i, { surface: '#0c3f33', accent: '#e0c27a' }],
+  [/basket/i, { surface: '#3a2412', accent: '#f09a45' }],
+  [/netball/i, { surface: '#1f2f5c', accent: '#f2c75c' }],
+  [/tennis|padel/i, { surface: '#16365f', accent: '#e8e06a' }],
+  [/golf/i, { surface: '#1c4a2a', accent: '#d9e6a8' }],
+  [/futsal|football|soccer|five|5.?a.?side/i, { surface: '#0f3a20', accent: '#9fe0a6' }],
+];
+export function sportTheme(name: string | null | undefined): SportTheme {
+  return THEMES.find(([re]) => re.test(name ?? ''))?.[1] ?? { surface: '#17352b', accent: '#bfe3c9' };
 }
 
 type Kind = 'football' | 'basketball' | 'running' | 'cycling' | 'golf' | 'pool' | 'other';

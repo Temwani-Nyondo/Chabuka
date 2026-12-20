@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { actionNameSchema } from '@chabuka/shared';
 import { ActionError, runAction, toHttpError } from './actions.js';
 import { runHelperTurn } from './helper.js';
+import * as courts from './courts.js';
+import * as courtScoring from './courtScoring.js';
+import { matchCentre } from './matchCentre.js';
 import * as vb from './venueBooking.js';
 import * as handshake from './venueHandshake.js';
 import * as golf from './golf.js';
@@ -115,7 +118,7 @@ app.use((req, res, next) => {
   const origin = req.header('origin');
   if (origin && (origin === appUrl || localhostOrigin.test(origin))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type');
+    res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, x-court-token');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   }
   if (req.method === 'OPTIONS') {
@@ -906,6 +909,62 @@ app.get('/o/:id', async (req, res) => {
   }
 });
 
+// Scoring at a court with a code and no account. The token only ever reaches the one board on its own court.
+const courtToken = (req: express.Request) => req.header('x-court-token') ?? undefined;
+app.post('/api/court/enter', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const who = { ip: req.header('cf-connecting-ip') ?? req.ip ?? 'unknown' };
+    res.json(await courtScoring.enterCourt(createServiceClient(), (req.body ?? {}) as Record<string, unknown>, who));
+  } catch (err) {
+    sendError(res, err, 'court enter');
+  }
+});
+app.get('/api/court/view', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await courtScoring.courtView(createServiceClient(), courtToken(req)));
+  } catch (err) {
+    sendError(res, err, 'court view');
+  }
+});
+app.post('/api/court/events', async (req, res) => {
+  try {
+    const events = Array.isArray(req.body?.events) ? (req.body.events as unknown[]).slice(0, 50) : [];
+    res.json(await courtScoring.courtEvents(createServiceClient(), courtToken(req), events));
+  } catch (err) {
+    sendError(res, err, 'court events');
+  }
+});
+app.post('/api/court/undo', async (req, res) => {
+  try {
+    res.json(await courtScoring.courtUndo(createServiceClient(), courtToken(req)));
+  } catch (err) {
+    sendError(res, err, 'court undo');
+  }
+});
+app.post('/api/court/finish', async (req, res) => {
+  try {
+    res.json(await courtScoring.courtFinish(createServiceClient(), courtToken(req)));
+  } catch (err) {
+    sendError(res, err, 'court finish');
+  }
+});
+
+app.get('/api/public/match/:kind/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const id = String(req.params['id'] ?? '');
+    if (!/^[0-9a-f-]{36}$/i.test(id)) {
+      res.status(404).json({ error: 'Match not found.' });
+      return;
+    }
+    res.json(await matchCentre(createServiceClient(), String(req.params['kind'] ?? ''), id));
+  } catch (err) {
+    sendError(res, err, 'match centre');
+  }
+});
+
 app.get('/api/public/scoreboard/:code', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
@@ -1496,6 +1555,28 @@ app.get('/api/orgs/roster-claim/:code', async (req, res) => {
     sendError(res, err, 'roster claim preview');
   }
 });
+
+// --- Courts, tables and pitches (courts.ts): the Day board and "send to court" ---------------------------------------
+socialGet('/api/courts/:id/day', 'day board', (u, p) => courts.dayBoard(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/courts/:id', 'courts', (_u, p) => courts.courtLabels(createServiceClient(), uuidOr404(p['id'])));
+const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/courts/add', courts.addCourts],
+  ['/api/courts/update', courts.updateCourt],
+  ['/api/courts/remove', courts.removeCourt],
+  ['/api/courts/send', courts.sendToCourt],
+];
+for (const [path, run] of courtPosts) {
+  app.post(path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(createServiceClient(), userId, req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, path);
+    }
+  });
+}
 
 // --- Pool and billiards (pool.ts): tournaments, casual challenges, ratings ----------------------------------------
 socialGet('/api/pool/me', 'my pool', (u) => pool.myPool(createServiceClient(), u));

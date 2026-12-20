@@ -7,12 +7,13 @@ import { z } from 'zod';
 
 export type ScoreSide = 'home' | 'away';
 
-export const SCOREBOARD_SPORTS = ['football', 'futsal', 'basketball', 'netball', 'tennis', 'padel'] as const;
+export const SCOREBOARD_SPORTS = ['football', 'futsal', 'basketball', 'netball', 'tennis', 'padel', 'pool'] as const;
 export type ScoreboardSport = (typeof SCOREBOARD_SPORTS)[number];
 
 /** Map a sports-table name to a scoreboard sport, or null when that sport has no scoreboard. */
 export function scoreboardSportFor(name: string | null | undefined): ScoreboardSport | null {
   const n = (name ?? '').trim().toLowerCase();
+  if (n === 'snooker' || n === 'billiards') return 'pool';
   return (SCOREBOARD_SPORTS as readonly string[]).includes(n) ? (n as ScoreboardSport) : null;
 }
 
@@ -27,6 +28,13 @@ export interface PeriodsConfig {
   /** Point values a basket or goal can be worth. */
   pointValues: number[];
   timeoutsPerSide: number;
+  /** How long a team timeout lasts. Defaults to 60 seconds. */
+  timeoutSeconds?: number;
+}
+
+/** Length of a team timeout for this board, in ms. */
+export function timeoutLengthMs(config: PeriodsConfig): number {
+  return Math.max(10, config.timeoutSeconds ?? 60) * 1000;
 }
 
 export interface RacketConfig {
@@ -42,7 +50,20 @@ export interface RacketConfig {
   matchTiebreak: boolean;
 }
 
-export type ScoreboardConfig = PeriodsConfig | RacketConfig;
+/** Cue sports: a race to N frames. Each frame is won by one side; who breaks follows the rule. */
+export interface FramesConfig {
+  kind: 'frames';
+  sport: ScoreboardSport;
+  raceTo: number;
+  /** alternate: the break swaps every frame. winner: the winner of the last frame breaks. */
+  breakRule: 'alternate' | 'winner';
+  /** Who breaks the first frame (the lag winner). */
+  firstBreak: ScoreSide;
+  /** Show an innings counter (straight pool, billiards). */
+  innings?: boolean;
+}
+
+export type ScoreboardConfig = PeriodsConfig | RacketConfig | FramesConfig;
 
 export const SCOREBOARD_PRESETS: Record<ScoreboardSport, ScoreboardConfig> = {
   football: {
@@ -67,6 +88,7 @@ export const SCOREBOARD_PRESETS: Record<ScoreboardSport, ScoreboardConfig> = {
   padel: {
     kind: 'racket', sport: 'padel', bestOf: 3, tiebreakAt: 6, tiebreakPoints: 7, goldenPoint: true, matchTiebreak: false,
   },
+  pool: { kind: 'frames', sport: 'pool', raceTo: 3, breakRule: 'alternate', firstBreak: 'home' },
 };
 
 /**
@@ -91,6 +113,7 @@ export const SPORT_RULES: Record<ScoreboardSport, SportRules> = {
   netball: { scoreWord: 'Goal', startWord: 'Centre pass', cards: false, ownGoal: false, assists: false, fouls: null },
   tennis: { scoreWord: 'Point', startWord: 'Start match', cards: false, ownGoal: false, assists: false, fouls: null },
   padel: { scoreWord: 'Point', startWord: 'Start match', cards: false, ownGoal: false, assists: false, fouls: null },
+  pool: { scoreWord: 'Frame', startWord: 'Start match', cards: false, ownGoal: false, assists: false, fouls: null },
 };
 
 export function rulesFor(sport: ScoreboardSport): SportRules {
@@ -114,6 +137,7 @@ export const SCOREBOARD_EVENT_TYPES = [
   'clock_resume',
   'goal', // a goal or basket, with scorer and optional assist
   'point', // racket sports: a point won
+  'frame', // cue sports: a frame won (side), with who broke and whether it was a run-out
   'sub',
   'card',
   'foul', // basketball: personal, technical or unsportsmanlike
@@ -141,6 +165,10 @@ export const scoreboardEventInputSchema = z.object({
   points: z.number().int().min(1).max(3).optional(),
   ownGoal: z.boolean().optional(),
   note: z.string().trim().max(200).optional(),
+  /** Cue sports: who broke this frame (when it isn't what the break rule says), a run-out, and the visits taken. */
+  breaker: z.enum(['home', 'away']).optional(),
+  runout: z.boolean().optional(),
+  innings: z.number().int().min(0).max(999).optional(),
 });
 export type ScoreboardEventInput = z.infer<typeof scoreboardEventInputSchema>;
 
@@ -181,6 +209,9 @@ export interface TimelineItem {
   points?: number;
   ownGoal?: boolean;
   note?: string;
+  breaker?: ScoreSide;
+  runout?: boolean;
+  innings?: number;
   /** 1-based period (set number for racket sports). */
   period: number;
   /** Elapsed within the period at that moment. */
@@ -213,6 +244,8 @@ export interface PeriodsState {
   /** Team fouls per period (index = period - 1). */
   teamFouls: { home: number; away: number }[];
   timeouts: { home: number; away: number };
+  /** A team timeout in progress: the clock is stopped until play resumes. */
+  timeout: { side: 'home' | 'away'; startedAt: number } | null;
   stats: Record<string, PlayerStats>;
   timeline: TimelineItem[];
   winner: Winner;
@@ -239,12 +272,60 @@ export interface RacketState {
   lastSeq: number;
 }
 
-export type ScoreboardState = PeriodsState | RacketState;
+export interface FrameRecord {
+  no: number;
+  winner: ScoreSide;
+  breaker: ScoreSide;
+  runout: boolean;
+  innings: number | null;
+  /** How long the frame took, from the previous frame (or the start of the match). */
+  durationMs: number;
+}
+
+export interface FrameSideStats {
+  frames: number;
+  /** Frames won after breaking (held the break). */
+  breakAndWins: number;
+  /** Frames won when the other side broke. */
+  stolen: number;
+  runouts: number;
+  /** Frames this side broke. */
+  breaks: number;
+}
+
+export interface FramesState {
+  kind: 'frames';
+  sport: ScoreboardSport;
+  status: 'setup' | 'live' | 'ended';
+  score: { home: number; away: number };
+  raceTo: number;
+  frames: FrameRecord[];
+  /** Who breaks the next frame. */
+  nextBreaker: ScoreSide;
+  stats: { home: FrameSideStats; away: FrameSideStats };
+  startedAt: number | null;
+  /** When the current frame began: the start of the match or the previous frame's end. */
+  frameStartedAt: number | null;
+  timeline: TimelineItem[];
+  winner: Winner;
+  lastSeq: number;
+}
+
+export type ScoreboardState = PeriodsState | RacketState | FramesState;
 
 const emptyStats = (): PlayerStats => ({ goals: 0, assists: 0, points: 0, yellow: 0, red: 0, fouls: 0, subsOn: 0, subsOff: 0 });
 const other = (s: ScoreSide): ScoreSide => (s === 'home' ? 'away' : 'home');
 
+const emptySide = (): FrameSideStats => ({ frames: 0, breakAndWins: 0, stolen: 0, runouts: 0, breaks: 0 });
+
 export function initialState(config: ScoreboardConfig, roster: RosterPlayer[] = []): ScoreboardState {
+  if (config.kind === 'frames') {
+    return {
+      kind: 'frames', sport: config.sport, status: 'setup', score: { home: 0, away: 0 }, raceTo: config.raceTo, frames: [],
+      nextBreaker: config.firstBreak, stats: { home: emptySide(), away: emptySide() }, startedAt: null, frameStartedAt: null,
+      timeline: [], winner: null, lastSeq: 0,
+    };
+  }
   if (config.kind === 'racket') {
     return {
       kind: 'racket', sport: config.sport, status: 'setup', sets: [], games: { home: 0, away: 0 },
@@ -261,7 +342,7 @@ export function initialState(config: ScoreboardConfig, roster: RosterPlayer[] = 
       home: roster.filter((p) => p.side === 'home' && p.starter).map((p) => p.id),
       away: roster.filter((p) => p.side === 'away' && p.starter).map((p) => p.id),
     },
-    sentOff: [], yellows: {}, fouledOut: [], technicals: {}, teamFouls: [], timeouts: { home: 0, away: 0 }, stats, timeline: [], winner: null, lastSeq: 0,
+    sentOff: [], yellows: {}, fouledOut: [], technicals: {}, teamFouls: [], timeouts: { home: 0, away: 0 }, timeout: null, stats, timeline: [], winner: null, lastSeq: 0,
   };
 }
 
@@ -310,6 +391,7 @@ export function reduceScoreboard(
   events: ScoreboardEventRecord[],
 ): ScoreboardState {
   const ordered = [...events].filter((e) => !e.voided).sort((a, b) => a.seq - b.seq);
+  if (config.kind === 'frames') return reduceFrames(config, ordered);
   return config.kind === 'racket' ? reduceRacket(config, ordered) : reducePeriods(config, roster, ordered);
 }
 
@@ -360,12 +442,14 @@ function reducePeriods(config: PeriodsConfig, roster: RosterPlayer[], events: Sc
         if (s.status !== 'paused') break;
         s.anchorAt = e.at;
         s.status = 'live';
+        s.timeout = null;
         push();
         break;
       }
       case 'period_end': {
         if (s.status !== 'live' && s.status !== 'paused') break;
         stop(e.at);
+        s.timeout = null;
         push();
         if (s.period >= config.periods) {
           s.status = 'ended';
@@ -378,6 +462,7 @@ function reducePeriods(config: PeriodsConfig, roster: RosterPlayer[], events: Sc
       case 'game_end': {
         if (s.status === 'setup' || s.status === 'ended') break;
         stop(e.at);
+        s.timeout = null;
         s.status = 'ended';
         s.winner = s.score.home === s.score.away ? 'draw' : s.score.home > s.score.away ? 'home' : 'away';
         push();
@@ -449,8 +534,12 @@ function reducePeriods(config: PeriodsConfig, roster: RosterPlayer[], events: Sc
         break;
       }
       case 'timeout': {
-        if ((s.status !== 'live' && s.status !== 'paused') || !e.side) break;
+        if ((s.status !== 'live' && s.status !== 'paused') || !e.side || s.timeout) break;
+        // A timeout stops the clock; it runs again when the timekeeper resumes play.
+        stop(e.at);
+        s.status = 'paused';
         s.timeouts[e.side] += 1;
+        s.timeout = { side: e.side, startedAt: e.at };
         push();
         break;
       }
@@ -571,6 +660,59 @@ function reduceRacket(config: RacketConfig, events: ScoreboardEventRecord[]): Ra
   return s;
 }
 
+// --- Cue sports --------------------------------------------------------------------------------------------------
+
+function reduceFrames(config: FramesConfig, events: ScoreboardEventRecord[]): FramesState {
+  const s = initialState(config) as FramesState;
+  for (const e of events) {
+    s.lastSeq = e.seq;
+    const push = (extra: Partial<TimelineItem> = {}) =>
+      s.timeline.push({
+        seq: e.seq, type: e.type, period: s.frames.length, clockMs: 0, label: s.frames.length ? `Frame ${s.frames.length}` : '', score: { ...s.score },
+        ...(e.side ? { side: e.side } : {}), ...(e.note ? { note: e.note } : {}), ...extra,
+      });
+    if (e.type === 'period_start') {
+      if (s.status !== 'setup') continue;
+      s.status = 'live';
+      s.startedAt = e.at;
+      s.frameStartedAt = e.at;
+      if (e.breaker) s.nextBreaker = e.breaker;
+      push();
+    } else if (e.type === 'frame') {
+      if (s.status !== 'live' || !e.side) continue;
+      const breaker = e.breaker ?? s.nextBreaker;
+      const rec: FrameRecord = {
+        no: s.frames.length + 1, winner: e.side, breaker, runout: !!e.runout, innings: e.innings ?? null,
+        durationMs: Math.max(0, e.at - (s.frameStartedAt ?? e.at)),
+      };
+      s.frames.push(rec);
+      s.score[e.side] += 1;
+      s.stats[e.side].frames += 1;
+      s.stats[breaker].breaks += 1;
+      if (breaker === e.side) s.stats[e.side].breakAndWins += 1;
+      else s.stats[e.side].stolen += 1;
+      if (rec.runout) s.stats[e.side].runouts += 1;
+      s.frameStartedAt = e.at;
+      s.nextBreaker = config.breakRule === 'winner' ? e.side : other(breaker);
+      push({
+        ...(e.breaker || breaker ? { breaker } : {}), ...(rec.runout ? { runout: true } : {}), ...(rec.innings != null ? { innings: rec.innings } : {}),
+      });
+      if (s.score[e.side] >= config.raceTo) {
+        s.status = 'ended';
+        s.winner = e.side;
+      }
+    } else if (e.type === 'game_end') {
+      if (s.status !== 'live') continue;
+      s.status = 'ended';
+      s.winner = e.side ?? (s.score.home === s.score.away ? 'draw' : s.score.home > s.score.away ? 'home' : 'away');
+      push();
+    } else if (e.type === 'note') {
+      push();
+    }
+  }
+  return s;
+}
+
 // --- Validation (used by the API before accepting an event, and by the control panel) ---
 
 export function validateScoreboardEvent(
@@ -582,6 +724,22 @@ export function validateScoreboardEvent(
   const byId = new Map(roster.map((p) => [p.id, p]));
   if (state.status === 'ended' && event.type !== 'note') return 'This game has ended.';
 
+  if (config.kind === 'frames') {
+    const st = state as FramesState;
+    switch (event.type) {
+      case 'period_start':
+        return st.status === 'setup' ? null : 'The match has already started.';
+      case 'frame':
+        if (st.status !== 'live') return 'Start the match first.';
+        return event.side ? null : 'Say who won the frame.';
+      case 'game_end':
+        return st.status === 'live' ? null : 'The match has not started.';
+      case 'note':
+        return null;
+      default:
+        return 'That does not apply to this sport.';
+    }
+  }
   if (config.kind === 'racket') {
     const st = state as RacketState;
     switch (event.type) {
@@ -670,6 +828,7 @@ export function validateScoreboardEvent(
       if (st.status !== 'live' && st.status !== 'paused') return 'Timeouts are taken during a period.';
       if (!event.side) return 'Say which side.';
       if (config.timeoutsPerSide === 0) return 'This sport has no timeouts.';
+      if (st.timeout) return 'A timeout is already running. Resume play first.';
       return st.timeouts[event.side] >= config.timeoutsPerSide ? 'No timeouts left.' : null;
     }
     case 'point':
@@ -688,6 +847,11 @@ export function leaderboard(state: ScoreboardState): { playerId: string; stats: 
     .map(([playerId, stats]) => ({ playerId, stats }))
     .filter((x) => x.stats.goals + x.stats.assists + x.stats.yellow + x.stats.red > 0)
     .sort((a, b) => b.stats.points - a.stats.points || b.stats.assists - a.stats.assists);
+}
+
+/** Average time a frame took, in ms (null before the first frame). */
+export function averageFrameMs(state: FramesState): number | null {
+  return state.frames.length ? Math.round(state.frames.reduce((n, f) => n + f.durationMs, 0) / state.frames.length) : null;
 }
 
 /** Final score for the result tables: goals or points for period sports, sets won for racket sports. */

@@ -420,6 +420,12 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: 'Pool entry refunded', body: `${text(p.player)}, ${text(p.title)}`, href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
     case 'pool_entry_cancelled':
       return { title: 'Pool entry cancelled', body: `${text(p.player)}, ${text(p.title)}. The organiser cancelled it.`, href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'match_called':
+      return {
+        title: `Your match is on ${text(p.court)} now`,
+        body: [p.matchNo ? `Match #${text(p.matchNo)}` : '', text(p.a) && text(p.b) ? `${text(p.a)} v ${text(p.b)}` : '', text(p.name)].filter(Boolean).join(' · '),
+        href: text(p.competitionId) ? (p.pool ? `/pool/${text(p.competitionId)}` : `/competitions/${text(p.competitionId)}?tab=table`) : null,
+      };
     case 'pool_draw_made':
       return { title: 'The draw is out', body: text(p.title), href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
     case 'pool_tournament_won':

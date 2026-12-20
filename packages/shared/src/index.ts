@@ -1583,6 +1583,7 @@ export function classifyEnder(utterance: string): ConversationEnder {
 export * from './scoreboard.js';
 export * from './teamAdmin.js';
 export * from './competitions.js';
+export * from './standings.js';
 export * from './venueSpaces.js';
 export * from './races.js';
 export * from './social.js';
@@ -1590,4 +1591,5 @@ export * from './records.js';
 export * from './golf.js';
 export * from './pool.js';
 export * from './display.js';
+export * from './courts.js';
 export * from './draw.js';

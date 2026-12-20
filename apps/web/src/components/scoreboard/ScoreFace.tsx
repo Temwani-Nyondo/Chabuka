@@ -1,5 +1,5 @@
 import { displayClock, gamePointLabel, rulesFor } from '@chabuka/shared';
-import type { PeriodsConfig, PeriodsState, RacketConfig, RacketState, ScoreboardState, TimelineItem } from '@chabuka/shared';
+import type { FramesState, PeriodsConfig, PeriodsState, RacketConfig, RacketState, ScoreboardState, TimelineItem } from '@chabuka/shared';
 import type { BoardRoster, PublicBoard } from '../../lib/scoreboard';
 
 export function playerLabel(p: BoardRoster | undefined): string {
@@ -8,17 +8,18 @@ export function playerLabel(p: BoardRoster | undefined): string {
 }
 
 export function statusText(board: PublicBoard, state: ScoreboardState): string {
-  if (state.kind === 'racket') {
+  if (state.kind === 'racket' || state.kind === 'frames') {
     return state.status === 'setup' ? 'Not started' : state.status === 'ended' ? 'Match over' : 'Live';
   }
   const cfg = board.config as PeriodsConfig;
+  if (state.kind !== 'periods') return 'Live';
   switch (state.status) {
     case 'setup':
       return 'Not started';
     case 'live':
       return cfg.periodNames[state.period - 1] ?? 'Live';
     case 'paused':
-      return 'Play stopped';
+      return state.timeout ? `Timeout: ${state.timeout.side === 'home' ? board.homeName : board.awayName}` : 'Play stopped';
     case 'break':
       return cfg.periods === 2 ? 'Half time' : `End of ${cfg.periodNames[state.period - 1] ?? 'period'}`;
     case 'ended':
@@ -32,10 +33,10 @@ export function describeItem(item: TimelineItem, board: PublicBoard, byId: Map<s
   const cfg = board.config;
   switch (item.type) {
     case 'period_start':
-      if (cfg.kind === 'racket') return 'Match started';
+      if (cfg.kind === 'racket' || cfg.kind === 'frames') return 'Match started';
       return item.period === 1 ? rulesFor(cfg.sport).startWord : `${cfg.periodNames[item.period - 1] ?? 'Next period'} starts`;
     case 'period_end': {
-      if (cfg.kind === 'racket') return 'Match over';
+      if (cfg.kind === 'racket' || cfg.kind === 'frames') return 'Match over';
       return item.period >= cfg.periods ? 'Full time' : cfg.periods === 2 ? 'Half time' : `End of ${cfg.periodNames[item.period - 1] ?? 'period'}`;
     }
     case 'game_end':
@@ -64,6 +65,8 @@ export function describeItem(item: TimelineItem, board: PublicBoard, byId: Map<s
       return `Timeout: ${side}`;
     case 'point':
       return `Point: ${side}`;
+    case 'frame':
+      return `Frame ${item.period} to ${side}${item.runout ? ' (run-out)' : ''}`;
     case 'note':
       return item.note ?? 'Note';
     default:
@@ -84,6 +87,7 @@ export function ScoreFace({ board, state, now }: FaceProps) {
       <div className={`sb-team${winner === 'home' ? ' sb-team-win' : ''}`}>
         <span className="sb-team-name">{board.homeName}</span>
         <span className="sb-score">{state.score.home}</span>
+        <TimeoutDots board={board} state={state} side="home" />
       </div>
       <div className="sb-mid">
         {state.kind === 'periods' ? (
@@ -96,9 +100,11 @@ export function ScoreFace({ board, state, now }: FaceProps) {
       <div className={`sb-team${winner === 'away' ? ' sb-team-win' : ''}`}>
         <span className="sb-team-name">{board.awayName}</span>
         <span className="sb-score">{state.score.away}</span>
+        <TimeoutDots board={board} state={state} side="away" />
       </div>
     </div>
   );
+  if (state.kind === 'frames') return <FramesDetail board={board} state={state}>{head}</FramesDetail>;
   if (state.kind === 'racket') return <RacketDetail board={board} state={state}>{head}</RacketDetail>;
   const periods = state as PeriodsState;
   return (
@@ -112,6 +118,46 @@ export function ScoreFace({ board, state, now }: FaceProps) {
             </span>
           ))}
         </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Timeouts left as dots: filled = used. Hidden for sports without timeouts. */
+function TimeoutDots({ board, state, side }: { board: PublicBoard; state: ScoreboardState; side: 'home' | 'away' }) {
+  if (state.kind !== 'periods') return null;
+  const total = (board.config as PeriodsConfig).timeoutsPerSide;
+  if (!total) return null;
+  const used = state.timeouts[side];
+  const calling = state.timeout?.side === side;
+  return (
+    <span className={`sb-dots${calling ? ' sb-dots-on' : ''}`} aria-label={`${total - used} of ${total} timeouts left`}>
+      {Array.from({ length: total }, (_, i) => (
+        <span key={i} className={`sb-dot${i < used ? ' sb-dot-used' : ''}`} />
+      ))}
+    </span>
+  );
+}
+
+/** Cue sports: the race, then a strip of frames with a ball on the breaker's side. */
+function FramesDetail({ board, state, children }: { board: PublicBoard; state: FramesState; children: React.ReactNode }) {
+  return (
+    <div className="sb-face">
+      {children}
+      <p className="sb-periods">Race to {state.raceTo}</p>
+      {state.frames.length > 0 ? (
+        <ol className="sb-frames" aria-label="Frames">
+          {state.frames.map((f) => (
+            <li key={f.no} className={`sb-frame sb-frame-${f.winner}`}>
+              <span className="sb-frame-no">{f.no}</span>
+              <span>{f.winner === 'home' ? board.homeName : board.awayName}</span>
+              {f.runout ? <span className="sb-frame-tag">Run-out</span> : null}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {state.status === 'live' ? (
+        <p className="sb-periods">{state.nextBreaker === 'home' ? board.homeName : board.awayName} to break</p>
       ) : null}
     </div>
   );

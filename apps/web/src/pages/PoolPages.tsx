@@ -10,6 +10,7 @@ import { Badge, Button, ButtonLink, Card, EmptyState, ErrorNote, ListRow, PageHe
 import { Field, fieldCls } from '../components/CompetitionForms';
 import DrawView from '../components/draw/DrawView';
 import DrawSetup from '../components/draw/DrawSetup';
+import DayBoard from '../components/day/DayBoard';
 import { boxesFromPool } from '../lib/draw';
 
 // Pool and billiards: a player's rating and challenges, the rankings, tournaments and their draws.
@@ -317,6 +318,7 @@ function Table({ rows }: { rows: PoolTableRow[] }) {
 }
 
 export function PoolEventPage() {
+  const navigate = useNavigate();
   const { id = '' } = useParams();
   const { session, profile } = useAuth();
   const token = session?.access_token ?? '';
@@ -360,6 +362,7 @@ export function PoolEventPage() {
       <div className="flex items-center justify-between gap-2">
         <span>
           {m.matchNo != null ? <span className="tnum mr-1.5 text-[12px] font-extrabold text-muted">#{m.matchNo}</span> : null}
+          {m.court ? <span className="mr-1.5 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-bold text-muted">{m.court}</span> : null}
           <span className={m.winner === 'a' ? 'font-bold' : ''}>{m.a}</span>
           <span className="text-muted"> v </span>
           <span className={m.winner === 'b' ? 'font-bold' : ''}>{m.b}</span>
@@ -469,7 +472,13 @@ export function PoolEventPage() {
 
       {drawBoxes.length && (isDrawFormat(s.format) || s.format === 'groups_knockout') ? (
         <Section title={s.format === 'groups_knockout' ? 'Knockout' : 'The draw'}>
-          <DrawView boxes={drawBoxes} onOpen={(b) => document.getElementById(`match-${b.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />
+          <DrawView boxes={drawBoxes} onOpen={(b) => navigate(`/match/pool/${b.id}`)} />
+        </Section>
+      ) : null}
+
+      {v.organiser && v.status === 'live' ? (
+        <Section title="Day board">
+          <DayBoard token={token} competitionId={v.id} onChanged={load} />
         </Section>
       ) : null}
 

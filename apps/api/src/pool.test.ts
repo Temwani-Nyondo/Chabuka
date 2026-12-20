@@ -18,7 +18,7 @@ const SPORT = id(40);
 const NOW = new Date('2026-11-26T10:00:00Z');
 
 function world() {
-  const names = ['profiles', 'competitions', 'pool_entries', 'pool_matches', 'pool_ratings', 'sports', 'venues', 'pool_stakes', 'pool_stake_ledger'];
+  const names = ['profiles', 'competitions', 'pool_entries', 'pool_matches', 'pool_ratings', 'sports', 'venues', 'pool_stakes', 'pool_stake_ledger', 'competition_courts'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = { pool_ratings: (x) => String(x['user_id']) };
   let n = 500;

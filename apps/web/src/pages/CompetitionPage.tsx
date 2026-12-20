@@ -17,8 +17,8 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
-import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SPONSOR_TIER_LABELS, roundName, isDrawFormat } from '@chabuka/shared';
-import type { Fixture } from '@chabuka/shared';
+import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SPONSOR_TIER_LABELS, roundName, isDrawFormat, standingsProfile, tiebreakLabel, tiebreakLine, tiebreakOrder, TIEBREAK_KEYS } from '@chabuka/shared';
+import type { Fixture, StandingsColumn, StandingsProfile, TiebreakKey } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { addEntryTeamAction, captainLinksAction, followCompetitionAction, groupInviteLinkAction, runAction } from '../lib/api';
 import LinkShare from '../components/LinkShare';
@@ -32,6 +32,8 @@ import type { CompetitionView, PrivateEntry } from '../lib/competitions';
 import { sportBackdrop, sportLabel } from '../components/GameCard';
 import DrawView from '../components/draw/DrawView';
 import DrawSetup from '../components/draw/DrawSetup';
+import DayBoard from '../components/day/DayBoard';
+import { fetchCourtNames } from '../lib/courts';
 import type { DrawPreview } from '../lib/pool';
 import { boxesFromFixtures } from '../lib/draw';
 import SpacePicker from '../components/SpacePicker';
@@ -79,6 +81,14 @@ export default function CompetitionPage() {
   const [busy, setBusy] = useState(false);
   const [resultFor, setResultFor] = useState<Fixture | null>(null);
   const [scheduleFor, setScheduleFor] = useState<Fixture | null>(null);
+  // Court, table and pitch names, to show on the draw and the fixtures.
+  const [courtNames, setCourtNames] = useState<Map<string, string>>(new Map());
+  useEffect(() => {
+    if (!token || !id || !view?.fixtures.length) return;
+    fetchCourtNames(token, id)
+      .then((list) => setCourtNames(new Map(list.map((c) => [c.id, c.label]))))
+      .catch(() => undefined);
+  }, [token, id, view?.fixtures.length]);
 
   const reload = useCallback(async () => {
     if (!user) return;
@@ -247,9 +257,11 @@ export default function CompetitionPage() {
             {view.knockout ? (
               <Section title={view.tables.length ? 'Knockout' : 'The draw'}>
                 <DrawView
+                  onOpen={(b) => navigate(`/match/fixture/${b.id}`)}
                   boxes={boxesFromFixtures(view.fixtures, view.teams, {
                     mine: view.myTeams.map((m) => m.team.id),
                     seeds: new Map(view.entries.filter((e) => e.seed != null).map((e) => [e.team_id, e.seed as number])),
+                    courts: courtNames,
                   })}
                 />
               </Section>
@@ -262,6 +274,7 @@ export default function CompetitionPage() {
         {tab === 'fixtures' ? (
           <FixtureList
             view={view}
+            courtNames={courtNames}
             teamName={teamName}
             onReport={(f) => setResultFor(f)}
             onConfirm={(f) => void act((t) => runAction('confirm_result', { fixtureId: f.id }, t), 'Result confirmed.')}
@@ -451,15 +464,88 @@ function Overview({ view, open, closesAt }: { view: CompetitionView; open: boole
   );
 }
 
+const COLUMN_HEAD: Record<StandingsColumn, (p: StandingsProfile) => string> = {
+  played: () => 'P', won: () => 'W', drawn: () => 'D', lost: () => 'L', for: (p) => p.heads.for, against: (p) => p.heads.against, diff: (p) => p.heads.diff, points: () => 'Pts',
+};
+
+/** The organiser's say on who ranks higher when teams are level, shown under every table. */
+function TiebreakEditor({ token, competitionId, sportName, saved, onSaved }: { token: string; competitionId: string; sportName: string | null; saved: string[] | null; onSaved: () => void }) {
+  const profile = standingsProfile(sportName);
+  const [order, setOrder] = useState<TiebreakKey[]>(() => tiebreakOrder(profile, saved));
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const unused = TIEBREAK_KEYS.filter((k) => !order.includes(k));
+  const move = (i: number, d: -1 | 1) =>
+    setOrder((o) => {
+      const next = [...o];
+      const j = i + d;
+      if (j < 0 || j >= next.length) return o;
+      [next[i], next[j]] = [next[j]!, next[i]!];
+      return next;
+    });
+  const save = async (value: TiebreakKey[] | null) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await runAction('update_competition', { competitionId, tiebreakOrder: value }, token);
+      if (value === null) setOrder(profile.defaultOrder);
+      setNote('Saved.');
+      onSaved();
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : 'Could not save.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card className="grid gap-3 p-4">
+      <p className="m-0 text-[13px] text-muted">When teams finish level, the table ranks them in this order. {tiebreakLine(profile, order)}</p>
+      <ol className="m-0 grid list-none gap-1.5 p-0">
+        {order.map((k, i) => (
+          <li key={k} className="flex items-center gap-2 text-[14px]">
+            <span className="w-5 text-center text-[12px] font-bold text-muted">{i + 1}</span>
+            <span className="flex-1 font-semibold capitalize">{tiebreakLabel(profile, k)}</span>
+            <button type="button" className="btn btn-ghost" aria-label="Move up" disabled={i === 0 || busy} onClick={() => move(i, -1)}>Up</button>
+            <button type="button" className="btn btn-ghost" aria-label="Move down" disabled={i === order.length - 1 || busy} onClick={() => move(i, 1)}>Down</button>
+            <button type="button" className="btn btn-ghost" aria-label="Remove" disabled={order.length === 1 || busy} onClick={() => setOrder((o) => o.filter((x) => x !== k))}>Remove</button>
+          </li>
+        ))}
+      </ol>
+      {unused.length ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[12px] text-muted">Add:</span>
+          {unused.map((k) => (
+            <button key={k} type="button" className="btn btn-ghost" disabled={busy} onClick={() => setOrder((o) => [...o, k])}>{tiebreakLabel(profile, k)}</button>
+          ))}
+        </div>
+      ) : null}
+      <div className="actions-row">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save(order)}>Save order</button>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void save(null)}>Use the sport's default</button>
+      </div>
+      {note ? <p className="m-0 text-[13px] text-muted" role="status">{note}</p> : null}
+    </Card>
+  );
+}
+
 function LeagueTable({ rows, view, advance }: { rows: CompetitionView['tables'][number]['rows']; view: CompetitionView; advance: number }) {
+  // The columns and words follow the sport: draws and goals for football, wins and points for basketball, sets for tennis.
+  const profile = standingsProfile(view.sport?.name);
+  const order = tiebreakOrder(profile, view.competition.tiebreak_order);
+  const cols = profile.columns;
+  const hideSmall = (c: StandingsColumn) => c === 'won' || c === 'drawn' || c === 'lost' || c === 'for' || c === 'against';
+  const cell = (c: StandingsColumn, r: (typeof rows)[number]) =>
+    c === 'played' ? r.played : c === 'won' ? r.won : c === 'drawn' ? r.drawn : c === 'lost' ? r.lost : c === 'for' ? r.goalsFor : c === 'against' ? r.goalsAgainst : c === 'diff' ? (r.goalDifference > 0 ? `+${r.goalDifference}` : r.goalDifference) : r.points;
   return (
     <Card className="overflow-x-auto">
       <table className="tnum w-full border-collapse text-[13px]">
         <thead>
           <tr className="text-[11px] font-bold text-muted">
-            {['#', 'Team', 'P', 'W', 'D', 'L', 'GD', 'Pts'].map((h, i) => (
-              <th key={h} scope="col" className={cx('px-2 py-2 font-bold', i === 1 ? 'text-left' : 'text-center', i === 0 && 'pl-3.5', i === 7 && 'pr-3.5', i >= 3 && i <= 5 && 'hidden sm:table-cell')}>
-                {h}
+            <th scope="col" className="px-2 py-2 pl-3.5 text-center font-bold">#</th>
+            <th scope="col" className="px-2 py-2 text-left font-bold">Team</th>
+            {cols.map((c, i) => (
+              <th key={c} scope="col" className={cx('px-2 py-2 text-center font-bold', i === cols.length - 1 && 'pr-3.5', hideSmall(c) && 'hidden sm:table-cell')}>
+                {COLUMN_HEAD[c](profile)}
               </th>
             ))}
           </tr>
@@ -479,24 +565,27 @@ function LeagueTable({ rows, view, advance }: { rows: CompetitionView['tables'][
                     <span className="truncate">{team?.name ?? 'Team'}</span>
                   </Link>
                 </td>
-                <td className="px-2 text-center">{r.played}</td>
-                <td className="hidden px-2 text-center sm:table-cell">{r.won}</td>
-                <td className="hidden px-2 text-center sm:table-cell">{r.drawn}</td>
-                <td className="hidden px-2 text-center sm:table-cell">{r.lost}</td>
-                <td className="px-2 text-center">{r.goalDifference > 0 ? `+${r.goalDifference}` : r.goalDifference}</td>
-                <td className="pr-3.5 text-center font-extrabold">{r.points}</td>
+                {cols.map((c, ci) => (
+                  <td key={c} className={cx('px-2 text-center', c === 'points' && 'font-extrabold', ci === cols.length - 1 && 'pr-3.5', hideSmall(c) && 'hidden sm:table-cell')}>
+                    {cell(c, r)}
+                  </td>
+                ))}
               </tr>
             );
           })}
         </tbody>
       </table>
-      {advance ? <p className="m-0 border-t border-line px-3.5 py-2 text-[12px] text-muted">Top {advance} go through to the knockout.</p> : null}
+      <p className="m-0 border-t border-line px-3.5 py-2 text-[12px] text-muted">
+        {advance ? `Top ${advance} go through to the knockout. ` : ''}
+        {tiebreakLine(profile, order)}
+      </p>
     </Card>
   );
 }
 
 function FixtureList({
   view,
+  courtNames,
   teamName,
   onReport,
   onConfirm,
@@ -504,6 +593,7 @@ function FixtureList({
   busy,
 }: {
   view: CompetitionView;
+  courtNames: Map<string, string>;
   teamName: (id: string | null | undefined) => string;
   onReport: (f: Fixture) => void;
   onConfirm: (f: Fixture) => void;
@@ -531,7 +621,7 @@ function FixtureList({
         <Section key={label} title={label}>
           <Card className="overflow-hidden">
             {g.list.map((f) => (
-              <FixtureRow key={f.id} f={f} view={view} teamName={teamName} onReport={onReport} onConfirm={onConfirm} onSchedule={onSchedule} busy={busy} />
+              <FixtureRow key={f.id} f={f} view={view} courtName={f.court_id ? courtNames.get(f.court_id) ?? null : null} teamName={teamName} onReport={onReport} onConfirm={onConfirm} onSchedule={onSchedule} busy={busy} />
             ))}
           </Card>
         </Section>
@@ -543,6 +633,7 @@ function FixtureList({
 function FixtureRow({
   f,
   view,
+  courtName,
   teamName,
   onReport,
   onConfirm,
@@ -551,6 +642,7 @@ function FixtureRow({
 }: {
   f: Fixture;
   view: CompetitionView;
+  courtName: string | null;
   teamName: (id: string | null | undefined) => string;
   onReport: (f: Fixture) => void;
   onConfirm: (f: Fixture) => void;
@@ -586,6 +678,8 @@ function FixtureRow({
         <span>
           {f.starts_at ? `${dayFmt.format(new Date(f.starts_at))} · ${timeFmt.format(new Date(f.starts_at))}` : 'Date to be set'}
           {f.venue_name ? ` · ${f.venue_name}` : ''}
+          {f.match_no != null ? ` · #${f.match_no}` : ''}
+          {courtName && f.status !== 'finished' ? ` · ${courtName}` : ''}
         </span>
         {f.status === 'disputed' ? (
           <Badge tone="live">Disputed</Badge>
@@ -908,6 +1002,18 @@ function Manage({
           )}
         </Card>
       </Section>
+
+      {token && view.tables.length > 0 ? (
+        <Section title="Table tie-breaks">
+          <TiebreakEditor token={token} competitionId={c.id} sportName={view.sport?.name ?? null} saved={view.competition.tiebreak_order ?? null} onSaved={reload} />
+        </Section>
+      ) : null}
+
+      {view.competition.status === 'live' && token ? (
+        <Section title="Day board">
+          <DayBoard token={token} competitionId={c.id} onChanged={reload} />
+        </Section>
+      ) : null}
 
       {disputes.length ? (
         <Section title="Disputed results" count={disputes.length}>

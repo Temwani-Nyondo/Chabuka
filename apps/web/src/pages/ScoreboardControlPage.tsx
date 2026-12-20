@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { reduceScoreboard, rulesFor, validateScoreboardEvent } from '@chabuka/shared';
+import { reduceScoreboard, rulesFor, timeoutLengthMs, validateScoreboardEvent } from '@chabuka/shared';
 import type { PeriodsConfig, PeriodsState, RosterPlayer, ScoreSide, ScoreboardEventInput, ScoreboardEventRecord } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { Lineups, ScoreFace, Timeline, playerLabel } from '../components/scoreboard/ScoreFace';
@@ -10,6 +10,7 @@ import {
   addPlayerCall,
   appointOfficialCall,
   appointTimekeeperCall,
+  COURT_PREFIX,
   fetchControlBoard,
   finishCall,
   movePlayerCall,
@@ -56,10 +57,14 @@ function saveQueue(id: string, q: ScoreboardEventInput[]): void {
 // The scorekeeper's screen. Every tap becomes an event with its own id and is
 // queued locally, so a dropped connection never loses a goal: the queue is sent
 // in order, retried, and applied once.
-export default function ScoreboardControlPage() {
-  const { id } = useParams();
+export default function ScoreboardControlPage({ court }: { court?: { token: string; boardId: string; label: string } } = {}) {
+  const params = useParams();
+  const id = court?.boardId ?? params['id'];
   const { session, user } = useAuth();
-  const token = session?.access_token;
+  // At a court the code is the sign-in: the court token stands in for an account's token.
+  const token = court ? COURT_PREFIX + court.token : session?.access_token;
+  const [runout, setRunout] = useState(false);
+  const [otherBreak, setOtherBreak] = useState(false);
   const [bundle, setBundle] = useState<ControlBundle | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pending, setPending] = useState<ScoreboardEventInput[]>([]);
@@ -169,16 +174,17 @@ export default function ScoreboardControlPage() {
     () => (bundle ? reduceScoreboard(bundle.board.config, roster, records) : null),
     [bundle, roster, records],
   );
-  const running = state?.kind === 'periods' && state.status === 'live';
+  // The screen ticks while the clock runs, and during a timeout (its countdown).
+  const running = state?.kind === 'periods' && (state.status === 'live' || !!(state as PeriodsState).timeout);
   const now = useServerNow(offset, running);
 
-  if (!user) return null;
+  if (!user && !court) return null;
   if (loadError && !bundle) {
     return (
       <div className="page">
         <h1>Scoreboard</h1>
         <p className="error">{loadError}</p>
-        <Link className="btn" to="/today">Back to Home</Link>
+        {court ? null : <Link className="btn" to="/today">Back to Home</Link>}
       </div>
     );
   }
@@ -390,6 +396,98 @@ export default function ScoreboardControlPage() {
     </div>
   );
 
+  const periodWord = periodsCfg?.periods === 2 ? ((periodsState?.period ?? 1) === 1 ? 'first half' : 'second half') : (periodsCfg?.periodNames[(periodsState?.period ?? 1) - 1] ?? 'period');
+  const activeTimeout = periodsState?.timeout ?? null;
+  const timeoutLeftMs = activeTimeout && periodsCfg ? Math.max(0, timeoutLengthMs(periodsCfg) - (now - activeTimeout.startedAt)) : 0;
+  const mmss = (ms: number) => {
+    const sec = Math.ceil(ms / 1000);
+    return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  };
+  const timeoutsLeft = (side: ScoreSide) => (periodsCfg ? Math.max(0, periodsCfg.timeoutsPerSide - (periodsState?.timeouts[side] ?? 0)) : 0);
+
+  /** Game controls: the clock, the timeout in progress and the end of the period. Never per team. */
+  const gameBar = (withAbandon: boolean) => (
+    <section className="sb-game" aria-label="Game controls">
+      <div className="sb-game-head">
+        <span className="sb-game-tag">Game</span>
+        <span>{state.status === 'live' ? 'Clock running' : activeTimeout ? 'Timeout: clock stopped' : 'Clock stopped'}</span>
+      </div>
+      {activeTimeout ? (
+        <div className={`sb-timeout${timeoutLeftMs === 0 ? ' sb-timeout-up' : ''}`} role="status" aria-live="polite">
+          <span>
+            Timeout called by <strong>{sideName(activeTimeout.side)}</strong>
+          </span>
+          <span className="sb-timeout-clock">{timeoutLeftMs > 0 ? mmss(timeoutLeftMs) : 'Time up'}</span>
+        </div>
+      ) : null}
+      {state.status === 'live' ? (
+        <button className="btn sb-big sb-clock-btn sb-clock-stop" type="button" onClick={() => void emit({ type: 'clock_pause' })}>
+          Stop clock
+        </button>
+      ) : (
+        <button className="btn btn-primary sb-big sb-clock-btn" type="button" onClick={() => void emit({ type: 'clock_resume' })}>
+          {activeTimeout ? 'Resume play' : 'Start clock'}
+        </button>
+      )}
+      <div className="sb-game-row">
+        <button className="btn" type="button" onClick={() => void emit({ type: 'period_end' })}>
+          End {periodWord}
+        </button>
+        {withAbandon ? (
+          <button className="btn btn-ghost" type="button" onClick={() => void emit({ type: 'game_end' })}>
+            Abandon game
+          </button>
+        ) : null}
+      </div>
+    </section>
+  );
+
+  const timeoutButton = (side: ScoreSide) => {
+    if (!periodsCfg || periodsCfg.timeoutsPerSide === 0) return null;
+    const mine = activeTimeout?.side === side;
+    const left = timeoutsLeft(side);
+    return (
+      <button
+        className={`btn sb-to-btn${mine ? ' sb-to-on' : ''}`}
+        type="button"
+        aria-pressed={mine}
+        disabled={!!activeTimeout || left <= 0}
+        onClick={() => void emit({ type: 'timeout', side })}
+      >
+        {mine ? 'Timeout running' : left <= 0 ? 'No timeouts left' : `Timeout · ${left} left`}
+      </button>
+    );
+  };
+
+  /** One column per team: everything in it belongs to that team. */
+  const teamPanels = (full: boolean) => (
+    <div className="sb-sides">
+      {(['home', 'away'] as const).map((side) => {
+        const fouls = periodsState?.teamFouls[Math.max(0, periodsState.period - 1)]?.[side] ?? 0;
+        return (
+          <section key={side} className={`sb-side sb-side-${side}`} aria-label={`${sideName(side)} controls`}>
+            <h3 className="sb-side-name">{sideName(side)}</h3>
+            {full ? (
+              <>
+                <button className="btn btn-primary sb-big" type="button" onClick={() => startGoal(side)}>{rules.scoreWord}</button>
+                <button className="btn" type="button" onClick={() => setPicker({ kind: 'sub', side })}>Sub</button>
+                {rules.cards ? <button className="btn" type="button" onClick={() => setPicker({ kind: 'card', side })}>Card</button> : null}
+                {rules.fouls ? <button className="btn" type="button" onClick={() => setPicker({ kind: 'foul', side })}>Foul</button> : null}
+                {rules.fouls ? (
+                  <span className="sb-side-note">
+                    Team fouls: {fouls}
+                    {fouls >= rules.fouls.teamBonusAt ? ' (bonus)' : ''}
+                  </span>
+                ) : null}
+              </>
+            ) : null}
+            {timeoutButton(side)}
+          </section>
+        );
+      })}
+    </div>
+  );
+
   const startGoal = (side: ScoreSide) => {
     if (!periodsCfg) return;
     const single = periodsCfg.pointValues.length === 1;
@@ -398,6 +496,46 @@ export default function ScoreboardControlPage() {
 
   const controls = () => {
     if (!isOfficial) return null;
+    if (state.kind === 'frames') {
+      if (state.status === 'ended') return null;
+      if (state.status === 'setup') {
+        return (
+          <div className="card sb-panel">
+            <strong>Who breaks the first frame?</strong>
+            <p className="muted">Race to {state.raceTo}. Pick the player who won the lag, then start.</p>
+            {sideButtons('Break:', (side) => void emit({ type: 'period_start', breaker: side }), true)}
+          </div>
+        );
+      }
+      const breaker: ScoreSide = otherBreak ? (state.nextBreaker === 'home' ? 'away' : 'home') : state.nextBreaker;
+      const sendFrame = (side: ScoreSide) => {
+        const ok = emit({ type: 'frame', side, ...(runout ? { runout: true } : {}), ...(otherBreak ? { breaker } : {}) });
+        if (ok) {
+          setRunout(false);
+          setOtherBreak(false);
+        }
+      };
+      return (
+        <>
+          <div className="sb-frames-head">
+            <span className="sb-cue" aria-hidden="true" />
+            <span>
+              <strong>{sideName(breaker)}</strong> to break · frame {state.frames.length + 1}
+            </span>
+          </div>
+          {sideButtons('Frame to', sendFrame, true)}
+          <div className="sb-toggles">
+            <label className="sb-toggle">
+              <input type="checkbox" checked={runout} onChange={(e) => setRunout(e.target.checked)} /> Run-out (cleared the table)
+            </label>
+            <label className="sb-toggle">
+              <input type="checkbox" checked={otherBreak} onChange={(e) => setOtherBreak(e.target.checked)} /> The other player broke
+            </label>
+          </div>
+          <button className="btn btn-ghost" type="button" onClick={() => void emit({ type: 'game_end' })}>End match early</button>
+        </>
+      );
+    }
     if (state.kind === 'racket') {
       if (state.status === 'setup') {
         return <button className="btn btn-primary sb-big" type="button" onClick={() => void emit({ type: 'period_start' })}>Start match</button>;
@@ -420,35 +558,8 @@ export default function ScoreboardControlPage() {
       default:
         return (
           <>
-            {sideButtons(rules.scoreWord, startGoal, true)}
-            <div className="sb-two">
-              {sideButtons('Sub', (side) => setPicker({ kind: 'sub', side }))}
-            </div>
-            {rules.cards ? sideButtons('Card', (side) => setPicker({ kind: 'card', side })) : null}
-            {rules.fouls ? sideButtons('Foul', (side) => setPicker({ kind: 'foul', side })) : null}
-            {rules.fouls && periodsState ? (
-              <p className="hint">
-                Team fouls this {periodsCfg?.periods === 2 ? 'half' : 'quarter'}:{' '}
-                {(['home', 'away'] as const)
-                  .map((sd) => {
-                    const n = periodsState.teamFouls[Math.max(0, periodsState.period - 1)]?.[sd] ?? 0;
-                    return `${sideName(sd)} ${n}${n >= rules.fouls!.teamBonusAt ? ' (bonus)' : ''}`;
-                  })
-                  .join(' · ')}
-              </p>
-            ) : null}
-            {periodsCfg && periodsCfg.timeoutsPerSide > 0 ? sideButtons('Timeout', (side) => void emit({ type: 'timeout', side })) : null}
-            <div className="sb-two">
-              {state.status === 'live' ? (
-                <button className="btn sb-big" type="button" onClick={() => void emit({ type: 'clock_pause' })}>Stop clock</button>
-              ) : (
-                <button className="btn btn-primary sb-big" type="button" onClick={() => void emit({ type: 'clock_resume' })}>Resume clock</button>
-              )}
-              <button className="btn sb-big" type="button" onClick={() => void emit({ type: 'period_end' })}>
-                End {periodsCfg?.periods === 2 ? (state.period === 1 ? 'first half' : 'second half') : (periodsCfg?.periodNames[state.period - 1] ?? 'period')}
-              </button>
-            </div>
-            <button className="btn btn-ghost" type="button" onClick={() => void emit({ type: 'game_end' })}>Abandon game</button>
+            {gameBar(true)}
+            {teamPanels(true)}
           </>
         );
     }
@@ -469,15 +580,8 @@ export default function ScoreboardControlPage() {
       default:
         return (
           <>
-            {state.status === 'live' ? (
-              <button className="btn sb-big" type="button" onClick={() => void emit({ type: 'clock_pause' })}>Stop clock</button>
-            ) : (
-              <button className="btn btn-primary sb-big" type="button" onClick={() => void emit({ type: 'clock_resume' })}>Resume clock</button>
-            )}
-            <button className="btn sb-big" type="button" onClick={() => void emit({ type: 'period_end' })}>
-              End {periodsCfg?.periods === 2 ? (state.period === 1 ? 'first half' : 'second half') : (periodsCfg?.periodNames[state.period - 1] ?? 'period')}
-            </button>
-            {periodsCfg && periodsCfg.timeoutsPerSide > 0 ? sideButtons('Timeout', (side) => void emit({ type: 'timeout', side })) : null}
+            {gameBar(false)}
+            {teamPanels(false)}
           </>
         );
     }
@@ -486,7 +590,7 @@ export default function ScoreboardControlPage() {
   return (
     <div className="page sb-page">
       <div className="sb-top">
-        <Link to="/today">← Home</Link>
+        {court ? <strong>{court.label}</strong> : <Link to="/today">← Home</Link>}
         <span className={`sb-live-dot${offline ? '' : ' sb-live-on'}`}>
           {offline ? `Offline · ${pending.length} waiting` : pending.length > 0 ? `Saving ${pending.length}…` : 'All saved'}
         </span>
@@ -495,7 +599,7 @@ export default function ScoreboardControlPage() {
       <ScoreFace board={board} state={state} now={now} />
       {notice ? <p className="error" role="alert">{notice}</p> : null}
 
-      {state.status === 'setup' && pending.length === 0 ? (
+      {!court && user && state.status === 'setup' && pending.length === 0 ? (
         <SetupPanel
           key={bundle.roster.map((p) => `${p.id}${p.side}${p.starter ? 1 : 0}`).join('|')}
           bundle={bundle}
@@ -513,6 +617,7 @@ export default function ScoreboardControlPage() {
         </p>
       ) : null}
 
+      {state.kind !== 'frames' ? (
       <Segmented<Role>
         label="Official role"
         value={role}
@@ -523,9 +628,10 @@ export default function ScoreboardControlPage() {
         options={[
           { value: 'score', label: 'Scorekeeper' },
           { value: 'time', label: 'Timekeeper' },
-          { value: 'rules', label: 'Rule book' },
+          ...(court ? [] : [{ value: 'rules' as const, label: 'Rule book' }]),
         ]}
       />
+      ) : null}
 
       {role === 'score' ? (
         <>
@@ -544,7 +650,7 @@ export default function ScoreboardControlPage() {
       {role === 'time' ? (
         <>
           {clockControls()}
-          <TimekeeperPanel bundle={bundle} userId={user.id} busy={busy} onAppoint={(tk) => token && id && run(() => appointTimekeeperCall(token, id, tk))} />
+          {!court && user ? <TimekeeperPanel bundle={bundle} userId={user.id} busy={busy} onAppoint={(tk) => token && id && run(() => appointTimekeeperCall(token, id, tk))} /> : null}
         </>
       ) : null}
 
@@ -661,15 +767,17 @@ function ResultPanel({ bundle, busy, onConfirm }: { bundle: ControlBundle; busy:
       <p className="muted">
         {bundle.board.homeName} {bundle.board.homeScore} - {bundle.board.awayScore} {bundle.board.awayName}. Confirming sends it to the tournament table and the players.
       </p>
-      <label className="field">
-        Player of the match (optional)
-        <select className="input" value={mvp} onChange={(e) => setMvp(e.target.value)}>
-          <option value="">No pick</option>
-          {bundle.roster.map((p) => (
-            <option key={p.id} value={p.id}>{playerLabel(p)} ({p.side === 'home' ? bundle.board.homeName : bundle.board.awayName})</option>
-          ))}
-        </select>
-      </label>
+      {bundle.roster.length > 0 ? (
+        <label className="field">
+          Player of the match (optional)
+          <select className="input" value={mvp} onChange={(e) => setMvp(e.target.value)}>
+            <option value="">No pick</option>
+            {bundle.roster.map((p) => (
+              <option key={p.id} value={p.id}>{playerLabel(p)} ({p.side === 'home' ? bundle.board.homeName : bundle.board.awayName})</option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       <button className="btn btn-primary" type="button" disabled={busy} onClick={() => onConfirm(mvp || undefined)}>
         Confirm result
       </button>

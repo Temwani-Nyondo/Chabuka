@@ -126,11 +126,12 @@ export async function fetchCompetitionView(id: string, userId: string): Promise<
           approved.filter((e) => e.group_label === label).map((e) => e.team_id),
           fixtures.filter((f) => f.stage === 'group' && f.group_label === label),
           points,
+          competition.tiebreak_order ?? null,
         ),
       });
     }
   } else if (!isDrawFormat(competition.format)) {
-    tables.push({ label: null, rows: leagueTable(approved.map((e) => e.team_id), fixtures.filter((f) => f.stage === 'league'), points) });
+    tables.push({ label: null, rows: leagueTable(approved.map((e) => e.team_id), fixtures.filter((f) => f.stage === 'league'), points, competition.tiebreak_order ?? null) });
   }
   const ko = fixtures.filter((f) => f.stage === 'knockout');
   const rounds = ko.length ? Math.max(...ko.map((f) => f.round ?? 1)) : 0;

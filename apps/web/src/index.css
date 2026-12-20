@@ -2386,6 +2386,28 @@ button.sheet-item {
 .sb-pick-btn { min-height: 48px; }
 .sb-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .sb-big { min-height: 64px; font-size: 1.05rem; width: 100%; }
+/* Game controls (clock, timeout, end of period) sit in their own band; team controls sit under each team. */
+.sb-game { display: grid; gap: 10px; padding: 12px; border: 2px solid var(--text); border-radius: var(--radius); background: var(--surface); }
+.sb-game-head { display: flex; align-items: center; gap: 10px; font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+.sb-game-tag { background: var(--text); color: var(--surface); border-radius: 6px; padding: 2px 8px; font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.sb-clock-btn { min-height: 72px; font-size: 1.2rem; }
+.sb-clock-stop { border-width: 2px; }
+.sb-game-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.sb-timeout { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--accent); font-weight: 600; }
+.sb-timeout-clock { font-variant-numeric: tabular-nums; font-weight: 800; font-size: 1.4rem; }
+.sb-timeout-up { border-color: var(--danger); }
+.sb-timeout-up .sb-timeout-clock { color: var(--danger); }
+.sb-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.sb-side { display: grid; gap: 8px; align-content: start; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.sb-side-name { margin: 0; font-size: 0.95rem; overflow-wrap: anywhere; text-align: center; }
+.sb-side-note { font-size: 0.8rem; color: var(--muted); text-align: center; }
+.sb-dots { display: inline-flex; gap: 5px; justify-content: center; margin-top: 2px; }
+.sb-dot { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--muted); background: transparent; }
+.sb-dot-used { background: var(--muted); }
+.sb-dots-on .sb-dot-used:last-child { background: var(--accent); border-color: var(--accent); }
+.sb-to-btn { min-height: 48px; }
+.sb-to-on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+.sb-to-btn:disabled { opacity: 0.55; }
 .sb-yellow { background: #e8c200; color: #181206; border-color: #e8c200; }
 .sb-red { background: var(--danger); color: #fff; border-color: var(--danger); }
 .sb-setup-player { display: inline-flex; gap: 4px; align-items: center; }
@@ -2424,3 +2446,19 @@ button.sheet-item {
 .leaflet-tooltip.km-label::before {
   display: none;
 }
+
+/* Scoring at a court (code, no account) and cue-sport frames */
+.court-page { display: grid; gap: 0.9rem; align-content: start; }
+.court-enter { display: grid; gap: 0.8rem; padding: 1rem; }
+.court-code { font-size: 1.6rem; letter-spacing: 0.25em; text-align: center; text-transform: uppercase; }
+.court-wait { padding: 1rem; display: grid; gap: 0.4rem; }
+.court-bar { padding-bottom: 0; }
+.sb-frames-head { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.2rem; }
+.sb-cue { width: 14px; height: 14px; border-radius: 50%; background: #f4f1e8; border: 1px solid var(--line, #cfcabb); box-shadow: inset -2px -2px 0 rgba(0, 0, 0, 0.12); flex: none; }
+.sb-toggles { display: grid; gap: 0.4rem; padding: 0.4rem 0; }
+.sb-toggle { display: flex; align-items: center; gap: 0.55rem; font-size: 0.95rem; min-height: 44px; }
+.sb-toggle input { width: 22px; height: 22px; }
+.sb-frames { display: flex; flex-wrap: wrap; gap: 0.4rem; list-style: none; margin: 0.5rem 0 0; padding: 0; }
+.sb-frame { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.2rem 0.55rem; border-radius: 999px; border: 1px solid var(--line, #d8d4c6); font-size: 0.85rem; }
+.sb-frame-no { font-weight: 700; opacity: 0.6; }
+.sb-frame-tag { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.7; }

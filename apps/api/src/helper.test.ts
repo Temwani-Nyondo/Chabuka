@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError } from './actions.js';
-import { createReactionGate, createSentenceHold, HELPER_TOOLS, localiseTimes, nowLine, routeTools, runHelperTurn, tameReaction, toLusakaIso } from './helper.js';
+import { createReactionGate, createSentenceHold, HELPER_TOOLS, localiseTimes, nowLine, resolveSportNames, routeTools, runHelperTurn, tameReaction, toLusakaIso } from './helper.js';
 import type { ModelResult } from './model.js';
 
 const db = {} as SupabaseClient;
@@ -221,6 +221,33 @@ describe('runHelperTurn', () => {
     expect(turn.reply).toBe('Checked your week — nothing new.');
     const calls = chat.mock.calls as { tools?: unknown[] }[][];
     expect((calls[calls.length - 1]?.[0]?.tools as unknown[]).length).toBe(0);
+  });
+
+  it('creates a game from a sport name: "Football" becomes the sport id, whatever the case', async () => {
+    const FOOTBALL = 'e96bc9fe-45a8-47d2-9ab3-7c8d468c9d4b';
+    const sportsDb = {
+      from: () => ({ select: async () => ({ data: [{ id: FOOTBALL, name: 'Football' }, { id: '11111111-1111-4111-8111-111111111111', name: 'futsal' }] }) }),
+    } as unknown as SupabaseClient;
+    const chat = vi
+      .fn()
+      .mockResolvedValueOnce(result({ toolCalls: [{ id: 'c1', name: 'create_match', arguments: '{"sportId":"football","title":"Sunday 5s"}' }] }))
+      .mockResolvedValueOnce(result({ content: 'Done.' }));
+    const execute = vi.fn().mockResolvedValueOnce({ state: 'organiser', actions: ['withdraw'], matchId: 'm-9' });
+    const turn = await runHelperTurn({ db: sportsDb, userId: 'u1', message: 'Yes, set it up.' }, { chat, execute, known: async () => 'ctx' });
+    expect(execute).toHaveBeenCalledWith('create_match', { sportId: FOOTBALL, title: 'Sunday 5s' });
+    expect(turn.actionsTaken).toEqual([{ name: 'create_match', ok: true, detail: 'match:m-9' }]);
+  });
+
+  it('resolves sport names inside nested fields and leaves ids and unknown names alone', async () => {
+    const sportsDb = {
+      from: () => ({ select: async () => ({ data: [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Football' }, { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'basketball' }] }) }),
+    } as unknown as SupabaseClient;
+    expect(await resolveSportNames(sportsDb, { competition: { sportId: '5-a-side Football', name: 'Cup' } })).toEqual({
+      competition: { sportId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Cup' },
+    });
+    expect(await resolveSportNames(sportsDb, { sportId: 'BASKETBALL' })).toEqual({ sportId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+    expect(await resolveSportNames(sportsDb, { sportId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' })).toEqual({ sportId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' });
+    expect(await resolveSportNames(sportsDb, { sportId: 'quidditch' })).toEqual({ sportId: 'quidditch' });
   });
 
   it('attaches linkable ids to created matches and bookings', async () => {

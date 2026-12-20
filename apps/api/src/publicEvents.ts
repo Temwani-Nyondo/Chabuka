@@ -54,16 +54,17 @@ export async function getPublicEvent(svc: SupabaseClient, id: string) {
     venue: s(f['venue_name']),
   }));
   const points = { win: n(c['points_win']) ?? 3, draw: n(c['points_draw']) ?? 1, loss: n(c['points_loss']) ?? 0 };
+  const tiebreak = Array.isArray(c['tiebreak_order']) ? (c['tiebreak_order'] as string[]) : null;
   const forTable = (list: typeof scored) =>
     list.map((f) => ({ home_team_id: f.homeTeamId ?? '', away_team_id: f.awayTeamId ?? '', home_score: f.homeScore, away_score: f.awayScore, status: f.status }));
   const tables: { label: string | null; rows: ReturnType<typeof leagueTable> }[] = [];
   if (c['format'] === 'groups_knockout') {
     const labels = [...new Set(entries.map((e) => e.group_label).filter((x): x is string => !!x))].sort();
     for (const label of labels) {
-      tables.push({ label, rows: leagueTable(entries.filter((e) => e.group_label === label).map((e) => e.team_id), forTable(scored.filter((f) => f.stage === 'group' && f.group === label)) as never, points) });
+      tables.push({ label, rows: leagueTable(entries.filter((e) => e.group_label === label).map((e) => e.team_id), forTable(scored.filter((f) => f.stage === 'group' && f.group === label)) as never, points, tiebreak) });
     }
   } else if (c['format'] !== 'knockout') {
-    tables.push({ label: null, rows: leagueTable(entries.map((e) => e.team_id), forTable(scored.filter((f) => f.stage === 'league')) as never, points) });
+    tables.push({ label: null, rows: leagueTable(entries.map((e) => e.team_id), forTable(scored.filter((f) => f.stage === 'league')) as never, points, tiebreak) });
   }
   const ko = scored.filter((f) => f.stage === 'knockout');
   const rounds = ko.length ? Math.max(...ko.map((f) => f.round ?? 1)) : 0;

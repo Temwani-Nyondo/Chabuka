@@ -19,13 +19,14 @@ import type {
   ScoreboardState,
 } from '@chabuka/shared';
 import { ActionError, clearFixtureResult, notifyUsers, recordFixtureResult } from './actions.js';
+import { finishPoolFromBoard } from './pool.js';
 
 // Scoreboard: the API is the only door. Tables have no client policies, so every
 // permission check lives here. The live state is always computed by the shared
 // reducer from the event log, never stored by hand.
 
 const STARTERS: Record<ScoreboardSport, number> = {
-  football: 11, futsal: 5, basketball: 5, netball: 7, tennis: 0, padel: 0,
+  football: 11, futsal: 5, basketball: 5, netball: 7, tennis: 0, padel: 0, pool: 0,
 };
 const MAX_BACKDATE_MS = 6 * 60 * 60 * 1000;
 const MAX_FUTURE_MS = 30_000;
@@ -49,6 +50,8 @@ interface BoardRow {
   timekeeper_id?: string | null;
   appointed_by: string | null;
   created_by: string;
+  pool_match_id?: string | null;
+  court_id?: string | null;
   home_score: number;
   away_score: number;
   mvp_player_id: string | null;
@@ -120,7 +123,7 @@ export interface ControlBundle extends BoardBundle {
 
 // --- Loading ---------------------------------------------------------------------
 
-async function loadBoard(service: SupabaseClient, by: { id?: string; code?: string }): Promise<BoardRow> {
+export async function loadBoard(service: SupabaseClient, by: { id?: string; code?: string }): Promise<BoardRow> {
   const q = service.from('scoreboards').select('*');
   const { data, error } = await (by.id ? q.eq('id', by.id) : q.eq('share_code', by.code ?? '')).maybeSingle();
   if (error) throw new ActionError(500, 'Could not load the scoreboard.');
@@ -158,6 +161,9 @@ function toRecord(row: EventRow): ScoreboardEventRecord {
     ...(typeof p['points'] === 'number' ? { points: p['points'] } : {}),
     ...(p['ownGoal'] ? { ownGoal: true } : {}),
     ...(p['note'] ? { note: String(p['note']) } : {}),
+    ...(p['breaker'] ? { breaker: p['breaker'] as 'home' | 'away' } : {}),
+    ...(p['runout'] ? { runout: true } : {}),
+    ...(typeof p['innings'] === 'number' ? { innings: p['innings'] } : {}),
   };
 }
 
@@ -202,7 +208,7 @@ async function publicBoard(service: SupabaseClient, board: BoardRow): Promise<Pu
   };
 }
 
-async function bundleOf(service: SupabaseClient, board: BoardRow): Promise<BoardBundle> {
+export async function bundleOf(service: SupabaseClient, board: BoardRow): Promise<BoardBundle> {
   const [players, events, pub] = await Promise.all([loadPlayers(service, board.id), loadEvents(service, board.id), publicBoard(service, board)]);
   return {
     board: pub,
@@ -348,6 +354,7 @@ function applyOverrides(config: ScoreboardConfig, o: CreateScoreboardInput['conf
   if (config.kind === 'periods') {
     return { ...config, ...(o.periodMinutes ? { periodMinutes: o.periodMinutes } : {}) };
   }
+  if (config.kind === 'frames') return config;
   return {
     ...config,
     ...(o.goldenPoint !== undefined ? { goldenPoint: o.goldenPoint } : {}),
@@ -666,7 +673,7 @@ export interface AddEventsResult {
 
 function payloadOf(e: ScoreboardEventInput): Record<string, unknown> {
   const p: Record<string, unknown> = {};
-  for (const k of ['side', 'playerId', 'assistId', 'inId', 'outId', 'card', 'foul', 'points', 'ownGoal', 'note'] as const) {
+  for (const k of ['side', 'playerId', 'assistId', 'inId', 'outId', 'card', 'foul', 'points', 'ownGoal', 'note', 'breaker', 'runout', 'innings'] as const) {
     if (e[k] !== undefined) p[k] = e[k];
   }
   return p;
@@ -678,11 +685,13 @@ export async function addScoreboardEvents(
   boardId: string,
   rawEvents: unknown[],
   now: number = Date.now(),
+  /** Scoring through a court code: the court has already been checked against this board, so no account is needed. */
+  via?: { sessionId: string },
 ): Promise<AddEventsResult> {
   let board = await loadBoard(service, { id: boardId });
   const clockOnly = rawEvents.every((e) => CLOCK_EVENT_TYPES.has(String((e as { type?: unknown } | null)?.type ?? '')));
   const isTimekeeper = !!board.timekeeper_id && board.timekeeper_id === userId;
-  if (board.official_id !== userId && !(isTimekeeper && clockOnly)) {
+  if (!via && board.official_id !== userId && !(isTimekeeper && clockOnly)) {
     throw new ActionError(403, isTimekeeper ? 'The timekeeper runs the clock; the scorekeeper records goals and cards.' : 'Only the appointed official can record events.');
   }
   const players = await loadPlayers(service, board.id);
@@ -724,7 +733,8 @@ export async function addScoreboardEvents(
       type: event.type,
       at,
       payload: payloadOf(event),
-      created_by: userId,
+      created_by: via ? null : userId,
+      ...(via ? { court_session_id: via.sessionId } : {}),
     });
     if (error) {
       const code = (error as { code?: string }).code;
@@ -766,16 +776,21 @@ export async function addScoreboardEvents(
   return result;
 }
 
-export async function undoLastEvent(service: SupabaseClient, userId: string, boardId: string): Promise<{ voidedSeq: number | null; status: BoardRow['status'] }> {
+export async function undoLastEvent(
+  service: SupabaseClient,
+  userId: string,
+  boardId: string,
+  via?: { sessionId: string },
+): Promise<{ voidedSeq: number | null; status: BoardRow['status'] }> {
   let board = await loadBoard(service, { id: boardId });
-  if (board.official_id !== userId) throw new ActionError(403, 'Only the appointed official can undo.');
+  if (!via && board.official_id !== userId) throw new ActionError(403, 'Only the appointed official can undo.');
   const players = await loadPlayers(service, board.id);
   const events = (await loadEvents(service, board.id)).map(toRecord);
   const last = [...events].reverse().find((e) => !e.voided);
   if (!last) return { voidedSeq: null, status: board.status };
   const { error } = await service
     .from('scoreboard_events')
-    .update({ voided: true, voided_by: userId })
+    .update({ voided: true, voided_by: via ? null : userId })
     .eq('scoreboard_id', board.id)
     .eq('seq', last.seq);
   if (error) throw new ActionError(500, 'Could not undo.');
@@ -810,10 +825,11 @@ export async function finishScoreboard(
   userId: string,
   boardId: string,
   opts: { mvpPlayerId?: string } = {},
+  via?: { sessionId: string },
 ): Promise<{ homeScore: number; awayScore: number }> {
   const board = await loadBoard(service, { id: boardId });
   const isOfficial = board.official_id === userId;
-  if (!isOfficial && !(await managerOf(service, board, userId))) {
+  if (!via && !isOfficial && !(await managerOf(service, board, userId))) {
     throw new ActionError(403, 'Only the official or the organiser can confirm the result.');
   }
   if (board.result_posted) throw new ActionError(409, 'The result is already in.');
@@ -826,12 +842,14 @@ export async function finishScoreboard(
     throw new ActionError(400, 'That player is not in this game.');
   }
 
-  if (board.fixture_id) {
+  if (board.pool_match_id) {
+    await finishPoolFromBoard(service, board.pool_match_id, score.home, score.away, board.created_by);
+  } else if (board.fixture_id) {
     const { data } = await service.from('fixtures').select('status').eq('id', board.fixture_id).maybeSingle();
     if ((data as { status?: string } | null)?.status === 'finished') {
       throw new ActionError(409, 'This fixture already has a result.');
     }
-    await recordFixtureResult(service, board.fixture_id, score.home, score.away, userId);
+    await recordFixtureResult(service, board.fixture_id, score.home, score.away, via ? board.created_by : userId);
   } else if (board.match_id) {
     // The board ended, so the game is over: close it out so it counts in records and ratings.
     const { error } = await service.from('matches').update({ home_score: score.home, away_score: score.away, status: 'finished' }).eq('id', board.match_id);
@@ -852,7 +870,7 @@ export async function finishScoreboard(
     .eq('id', board.id);
   if (error) throw new ActionError(500, 'Could not save the result.');
   // Goals, assists, cards and the best player now count in everyone's record (and the rating, for team games).
-  await onGameFinished(service, board.match_id ? 'match' : 'fixture', (board.match_id ?? board.fixture_id)!);
+  if (!board.pool_match_id) await onGameFinished(service, board.match_id ? 'match' : 'fixture', (board.match_id ?? board.fixture_id)!);
   const fresh = await loadBoard(service, { id: board.id });
   await broadcast(service, board.share_code, { board: await publicBoard(service, fresh), add: [], voided: [] });
   return { homeScore: score.home, awayScore: score.away };

@@ -74,12 +74,20 @@ export class ScoreboardApiError extends Error {
   }
 }
 
+/** A court token is passed around like a sign-in token, with this prefix, so the same screens work with or without an account. */
+export const COURT_PREFIX = 'court:';
+export const isCourtToken = (t: string | undefined): t is string => !!t && t.startsWith(COURT_PREFIX);
+
 async function call<T>(path: string, method: string, token?: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
+    const court = isCourtToken(token);
     res = await fetch(`${API_BASE}${path}`, {
       method,
-      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      headers: {
+        'content-type': 'application/json',
+        ...(court ? { 'x-court-token': token.slice(COURT_PREFIX.length) } : token ? { authorization: `Bearer ${token}` } : {}),
+      },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch {
@@ -92,7 +100,15 @@ async function call<T>(path: string, method: string, token?: string, body?: unkn
 }
 
 export const fetchPublicBoard = (code: string) => call<BoardBundle>(`/api/public/scoreboard/${encodeURIComponent(code)}`, 'GET');
-export const fetchControlBoard = (token: string, id: string) => call<ControlBundle>(`/api/scoreboards/${id}`, 'GET', token);
+export const fetchControlBoard = async (token: string, id: string): Promise<ControlBundle> => {
+  if (isCourtToken(token)) {
+    const view = await call<CourtView>('/api/court/view', 'GET', token);
+    if (!view.board) throw new ScoreboardApiError(view.note ?? 'Nothing is on this court yet.', 409);
+    // Whoever holds the court code is the scorekeeper for this one board.
+    return { ...view.board, isOfficial: true, isTimekeeper: false, timekeeper: null, canManage: false, fixtureId: null, matchId: null, candidates: [], pickup: false };
+  }
+  return call<ControlBundle>(`/api/scoreboards/${id}`, 'GET', token);
+};
 export const fetchTargetInfo = (token: string, target: { fixtureId?: string; matchId?: string }) =>
   call<TargetInfo>(
     `/api/scoreboards/by-target?${target.fixtureId ? `fixtureId=${target.fixtureId}` : `matchId=${target.matchId}`}`,
@@ -117,11 +133,43 @@ export const postEventsCall = (token: string, id: string, events: ScoreboardEven
     error: { index: number; message: string } | null;
     status: PublicBoard['status'];
     score: { home: number; away: number };
-  }>(`/api/scoreboards/${id}/events`, 'POST', token, { events });
+  }>(isCourtToken(token) ? '/api/court/events' : `/api/scoreboards/${id}/events`, 'POST', token, { events });
 export const undoCall = (token: string, id: string) =>
-  call<{ voidedSeq: number | null; status: PublicBoard['status'] }>(`/api/scoreboards/${id}/undo`, 'POST', token, {});
+  call<{ voidedSeq: number | null; status: PublicBoard['status'] }>(isCourtToken(token) ? '/api/court/undo' : `/api/scoreboards/${id}/undo`, 'POST', token, {});
 export const finishCall = (token: string, id: string, mvpPlayerId?: string) =>
-  call<{ homeScore: number; awayScore: number }>(`/api/scoreboards/${id}/finish`, 'POST', token, mvpPlayerId ? { mvpPlayerId } : {});
+  call<{ homeScore: number; awayScore: number }>(
+    isCourtToken(token) ? '/api/court/finish' : `/api/scoreboards/${id}/finish`,
+    'POST',
+    token,
+    mvpPlayerId && !isCourtToken(token) ? { mvpPlayerId } : {},
+  );
+
+// --- Scoring at a court with a code (no account) ------------------------------------
+
+export interface CourtInfo {
+  id: string;
+  label: string;
+  kind: 'court' | 'table' | 'pitch';
+  competition: string;
+}
+export interface CourtMatchInfo {
+  kind: 'fixture' | 'pool';
+  id: string;
+  matchNo: number | null;
+  roundLabel: string | null;
+  a: string;
+  b: string;
+  raceTo: number | null;
+}
+export interface CourtView {
+  court: CourtInfo;
+  match: CourtMatchInfo | null;
+  board: (BoardBundle & { id: string }) | null;
+  note: string | null;
+}
+export const enterCourtCall = (code: string, deviceId: string) =>
+  call<{ token: string; expiresAt: string; court: CourtInfo }>('/api/court/enter', 'POST', undefined, { code, deviceId });
+export const fetchCourtView = (token: string) => call<CourtView>('/api/court/view', 'GET', COURT_PREFIX + token);
 
 export function scoreboardUrl(code: string): string {
   return `${window.location.origin}/s/${code}`;

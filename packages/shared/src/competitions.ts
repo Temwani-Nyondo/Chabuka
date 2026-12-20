@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { STANDINGS_PROFILES, tiebreakOrder } from './standings.js';
+import type { TiebreakKey } from './standings.js';
 
 // --- Competitions v2: formats, categories, events, registration, results,
 // recurring game series (Phase 3). Pure logic here; the API applies it.
@@ -224,7 +226,13 @@ const played = (f: ScoredFixture): f is ScoredFixture & { home_team_id: string; 
 
 // Points, then goal difference, then goals scored, then head to head between
 // the tied teams, then name order so the table never jumps about.
-export function leagueTable(teamIds: string[], fixtures: ScoredFixture[], points: PointsRule = { win: 3, draw: 1, loss: 0 }): TableRow[] {
+export function leagueTable(
+  teamIds: string[],
+  fixtures: ScoredFixture[],
+  points: PointsRule = { win: 3, draw: 1, loss: 0 },
+  /** The order tie-breaks are applied in. Defaults to points, goal difference, goals scored, head to head. */
+  order: readonly string[] | null = null,
+): TableRow[] {
   const rows = new Map<string, TableRow>(
     teamIds.map((teamId) => [teamId, { teamId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, goalDifference: 0, points: 0 }]),
   );
@@ -275,14 +283,22 @@ export function leagueTable(teamIds: string[], fixtures: ScoredFixture[], points
     }
     return py - px;
   };
-  return [...rows.values()].sort(
-    (a, b) =>
-      b.points - a.points ||
-      b.goalDifference - a.goalDifference ||
-      b.goalsFor - a.goalsFor ||
-      headToHead(a.teamId, b.teamId) ||
-      a.teamId.localeCompare(b.teamId),
-  );
+  const compare: Record<TiebreakKey, (a: TableRow, b: TableRow) => number> = {
+    points: (a, b) => b.points - a.points,
+    goal_difference: (a, b) => b.goalDifference - a.goalDifference,
+    goals_for: (a, b) => b.goalsFor - a.goalsFor,
+    wins: (a, b) => b.won - a.won,
+    head_to_head: (a, b) => headToHead(a.teamId, b.teamId),
+    fewest_against: (a, b) => a.goalsAgainst - b.goalsAgainst,
+  };
+  const keys = tiebreakOrder(STANDINGS_PROFILES.general, order);
+  return [...rows.values()].sort((a, b) => {
+    for (const k of keys) {
+      const d = compare[k](a, b);
+      if (d !== 0) return d;
+    }
+    return a.teamId.localeCompare(b.teamId);
+  });
 }
 
 // Who goes through from a knockout tie: the score, or the shoot-out winner

@@ -24,6 +24,7 @@ import type { DrawFormat, DrawTarget, PoolSettings } from '@chabuka/shared';
 import { advanceMoves, correctionBlockedBy, decidesEvent, planRows } from './drawStore.js';
 import { ActionError, notifyUsers } from './actions.js';
 import { detailColumns } from './competitions.js';
+import { courtLabels } from './courts.js';
 import { isMinor } from './guardians.js';
 import { refundStake, settleStake } from './stakes.js';
 import { waitappCall } from './waitapp.js';
@@ -560,6 +561,15 @@ async function finish(svc: SupabaseClient, m: MatchRow, framesA: number, framesB
   }
 }
 
+/** A match scored on a court board is over: record the frames as final (the organiser's word, no confirmation wait). */
+export async function finishPoolFromBoard(svc: SupabaseClient, matchId: string, framesA: number, framesB: number, by: string) {
+  const m = await loadMatch(svc, matchId);
+  if (m.status === 'finished') throw new ActionError(409, 'This match already has a result.');
+  const winner = poolWinner(framesA, framesB, m.race_to);
+  if (!winner) throw new ActionError(409, `It's a race to ${m.race_to}: the match is not decided yet.`);
+  await finish(svc, m, framesA, framesB, winner, by);
+}
+
 /** A player in the match (or the organiser) reports the frames. The organiser's word is final; a player's waits for the opponent. */
 export async function reportFrames(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = reportFramesSchema.parse(raw);
@@ -696,6 +706,7 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
   };
   const groups = [...new Set(matches.filter((m) => m.stage === 'group').map((m) => m.group_label ?? 'A'))].sort();
   const mine = entries.filter((e) => e.user_id === userId);
+  const courtName = new Map((await courtLabels(svc, g.id)).map((c) => [c.id, c.label]));
   return {
     id: g.id,
     name: g.name,
@@ -723,6 +734,7 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
       entryA: m.entry_a,
       entryB: m.entry_b,
       courtId: m.court_id,
+      court: m.court_id ? courtName.get(m.court_id) ?? null : null,
       calledAt: m.called_at,
       startedAt: m.started_at,
       startsAt: m.starts_at,

@@ -81,7 +81,7 @@ async function leadersOf(service: SupabaseClient, teamIds: string[]): Promise<st
   return [...new Set(((data ?? []) as { user_id: string; role: Role }[]).filter((m) => isLeader(m.role)).map((m) => m.user_id))];
 }
 
-async function membersOfTeams(service: SupabaseClient, teamIds: string[]): Promise<string[]> {
+export async function membersOfTeams(service: SupabaseClient, teamIds: string[]): Promise<string[]> {
   if (teamIds.length === 0) return [];
   const { data } = await service.from('team_members').select('user_id').in('team_id', teamIds);
   return [...new Set(((data ?? []) as { user_id: string }[]).map((m) => m.user_id))];
@@ -611,7 +611,7 @@ export async function startKnockout(service: SupabaseClient, userId: string, com
   const byGroup = new Map<string, string[]>();
   for (const label of [...new Set(entries.map((e) => e.group_label as string))].sort()) {
     const teams = entries.filter((e) => e.group_label === label).map((e) => e.team_id);
-    const table = leagueTable(teams, fixtures.filter((f) => f.group_label === label), { win: c.points_win, draw: c.points_draw, loss: c.points_loss });
+    const table = leagueTable(teams, fixtures.filter((f) => f.group_label === label), { win: c.points_win, draw: c.points_draw, loss: c.points_loss }, c.tiebreak_order ?? null);
     byGroup.set(label, table.map((r) => r.teamId));
   }
   const seeds = qualifiersToSeeds(byGroup, c.advance_per_group ?? 2);

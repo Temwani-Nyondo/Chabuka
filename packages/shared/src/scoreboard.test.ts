@@ -12,6 +12,8 @@ import {
   validateScoreboardEvent,
 } from './scoreboard.js';
 import type {
+  FramesConfig,
+  FramesState,
   PeriodsConfig,
   PeriodsState,
   RacketConfig,
@@ -190,6 +192,28 @@ describe('period sports', () => {
     expect(validateScoreboardEvent(football, roster, setup, ev(1, 'goal', 1, { side: 'home' }))).toMatch(/Start a period/);
   });
 
+  it('a timeout stops the clock, says who called it, and play resuming restarts the clock', () => {
+    const before = reduceScoreboard(basketball, roster, [ev(1, 'period_start', 0), ev(2, 'timeout', 3, { side: 'away' })]) as PeriodsState;
+    expect(before.status).toBe('paused');
+    expect(before.timeout).toEqual({ side: 'away', startedAt: T0 + 3 * MIN });
+    expect(before.timeouts).toEqual({ home: 0, away: 1 });
+    // The clock does not move during the timeout: still 7:00 left a minute later.
+    expect(displayClock(basketball, before, T0 + 4 * MIN)).toBe('07:00');
+    // Nobody else can call one until play resumes.
+    expect(validateScoreboardEvent(basketball, roster, before, ev(3, 'timeout', 3.5, { side: 'home' }))).toMatch(/already running/);
+    const after = reduceScoreboard(basketball, roster, [ev(1, 'period_start', 0), ev(2, 'timeout', 3, { side: 'away' }), ev(3, 'clock_resume', 4)]) as PeriodsState;
+    expect(after.status).toBe('live');
+    expect(after.timeout).toBeNull();
+    expect(displayClock(basketball, after, T0 + 5 * MIN)).toBe('06:00');
+    // A timeout called while play is already stopped also counts, and the clock stays stopped.
+    const dead = reduceScoreboard(basketball, roster, [ev(1, 'period_start', 0), ev(2, 'clock_pause', 2), ev(3, 'timeout', 2.2, { side: 'home' })]) as PeriodsState;
+    expect(dead.timeout?.side).toBe('home');
+    expect(displayClock(basketball, dead, T0 + 9 * MIN)).toBe('08:00');
+    // The end of the period clears it.
+    const ended = reduceScoreboard(basketball, roster, [ev(1, 'period_start', 0), ev(2, 'timeout', 3, { side: 'away' }), ev(3, 'period_end', 4)]) as PeriodsState;
+    expect(ended.timeout).toBeNull();
+  });
+
   it('basketball: 1, 2 and 3 point scores, countdown labels, timeouts limit', () => {
     const state = reduceScoreboard(basketball, roster, [
       ev(1, 'period_start', 0),
@@ -206,9 +230,12 @@ describe('period sports', () => {
     expect(validateScoreboardEvent(football, roster, reduceScoreboard(football, roster, [ev(1, 'period_start', 0)]), ev(2, 'goal', 4, { side: 'home', points: 3 }))).toMatch(/worth/);
     let t = state;
     for (let i = 0; i < 5; i++) {
-      t = reduceScoreboard(basketball, roster, [...[ev(1, 'period_start', 0)], ...Array.from({ length: i + 1 }, (_, k) => ev(2 + k, 'timeout', 1 + k, { side: 'home' }))]) as PeriodsState;
+      // Each timeout is followed by play resuming.
+      const log = [ev(1, 'period_start', 0), ...Array.from({ length: i + 1 }, (_, k) => [ev(2 + 2 * k, 'timeout', 1 + k, { side: 'home' }), ev(3 + 2 * k, 'clock_resume', 1.5 + k)]).flat()];
+      t = reduceScoreboard(basketball, roster, log) as PeriodsState;
     }
-    expect(validateScoreboardEvent(basketball, roster, t, ev(9, 'timeout', 7, { side: 'home' }))).toMatch(/No timeouts/);
+    expect(t.timeouts.home).toBe(5);
+    expect(validateScoreboardEvent(basketball, roster, t, ev(20, 'timeout', 7, { side: 'home' }))).toMatch(/No timeouts/);
     expect(validateScoreboardEvent(football, roster, reduceScoreboard(football, roster, [ev(1, 'period_start', 0)]), ev(2, 'timeout', 1, { side: 'home' }))).toMatch(/no timeouts/);
   });
 
@@ -362,5 +389,52 @@ describe('tennis and padel', () => {
     expect(validateScoreboardEvent(tennis, [], live, ev(2, 'point', 1))).toMatch(/who won/);
     expect(validateScoreboardEvent(tennis, [], live, ev(2, 'goal', 1, { side: 'home' }))).toMatch(/does not apply/);
     expect(validateScoreboardEvent(tennis, [], live, ev(2, 'point', 1, { side: 'away' }))).toBeNull();
+  });
+});
+
+describe('frames (cue sports)', () => {
+  const pool = { ...(presetFor('pool') as FramesConfig), raceTo: 3 };
+  const run = (cfg: FramesConfig, list: ScoreboardEventRecord[]) => reduceScoreboard(cfg, [], list) as FramesState;
+
+  it('maps snooker and billiards to the pool board', () => {
+    expect(scoreboardSportFor('Snooker')).toBe('pool');
+    expect(scoreboardSportFor('Billiards')).toBe('pool');
+    expect(pool.kind).toBe('frames');
+  });
+
+  it('plays a race, alternating the break, and ends at the target', () => {
+    const s = run(pool, [
+      ev(1, 'period_start', 0),
+      ev(2, 'frame', 10, { side: 'home' }), // home broke, held
+      ev(3, 'frame', 20, { side: 'home' }), // away broke, home stole
+      ev(4, 'frame', 30, { side: 'away' }), // home broke, away stole
+      ev(5, 'frame', 40, { side: 'home', runout: true }),
+    ]);
+    expect(s.score).toEqual({ home: 3, away: 1 });
+    expect(s.status).toBe('ended');
+    expect(s.winner).toBe('home');
+    expect(s.stats.home).toMatchObject({ frames: 3, breakAndWins: 1, stolen: 2, runouts: 1, breaks: 2 });
+    expect(s.stats.away).toMatchObject({ frames: 1, stolen: 1, breaks: 2 });
+    expect(s.frames[1]!.durationMs).toBe(10 * MIN);
+  });
+
+  it('winner-breaks and a manual breaker override', () => {
+    const cfg: FramesConfig = { ...pool, breakRule: 'winner', raceTo: 5 };
+    const s = run(cfg, [ev(1, 'period_start', 0), ev(2, 'frame', 5, { side: 'away' }), ev(3, 'frame', 9, { side: 'home' })]);
+    expect(s.frames[1]!.breaker).toBe('away');
+    expect(s.nextBreaker).toBe('home');
+    const o = run(cfg, [ev(1, 'period_start', 0), ev(2, 'frame', 5, { side: 'home', breaker: 'away' })]);
+    expect(o.frames[0]!.breaker).toBe('away');
+    expect(o.stats.home.stolen).toBe(1);
+  });
+
+  it('ignores frames before the start and after the end, and validates', () => {
+    expect(run(pool, [ev(1, 'frame', 1, { side: 'home' })]).score).toEqual({ home: 0, away: 0 });
+    const live = run(pool, [ev(1, 'period_start', 0)]);
+    expect(validateScoreboardEvent(pool, [], live, ev(2, 'frame', 1))).toMatch(/who won/);
+    expect(validateScoreboardEvent(pool, [], live, ev(2, 'goal', 1, { side: 'home' }))).toMatch(/does not apply/);
+    expect(validateScoreboardEvent(pool, [], live, ev(2, 'frame', 1, { side: 'home' }))).toBeNull();
+    const setup = run(pool, []);
+    expect(validateScoreboardEvent(pool, [], setup, ev(1, 'frame', 1, { side: 'home' }))).toMatch(/Start the match/);
   });
 });
