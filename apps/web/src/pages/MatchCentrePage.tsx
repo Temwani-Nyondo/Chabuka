@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import MatchFoundOverlay from '../components/MatchFoundOverlay';
+import { sportBackdrop } from '../components/ui/sport';
 import { averageFrameMs } from '@chabuka/shared';
 import type { FramesState } from '@chabuka/shared';
 import { Card, ResultPill } from '../components/ui';
 import { Lineups, ScoreFace, Timeline } from '../components/scoreboard/ScoreFace';
+import StreamEmbed from '../components/StreamEmbed';
+import TiePanel from '../components/TiePanel';
+import { useAuth } from '../auth/AuthContext';
 import { VersusHeader } from '../components/match/VersusHeader';
 import { fetchMatchCentre } from '../lib/matchCentre';
 import type { CentreSide, MatchCentre } from '../lib/matchCentre';
@@ -17,6 +22,9 @@ export default function MatchCentrePage() {
   const [m, setM] = useState<MatchCentre | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [params] = useSearchParams();
+  const { session } = useAuth();
+  const [called, setCalled] = useState(params.get('called') === '1');
 
   useEffect(() => {
     let stop = false;
@@ -77,6 +85,7 @@ export default function MatchCentrePage() {
 
   return (
     <div className="page grid content-start gap-4">
+      {called && m.court && !finished ? <MatchFoundOverlay home={m.a.name} away={m.b.name} court={m.court} backdrop={sportBackdrop(m.sport)} onClose={() => setCalled(false)} /> : null}
       <Link to={m.kind === 'pool' ? `/pool/${m.competitionId}` : `/competitions/${m.competitionId}`} className="text-[13px] font-semibold text-muted">
         ← {m.competition}
       </Link>
@@ -95,6 +104,8 @@ export default function MatchCentrePage() {
         raceTo={m.raceTo}
       />
 
+      {m.streamUrl && !finished ? <StreamEmbed url={m.streamUrl} /> : null}
+
       {finished && winnerSide ? (
         <Card className="p-4 text-center">
           <p className="text-[12px] font-bold uppercase tracking-wide text-muted">{m.roundLabel === 'Final' ? 'Champions' : 'Winner'}</p>
@@ -105,6 +116,8 @@ export default function MatchCentrePage() {
           </p>
         </Card>
       ) : null}
+
+      {m.kind === 'fixture' && session?.access_token ? <TiePanel token={session.access_token} fixtureId={m.id} /> : null}
 
       {framesState ? <FramesGrid state={framesState} a={m.a.name} b={m.b.name} /> : null}
       {bundle && state && state.kind !== 'frames' ? (

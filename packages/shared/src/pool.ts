@@ -84,6 +84,15 @@ export const challengePoolSchema = z.object({
   venueId: z.string().uuid().optional(),
 });
 
+/** A finished casual game kept on the player's own scoreboard, sent for the other player to confirm. */
+export const recordPoolResultSchema = z.object({
+  opponentId: z.string().uuid(),
+  game: z.enum(POOL_GAMES).default('8-ball'),
+  raceTo: z.number().int().min(1).max(25),
+  framesMine: z.number().int().min(0).max(25),
+  framesTheirs: z.number().int().min(0).max(25),
+});
+
 /** A valid final score: one side reached the race, the other is below it. */
 export function poolWinner(framesA: number, framesB: number, raceTo: number): 'a' | 'b' | null {
   if (framesA === raceTo && framesB < raceTo) return 'a';

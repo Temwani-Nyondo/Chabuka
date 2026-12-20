@@ -2462,3 +2462,47 @@ button.sheet-item {
 .sb-frame { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.2rem 0.55rem; border-radius: 999px; border: 1px solid var(--line, #d8d4c6); font-size: 0.85rem; }
 .sb-frame-no { font-weight: 700; opacity: 0.6; }
 .sb-frame-tag { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.7; }
+
+/* Venue TV */
+.tv { min-height: 100vh; background: var(--tv-surface, #0f3a20); color: #f4f6f2; padding: 2vw; display: grid; grid-template-rows: auto 1fr auto; gap: 2vw; }
+.tv-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.tv-head h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 3rem); }
+.tv-head span { font-size: clamp(1rem, 1.6vw, 1.6rem); opacity: 0.8; }
+.tv-grid { display: grid; gap: 1.5vw; align-content: start; }
+.tv-court { background: rgba(255, 255, 255, 0.08); border: 2px solid rgba(255, 255, 255, 0.16); border-radius: 18px; padding: 1.6vw; text-align: center; display: grid; gap: 0.5vw; align-content: start; }
+.tv-live { border-color: var(--tv-accent, #9fe0a6); }
+.tv-court h2 { margin: 0; font-size: clamp(1.2rem, 2vw, 2rem); color: var(--tv-accent, #9fe0a6); }
+.tv-round { margin: 0; opacity: 0.75; font-size: clamp(0.8rem, 1.2vw, 1.2rem); }
+.tv-side { margin: 0; font-weight: 800; font-size: clamp(1.1rem, 2.2vw, 2.4rem); line-height: 1.15; overflow-wrap: anywhere; }
+.tv-score { margin: 0; font-weight: 900; font-size: clamp(2rem, 5vw, 5.5rem); line-height: 1; font-variant-numeric: tabular-nums; }
+.tv-pill { margin: 0.4vw auto 0; padding: 0.15em 0.8em; border-radius: 999px; background: #fff; color: #111; font-weight: 800; font-size: clamp(0.8rem, 1.1vw, 1.1rem); text-transform: uppercase; }
+.tv-pill-soft { background: transparent; color: inherit; border: 1px solid rgba(255, 255, 255, 0.5); }
+.tv-free { margin: 2vw 0; font-size: clamp(1.4rem, 3vw, 3rem); opacity: 0.55; }
+.tv-foot { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 2vw; font-size: clamp(0.9rem, 1.4vw, 1.4rem); }
+.tv-foot h3 { margin: 0 0 0.4em; color: var(--tv-accent, #9fe0a6); text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.85em; }
+.tv-foot p { margin: 0.2em 0; }
+.tv-draw { grid-column: span 2; }
+.tv-draw-cols { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1.5vw; }
+.tv-draw-head { font-weight: 800; opacity: 0.7; text-transform: uppercase; font-size: 0.8em; letter-spacing: 0.06em; }
+.tv-draw-col p.tv-draw-done { opacity: 0.6; }
+.tv-draw-col p.tv-draw-live { color: var(--tv-accent, #9fe0a6); font-weight: 700; }
+.tv-note { font-size: 1.4rem; opacity: 0.7; }
+
+/* Print */
+.print-doc { max-width: 820px; margin: 0 auto; padding: 1rem; color: #111; background: #fff; }
+.print-bar { display: flex; justify-content: space-between; margin-bottom: 1rem; }
+.print-table { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1rem; font-size: 0.95rem; }
+.print-table th, .print-table td { border: 1px solid #222; padding: 0.45rem 0.5rem; text-align: left; }
+.print-frames td { height: 2.4rem; }
+.print-sheet { break-before: page; padding-top: 1rem; }
+.print-vs { font-size: 1.6rem; font-weight: 800; }
+.print-vs span { font-weight: 400; opacity: 0.6; }
+.print-two { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.print-box { border: 1px solid #222; padding: 0.6rem; }
+.print-lines { height: 9rem; background: repeating-linear-gradient(#fff 0, #fff 1.9rem, #999 1.9rem, #999 2rem); }
+.print-lines-short { height: 5rem; }
+@media print {
+  .print-bar { display: none; }
+  .print-doc { max-width: none; padding: 0; }
+  @page { size: A4; margin: 14mm; }
+}

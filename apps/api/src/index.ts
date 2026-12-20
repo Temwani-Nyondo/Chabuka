@@ -5,7 +5,9 @@ import { ActionError, runAction, toHttpError } from './actions.js';
 import { runHelperTurn } from './helper.js';
 import * as courts from './courts.js';
 import * as courtScoring from './courtScoring.js';
-import { matchCentre } from './matchCentre.js';
+import { matchCentre, topPerformers } from './matchCentre.js';
+import { tvView } from './tv.js';
+import * as ties from './ties.js';
 import * as vb from './venueBooking.js';
 import * as handshake from './venueHandshake.js';
 import * as golf from './golf.js';
@@ -887,6 +889,15 @@ app.get('/api/public/orgs/:id', async (req, res) => {
     sendError(res, err, 'public organisation');
   }
 });
+app.get('/match/:kind/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=30');
+    res.type('html').send(await publicEvents.matchPageHtml(createServiceClient(), String(req.params['kind'] ?? ''), String(req.params['id'] ?? '')));
+  } catch (err) {
+    console.error('match page failed:', err);
+    res.redirect(302, '/');
+  }
+});
 app.get('/i/:code', async (req, res) => {
   try {
     const code = String(req.params['code'] ?? '').slice(0, 40);
@@ -951,6 +962,22 @@ app.post('/api/court/finish', async (req, res) => {
   }
 });
 
+app.post('/api/court/tie-game', async (req, res) => {
+  try {
+    res.json(await courtScoring.courtTieGame(createServiceClient(), courtToken(req), req.body));
+  } catch (err) {
+    sendError(res, err, 'court tie game');
+  }
+});
+
+app.get('/api/public/tv/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await tvView(createServiceClient(), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'tv view');
+  }
+});
 app.get('/api/public/match/:kind/:id', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
@@ -1558,12 +1585,18 @@ app.get('/api/orgs/roster-claim/:code', async (req, res) => {
 
 // --- Courts, tables and pitches (courts.ts): the Day board and "send to court" ---------------------------------------
 socialGet('/api/courts/:id/day', 'day board', (u, p) => courts.dayBoard(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/competitions/:id/performers', 'performers', (_u, p) => topPerformers(createServiceClient(), uuidOr404(p['id'])));
+socialGet('/api/ties/:fixtureId', 'ties', (u, p) => ties.tieView(createServiceClient(), u, uuidOr404(p['fixtureId'])));
 socialGet('/api/courts/:id', 'courts', (_u, p) => courts.courtLabels(createServiceClient(), uuidOr404(p['id'])));
 const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
   ['/api/courts/add', courts.addCourts],
   ['/api/courts/update', courts.updateCourt],
   ['/api/courts/remove', courts.removeCourt],
   ['/api/courts/send', courts.sendToCourt],
+  ['/api/courts/stream', courts.setStream],
+  ['/api/ties/template', ties.setTieTemplate],
+  ['/api/ties/lineup', ties.setTieLineup],
+  ['/api/ties/record', ties.recordTieGame],
 ];
 for (const [path, run] of courtPosts) {
   app.post(path, async (req, res) => {
@@ -1580,6 +1613,7 @@ for (const [path, run] of courtPosts) {
 
 // --- Pool and billiards (pool.ts): tournaments, casual challenges, ratings ----------------------------------------
 socialGet('/api/pool/me', 'my pool', (u) => pool.myPool(createServiceClient(), u));
+socialGet('/api/pool/opponents', 'pool opponents', (u) => pool.poolOpponents(createServiceClient(), u));
 socialGet('/api/pool/rankings', 'pool rankings', () => pool.poolLeaderboard(createServiceClient()));
 socialGet('/api/pool/events/:id', 'pool tournament', (u, p) => pool.poolView(createServiceClient(), u, uuidOr404(p['id'])));
 const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
@@ -1596,6 +1630,7 @@ const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: strin
   ['/api/pool/matches/confirm', pool.confirmFrames],
   ['/api/pool/matches/dispute', pool.disputeFrames],
   ['/api/pool/challenges', pool.challengePlayer],
+  ['/api/pool/challenges/record', pool.recordCasualResult],
   ['/api/pool/challenges/respond', pool.respondChallenge],
   ['/api/pool/challenges/cancel', pool.cancelChallenge],
   // Money games: built but switched off (stakes.ts refuses until enabled with a connected payment provider).

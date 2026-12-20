@@ -6,6 +6,7 @@ import type { Level, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { createMatchAction, runAction } from '../lib/api';
 import { fetchSports } from '../lib/matches';
+import SportTiles from './ui/SportTiles';
 import { fetchCircles } from '../lib/circles';
 import { fetchSlotLoad, fetchVenueSlots } from '../lib/venues';
 import type { VenueSlot } from '../lib/venues';
@@ -197,23 +198,10 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
           maxLength={80}
         />
       </label>
-      <label className="field">
+      <div className="field">
         Sport
-        <select
-          className="input"
-          value={sportId}
-          onChange={(e) => {
-            setSportId(e.target.value);
-            setFormat('');
-          }}
-        >
-          {sports.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-      </label>
+        <SportTiles sports={sports} value={sportId} onChange={(id) => { setSportId(id); setFormat(''); }} />
+      </div>
       {sport && sport.formats.length > 0 ? (
         <label className="field">
           Format

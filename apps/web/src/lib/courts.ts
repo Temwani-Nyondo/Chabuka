@@ -20,6 +20,8 @@ async function call<T>(path: string, token: string, body?: unknown, fallback = '
 }
 
 export const fetchDayBoard = (token: string, competitionId: string) => call<DayBoardView>(`/api/courts/${competitionId}/day`, token, undefined, 'Could not load the day board.');
+export interface Performer { userId: string; name: string; teamName: string | null; goals: number; assists: number; mvps: number; games: number }
+export const fetchPerformers = (token: string, competitionId: string) => call<Performer[]>(`/api/competitions/${competitionId}/performers`, token, undefined, 'Could not load the top performers.');
 export const fetchCourtNames = (token: string, competitionId: string) => call<{ id: string; label: string; kind: CourtKind }[]>(`/api/courts/${competitionId}`, token, undefined, 'Could not load the courts.');
 export const addCourts = (token: string, body: Partial<AddCourtsInput> & { competitionId: string }) => call('/api/courts/add', token, body, 'Could not add them.');
 export const updateCourt = (token: string, body: UpdateCourtInput) => call('/api/courts/update', token, body, 'Could not save that.');

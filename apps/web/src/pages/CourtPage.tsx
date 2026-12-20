@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { enterCourtCall, fetchCourtView, ScoreboardApiError } from '../lib/scoreboard';
 import type { CourtView } from '../lib/scoreboard';
 import ScoreboardControlPage from './ScoreboardControlPage';
+import CourtTie from '../components/CourtTie';
 
 // Scoring at a court with a code, no account. The organiser gives each court table or pitch a short code (or a QR that
 // opens /c/<code>). The code becomes a token kept on this device. The screen follows whatever match is on the court.
@@ -69,7 +70,7 @@ export default function CourtPage() {
     try {
       const v = await fetchCourtView(session.token);
       setView(v);
-      if (v.board) hadBoard.current = true;
+      if (v.board || v.tie) hadBoard.current = true;
       else if (hadBoard.current) {
         hadBoard.current = false;
         setJustFinished(true);
@@ -158,7 +159,13 @@ export default function CourtPage() {
       <h1>{view.court.label}</h1>
       <p className="muted">{view.court.competition}</p>
       {justFinished ? <p className="hint">Result recorded. Thank you.</p> : null}
-      <div className="card court-wait">
+      {view.tie && view.match ? (
+        <>
+          <p className="muted">{view.match.matchNo != null ? `Match ${view.match.matchNo} · ` : ''}{view.match.roundLabel ?? ''}</p>
+          <CourtTie token={session.token} tie={view.tie} onChanged={() => void refresh()} />
+        </>
+      ) : null}
+      <div className={view.tie ? 'hidden' : 'card court-wait'}>
         <strong>{view.match ? `${view.match.a} vs ${view.match.b}` : 'Waiting for the next match'}</strong>
         <p className="muted">{view.note ?? 'The organiser will send the next match to this court. This screen updates by itself.'}</p>
       </div>

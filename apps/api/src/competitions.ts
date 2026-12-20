@@ -752,6 +752,19 @@ export async function advanceKnockout(service: SupabaseClient, fixtureId: string
   for (const mv of advanceMoves(f, all, winner, loser ?? null)) {
     await service.from('fixtures').update({ [mv.side === 'a' ? 'home_team_id' : 'away_team_id']: mv.entrant }).eq('id', mv.id);
   }
+  // Both sides of a next match are now known: tell the players who they play and when to look.
+  try {
+    for (const id of new Set(advanceMoves(f, all, winner, loser ?? null).map((mv) => mv.id))) {
+      const next = await loadFixtureV2(service, id);
+      if (!next.home_team_id || !next.away_team_id || next.status !== 'scheduled') continue;
+      const { data: ts } = await service.from('teams').select('id,name').in('id', [next.home_team_id, next.away_team_id]);
+      const nm = new Map(((ts ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
+      const people = await membersOfTeams(service, [next.home_team_id, next.away_team_id]);
+      await notifyUsers(people, 'next_opponent', { competitionId: f.competition_id, matchId: next.id, pool: false, matchNo: next.match_no ?? null, a: nm.get(next.home_team_id) ?? '', b: nm.get(next.away_team_id) ?? '' });
+    }
+  } catch {
+    /* a notification must never undo a result */
+  }
   return { champion: decidesEvent(f) ? winner : null };
 }
 

@@ -249,6 +249,21 @@ export async function orgPageHtml(svc: SupabaseClient, id: string, fetcher: type
 
 // --- invite link previews (/i/:code) ----------------------------------------------------------------------------------
 /** A shared invite (a circle or a game) shows its name in the WhatsApp card. Nothing beyond what the invite page shows. */
+/** A match link shared in WhatsApp: the preview says who plays whom, and the score once it is in. */
+export async function matchPageHtml(svc: SupabaseClient, kind: string, id: string, fetcher: typeof fetch = fetch): Promise<string> {
+  const html = await appIndexHtml(fetcher);
+  try {
+    const { matchCentre } = await import('./matchCentre.js');
+    const m = await matchCentre(svc, kind, id);
+    const score = m.scoreA != null && m.scoreB != null ? `${m.a.name} ${m.scoreA}-${m.scoreB} ${m.b.name}` : `${m.a.name} vs ${m.b.name}`;
+    const where = [m.competition, m.roundLabel, m.court].filter(Boolean).join(' · ');
+    const state = m.status === 'finished' ? 'Final.' : m.live ? 'Live now.' : 'Follow it on Chabuka.';
+    return withEventMeta(html, { title: score, description: `${where}. ${state}`, image: m.a.logoUrl ?? m.b.logoUrl ?? null, url: `${APP_URL()}/match/${kind}/${id}` });
+  } catch {
+    return html;
+  }
+}
+
 export async function invitePageHtml(svc: SupabaseClient, code: string, fetcher: typeof fetch = fetch): Promise<string> {
   const html = await appIndexHtml(fetcher);
   try {

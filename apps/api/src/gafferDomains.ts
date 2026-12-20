@@ -97,7 +97,7 @@ export const DOMAINS: Record<string, Domain> = {
       rankings: { read: true, fields: '{}', run: (c) => pool.poolLeaderboard(c.svc) },
       view: { read: true, fields: '{competitionId}', run: (c, f) => pool.poolView(c.svc, c.userId, str(f, 'competitionId')) },
       create_tournament: {
-        fields: '{name, area, location?, settings: {game 8-ball|9-ball|10-ball|blackball|snooker|billiards, play singles|doubles, format knockout|round_robin|groups_knockout, raceTo, startsAt ISO with +02:00, entryFee?, prizes?, fieldLimit?, adultsOnly?}}',
+        fields: '{name, area, location?, settings: {game 8-ball|9-ball|10-ball|blackball|snooker|billiards, play singles|doubles, format knockout|double_elimination|second_chance|round_robin|groups_knockout, raceTo, startsAt ISO with +02:00, entryFee?, prizes?, fieldLimit?, adultsOnly?}}',
         run: (c, f) => pool.createPoolEvent(c.svc, c.userId, f),
       },
       enter: { fields: '{competitionId, playerName, partnerName? (doubles)}', run: (c, f) => pool.enterPool(c.svc, c.userId, f) },
@@ -142,7 +142,7 @@ export const DOMAINS: Record<string, Domain> = {
     description: 'Running team tournaments and leagues: create one, edit it, entries, fixtures, the knockout. Team entry fees.',
     actions: {
       create: {
-        fields: '{name, sportId, kind tournament|league, format round_robin|double_round_robin|knockout|groups_knockout, area, startsOn YYYY-MM-DD, maxEntries, groupCount? (groups_knockout), endsOn?, location?, description?, category? community|competitive|charity|corporate|school|social, causeName?, causeDescription?, orgId? (host it as one of my organisations)}',
+        fields: '{name, sportId, kind tournament|league, format round_robin|double_round_robin|knockout|groups_knockout|double_elimination|second_chance (losers get one more life), seedingMethod? random|rating|manual, thirdPlace? boolean, area, startsOn YYYY-MM-DD, maxEntries, groupCount? (groups_knockout), endsOn?, location?, description?, category? community|competitive|charity|corporate|school|social, causeName?, causeDescription?, orgId? (host it as one of my organisations)}',
         run: (c, f) => c.execute('create_competition', f),
       },
       edit: { fields: '{competitionId, ...fields to change}', run: (c, f) => c.execute('update_competition', f) },

@@ -28,6 +28,7 @@ export interface MatchCentre {
   raceTo: number | null;
   headToHead: { a: number; b: number; draws: number } | null;
   shareCode: string | null;
+  streamUrl: string | null;
 }
 
 export async function fetchMatchCentre(kind: string, id: string): Promise<MatchCentre> {

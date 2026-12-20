@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError } from './actions.js';
+import { isMinorProfile } from './guardians.js';
 
 // The match centre: one match, told as a story. Who is playing, how each side got here, how they have been playing and
 // how they have done against each other. Public (names and scores only, like the draw itself); no ratings are shown.
@@ -35,6 +36,8 @@ export interface MatchCentre {
   headToHead: { a: number; b: number; draws: number } | null;
   /** The live scoreboard for this match, if one has been opened. */
   shareCode: string | null;
+  /** A link to a live stream for this match (its court's, else the event's). Links only. */
+  streamUrl: string | null;
 }
 
 type Result = { competitionId?: string; opponentId: string | null; opponent: string; mine: number; theirs: number; at: string };
@@ -43,6 +46,12 @@ const letter = (r: Result): 'W' | 'D' | 'L' => (r.mine > r.theirs ? 'W' : r.mine
 async function sportName(svc: SupabaseClient, sportId: string): Promise<string> {
   const { data } = await svc.from('sports').select('name').eq('id', sportId).maybeSingle();
   return (data as { name?: string } | null)?.name ?? 'Sport';
+}
+
+async function courtStream(svc: SupabaseClient, courtId: string | null, fallback: string | null): Promise<string | null> {
+  if (!courtId) return fallback;
+  const { data } = await svc.from('competition_courts').select('stream_url').eq('id', courtId).maybeSingle();
+  return (data as { stream_url?: string | null } | null)?.stream_url ?? fallback;
 }
 
 async function courtLabel(svc: SupabaseClient, courtId: string | null): Promise<string | null> {
@@ -96,8 +105,8 @@ async function fixtureCentre(svc: SupabaseClient, id: string): Promise<MatchCent
   const { data } = await svc.from('fixtures').select('*').eq('id', id).maybeSingle();
   const f = data as FixtureRow | null;
   if (!f) throw new ActionError(404, 'Match not found.');
-  const { data: c } = await svc.from('competitions').select('name,sport_id,visibility').eq('id', f.competition_id).maybeSingle();
-  const comp = c as { name: string; sport_id: string; visibility?: string } | null;
+  const { data: c } = await svc.from('competitions').select('name,sport_id,visibility,stream_url').eq('id', f.competition_id).maybeSingle();
+  const comp = c as { name: string; sport_id: string; visibility?: string; stream_url?: string | null } | null;
   if (!comp) throw new ActionError(404, 'Match not found.');
   const ids = [f.home_team_id, f.away_team_id].filter((x): x is string => !!x);
   const teams = await teamNames(svc, ids);
@@ -148,6 +157,7 @@ async function fixtureCentre(svc: SupabaseClient, id: string): Promise<MatchCent
     raceTo: null,
     headToHead,
     shareCode: await shareCodeOf(svc, 'fixture_id', f.id),
+    streamUrl: await courtStream(svc, f.court_id, comp.stream_url ?? null),
   };
 }
 
@@ -171,8 +181,8 @@ async function poolCentre(svc: SupabaseClient, id: string): Promise<MatchCentre>
   const { data } = await svc.from('pool_matches').select('*').eq('id', id).maybeSingle();
   const m = data as PoolRow | null;
   if (!m || !m.competition_id) throw new ActionError(404, 'Match not found.');
-  const { data: c } = await svc.from('competitions').select('name,sport_id').eq('id', m.competition_id).maybeSingle();
-  const comp = c as { name: string; sport_id: string } | null;
+  const { data: c } = await svc.from('competitions').select('name,sport_id,stream_url').eq('id', m.competition_id).maybeSingle();
+  const comp = c as { name: string; sport_id: string; stream_url?: string | null } | null;
   if (!comp) throw new ActionError(404, 'Match not found.');
   const { data: entries } = await svc.from('pool_entries').select('id,player_name,partner_name,seed').eq('competition_id', m.competition_id);
   const byId = new Map(((entries ?? []) as { id: string; player_name: string; partner_name: string | null; seed: number | null }[]).map((e) => [e.id, e]));
@@ -218,6 +228,7 @@ async function poolCentre(svc: SupabaseClient, id: string): Promise<MatchCentre>
     raceTo: m.race_to,
     headToHead: null,
     shareCode: await shareCodeOf(svc, 'pool_match_id', m.id),
+    streamUrl: await courtStream(svc, m.court_id, comp.stream_url ?? null),
   };
 }
 
@@ -225,4 +236,43 @@ export async function matchCentre(svc: SupabaseClient, kind: string, id: string)
   if (kind === 'fixture') return fixtureCentre(svc, id);
   if (kind === 'pool') return poolCentre(svc, id);
   throw new ActionError(404, 'Match not found.');
+}
+
+export interface Performer {
+  userId: string;
+  name: string;
+  teamName: string | null;
+  goals: number;
+  assists: number;
+  mvps: number;
+  games: number;
+}
+
+/** Scorers, assists and player-of-the-match picks across a team competition. Under-18s never appear. */
+export async function topPerformers(svc: SupabaseClient, competitionId: string): Promise<Performer[]> {
+  const { data: fx } = await svc.from('fixtures').select('id').eq('competition_id', competitionId).eq('status', 'finished');
+  const ids = ((fx ?? []) as { id: string }[]).map((f) => f.id);
+  if (ids.length === 0) return [];
+  const { data } = await svc.from('player_stats').select('user_id,team_id,goals,assists,mvp').eq('source', 'fixture').in('source_id', ids);
+  const by = new Map<string, Performer & { teamId: string | null }>();
+  for (const r of (data ?? []) as { user_id: string; team_id: string | null; goals: number; assists: number; mvp: boolean }[]) {
+    const p = by.get(r.user_id) ?? { userId: r.user_id, name: '', teamName: null, goals: 0, assists: 0, mvps: 0, games: 0, teamId: r.team_id };
+    p.goals += r.goals;
+    p.assists += r.assists;
+    p.mvps += r.mvp ? 1 : 0;
+    p.games += 1;
+    by.set(r.user_id, p);
+  }
+  const rows = [...by.values()].filter((p) => p.goals + p.assists + p.mvps > 0);
+  if (rows.length === 0) return [];
+  const { data: profs } = await svc.from('profiles').select('id,name,account_kind,birth_date,birth_year').in('id', rows.map((r) => r.userId));
+  const prof = new Map(((profs ?? []) as { id: string; name: string | null; account_kind?: string | null; birth_date?: string | null; birth_year?: number | null }[]).map((p) => [p.id, p]));
+  const teamIds = [...new Set(rows.map((r) => r.teamId).filter((x): x is string => !!x))];
+  const teams = teamIds.length ? await teamNames(svc, teamIds) : new Map();
+  const now = new Date();
+  return rows
+    .filter((r) => !isMinorProfile(prof.get(r.userId), now))
+    .map(({ teamId, ...p }) => ({ ...p, name: prof.get(p.userId)?.name?.trim() || 'Player', teamName: (teamId && teams.get(teamId)?.name) || null }))
+    .sort((a, b) => b.goals - a.goals || b.assists - a.assists || b.mvps - a.mvps)
+    .slice(0, 10);
 }

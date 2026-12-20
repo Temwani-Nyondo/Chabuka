@@ -129,3 +129,9 @@ export const challengePlayer = (token: string, body: { opponentId: string; game?
   post<{ matchId: string }>('/api/pool/challenges', token, body, 'Could not send the challenge.');
 export const respondChallenge = (token: string, matchId: string, accept: boolean) => post('/api/pool/challenges/respond', token, { matchId, accept });
 export const cancelChallenge = (token: string, matchId: string) => post('/api/pool/challenges/cancel', token, { matchId });
+export const recordCasualResult = (token: string, body: { opponentId: string; raceTo: number; framesMine: number; framesTheirs: number }) =>
+  post<{ matchId: string }>('/api/pool/challenges/record', token, body, 'Could not save the result.');
+export const fetchPoolOpponents = (token: string) =>
+  fetch(`${API_BASE}/api/pool/opponents`, { headers: { Authorization: `Bearer ${token}` } })
+    .then((r) => (r.ok ? (r.json() as Promise<{ players: { id: string; name: string }[] }>) : { players: [] }))
+    .catch(() => ({ players: [] as { id: string; name: string }[] }));

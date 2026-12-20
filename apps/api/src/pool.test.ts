@@ -212,4 +212,16 @@ describe('casual challenges', () => {
     const mine = await p.myPool(w.svc, PLAYERS[0]!);
     expect(mine.rating.won).toBe(1);
   });
+
+  it('files a saved quick-scoreboard result for the other player to confirm', async () => {
+    const w = world();
+    await expect(p.recordCasualResult(w.svc, PLAYERS[0]!, { opponentId: PLAYERS[1]!, raceTo: 5, framesMine: 3, framesTheirs: 2 })).rejects.toThrow(/race to 5/);
+    await expect(p.recordCasualResult(w.svc, PLAYERS[0]!, { opponentId: KID, raceTo: 3, framesMine: 3, framesTheirs: 1 })).rejects.toThrow(/adult/);
+    const { matchId, state } = await p.recordCasualResult(w.svc, PLAYERS[0]!, { opponentId: PLAYERS[1]!, raceTo: 3, framesMine: 3, framesTheirs: 1 });
+    expect(state).toBe('awaiting_confirmation');
+    const m = w.t['pool_matches']!.get(matchId)!;
+    expect(m['winner_side']).toBe('a');
+    expect(m['reported_by']).toBe(PLAYERS[0]);
+    await expect(p.confirmFrames(w.svc, PLAYERS[0]!, { matchId })).rejects.toThrow(/other player/);
+  });
 });

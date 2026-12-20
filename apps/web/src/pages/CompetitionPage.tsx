@@ -33,7 +33,9 @@ import { sportBackdrop, sportLabel } from '../components/GameCard';
 import DrawView from '../components/draw/DrawView';
 import DrawSetup from '../components/draw/DrawSetup';
 import DayBoard from '../components/day/DayBoard';
-import { fetchCourtNames } from '../lib/courts';
+import TieTemplate from '../components/TieTemplate';
+import { fetchCourtNames, fetchPerformers } from '../lib/courts';
+import type { Performer } from '../lib/courts';
 import type { DrawPreview } from '../lib/pool';
 import { boxesFromFixtures } from '../lib/draw';
 import SpacePicker from '../components/SpacePicker';
@@ -88,6 +90,12 @@ export default function CompetitionPage() {
     fetchCourtNames(token, id)
       .then((list) => setCourtNames(new Map(list.map((c) => [c.id, c.label]))))
       .catch(() => undefined);
+  }, [token, id, view?.fixtures.length]);
+
+  const [performers, setPerformers] = useState<Performer[]>([]);
+  useEffect(() => {
+    if (!token || !id) return;
+    fetchPerformers(token, id).then(setPerformers).catch(() => undefined);
   }, [token, id, view?.fixtures.length]);
 
   const reload = useCallback(async () => {
@@ -249,6 +257,25 @@ export default function CompetitionPage() {
 
         {tab === 'table' ? (
           <div className="flex flex-col gap-5">
+            {performers.length > 0 ? (
+              <Section title="Top performers">
+                <Card className="overflow-x-auto">
+                  <table className="tnum w-full border-collapse text-[13px]">
+                    <thead>
+                      <tr className="text-[11px] font-bold text-muted"><th className="px-3 py-2 text-left">Player</th><th className="px-2 text-center">Goals</th><th className="px-2 text-center">Assists</th><th className="px-2 pr-3 text-center">MVP</th></tr>
+                    </thead>
+                    <tbody>
+                      {performers.map((p) => (
+                        <tr key={p.userId} className="border-t border-line">
+                          <td className="px-3 py-2"><span className="font-bold">{p.name}</span>{p.teamName ? <span className="text-muted"> · {p.teamName}</span> : null}</td>
+                          <td className="px-2 text-center">{p.goals}</td><td className="px-2 text-center">{p.assists}</td><td className="px-2 pr-3 text-center">{p.mvps}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </Card>
+              </Section>
+            ) : null}
             {view.tables.map((t) => (
               <Section key={t.label ?? 'league'} title={t.label ? `Group ${t.label}` : 'Table'}>
                 <LeagueTable rows={t.rows} view={view} advance={c.format === 'groups_knockout' ? (c.advance_per_group ?? 2) : 0} />
@@ -1002,6 +1029,12 @@ function Manage({
           )}
         </Card>
       </Section>
+
+      {token && (c.kind === 'tournament' || c.kind === 'league') ? (
+        <Section title="Games in a match">
+          <TieTemplate token={token} competitionId={c.id} saved={(c as { ties?: unknown }).ties ?? null} onSaved={reload} />
+        </Section>
+      ) : null}
 
       {token && view.tables.length > 0 ? (
         <Section title="Table tie-breaks">

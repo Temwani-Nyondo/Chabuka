@@ -1584,6 +1584,8 @@ export * from './scoreboard.js';
 export * from './teamAdmin.js';
 export * from './competitions.js';
 export * from './standings.js';
+export * from './streams.js';
+export * from './ties.js';
 export * from './venueSpaces.js';
 export * from './races.js';
 export * from './social.js';

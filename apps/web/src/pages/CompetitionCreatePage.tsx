@@ -7,6 +7,7 @@ import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
 import { fetchSports } from '../lib/matches';
 import { sportLabel } from '../components/GameCard';
+import SportTiles from '../components/ui/SportTiles';
 import { Badge, Button, Card, ErrorNote, Segmented, cx } from '../components/ui';
 import {
   EventDetailsFields,
@@ -145,6 +146,7 @@ export default function CompetitionCreatePage() {
           <ChevronLeft size={22} />
         </button>
         <div className="min-w-0 flex-1">
+          {sport ? <p className="m-0 mb-1 text-[11px] font-bold uppercase tracking-[0.1em] text-muted">{sport.name}</p> : null}
           <h1 className="m-0">Run a league or tournament</h1>
           <p className="m-0 text-[13px] text-muted">
             Step {step + 1} of {STEPS.length}: {STEPS[step]}
@@ -205,13 +207,7 @@ export default function CompetitionCreatePage() {
             />
           </div>
           <Field label="Sport">
-            <select className={fieldCls} value={sportId} onChange={(e) => setSportId(e.target.value)}>
-              {sports.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {sportLabel(s.name)}
-                </option>
-              ))}
-            </select>
+            <SportTiles sports={sports} value={sportId} onChange={setSportId} label={sportLabel} />
           </Field>
         </div>
       ) : null}

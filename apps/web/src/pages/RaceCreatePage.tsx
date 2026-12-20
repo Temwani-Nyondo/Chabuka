@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import SportHeader from '../components/ui/SportHeader';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
 import { CATEGORY_LABELS, COMPETITION_CATEGORIES, DEFAULT_AGE_BANDS, DEFAULT_RIDE_WAIVER, RACE_PRESETS, RIDE_PRESETS, createRaceSchema, formatMoney, raceWords } from '@chabuka/shared';
@@ -6,7 +7,7 @@ import type { CompetitionCategory, RaceDiscipline, Sport, Wave } from '@chabuka/
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
 import { fetchSports } from '../lib/matches';
-import { Badge, Button, Card, Chip, ErrorNote, PageHeader, cx } from '../components/ui';
+import { Badge, Button, Card, Chip, ErrorNote, cx } from '../components/ui';
 import { EventDetailsFields, Field, detailsToInput, emptyDetails, fieldCls } from '../components/CompetitionForms';
 import type { EventDetails } from '../components/CompetitionForms';
 
@@ -164,7 +165,7 @@ export default function RaceCreatePage() {
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 pb-28 pt-4">
-      <PageHeader title="Organise a race" back="/competitions" sub={`Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`} />
+      <SportHeader sport={discipline === 'run' ? 'running' : discipline === 'ride' ? 'cycling' : 'trail'} title="Organise a race" sub={`Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`} />
       <div className="flex gap-1" aria-hidden="true">
         {STEPS.map((s, i) => (
           <span key={s} className={cx('h-1.5 flex-1 rounded-full', i <= step ? 'bg-brand' : 'bg-surface-2')} />

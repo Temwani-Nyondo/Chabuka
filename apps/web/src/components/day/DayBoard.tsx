@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import EventScreens from './EventScreens';
 import { ArrowRight, Check, Copy, KeyRound, Plus, Power, Trash2 } from 'lucide-react';
 import { courtWords } from '@chabuka/shared';
 import type { CourtKind, DayBoardView, DayCourt, DayMatch } from '@chabuka/shared';
@@ -96,6 +97,7 @@ export default function DayBoard({ token, competitionId, onChanged }: { token: s
   return (
     <div className="flex flex-col gap-5">
       {error ? <ErrorNote>{error}</ErrorNote> : null}
+      <EventScreens token={token} competitionId={competitionId} />
       <Section title={words.many} count={view.courts.length}>
         <div className="grid gap-3 sm:grid-cols-2">
           {view.courts.map((c) => (
@@ -116,6 +118,7 @@ export default function DayBoard({ token, competitionId, onChanged }: { token: s
               onTakeOff={(m) => void send(m, null)}
               onNewCode={() => void run(() => api.updateCourt(token, { courtId: c.id, newCode: true }))}
               onToggleCode={() => void run(() => api.updateCourt(token, { courtId: c.id, codeActive: !c.codeActive }))}
+              onSaveStream={(url) => void run(() => api.updateCourt(token, { courtId: c.id, streamUrl: url }))}
               onRemoveAsk={() => setConfirmRemove(c.id)}
               onRemove={() => void run(() => api.removeCourt(token, c.id)).then(() => setConfirmRemove(null))}
               onRemoveCancel={() => setConfirmRemove(null)}
@@ -184,6 +187,7 @@ function CourtCard({
   onTakeOff,
   onNewCode,
   onToggleCode,
+  onSaveStream,
   onRemoveAsk,
   onRemove,
   onRemoveCancel,
@@ -201,11 +205,13 @@ function CourtCard({
   onTakeOff: (m: DayMatch) => void;
   onNewCode: () => void;
   onToggleCode: () => void;
+  onSaveStream: (url: string) => void;
   onRemoveAsk: () => void;
   onRemove: () => void;
   onRemoveCancel: () => void;
 }) {
   const m = court.current;
+  const [streamText, setStreamText] = useState<string | null>(null);
   const score = m && m.scoreA != null && m.scoreB != null ? `${m.scoreA}-${m.scoreB}` : null;
   return (
     <Card className={cx('flex flex-col gap-2.5 p-3.5', m && 'border-ink/50')}>
@@ -273,6 +279,17 @@ function CourtCard({
           </button>
         )}
       </div>
+      {streamText === null ? (
+        <button type="button" className="self-start text-[12px] font-semibold text-muted underline" onClick={() => setStreamText(court.streamUrl ?? '')}>
+          {court.streamUrl ? 'Change this table\'s stream link' : 'Add a stream link for this table'}
+        </button>
+      ) : (
+        <div className="flex items-center gap-2">
+          <input className="input min-w-0 flex-1" value={streamText} onChange={(e) => setStreamText(e.target.value)} placeholder="https://www.youtube.com/live/..." inputMode="url" autoCapitalize="none" aria-label="Stream link" />
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => { onSaveStream(streamText); setStreamText(null); }}>Save</button>
+          <button type="button" className="btn btn-ghost" onClick={() => setStreamText(null)}>Cancel</button>
+        </div>
+      )}
     </Card>
   );
 }

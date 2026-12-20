@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { presetFor } from '@chabuka/shared';
-import type { CourtKind } from '@chabuka/shared';
+import type { CourtKind, TieView } from '@chabuka/shared';
 import { ActionError } from './actions.js';
+import { recordTieGameForCourt, tieForCourt } from './ties.js';
 import { addScoreboardEvents, bundleOf, createScoreboard, finishScoreboard, loadBoard, undoLastEvent } from './scoreboard.js';
 import type { BoardBundle } from './scoreboard.js';
 
@@ -50,6 +51,8 @@ export interface CourtView {
   match: CourtMatch | null;
   /** The scoring board for that match; null while there is no match, or this sport has no scoring screen yet. */
   board: (BoardBundle & { id: string }) | null;
+  /** A team match made of individual games: the games, scored one at a time instead of a live board. */
+  tie?: TieView | null;
   note: string | null;
 }
 
@@ -192,6 +195,10 @@ export async function courtView(svc: SupabaseClient, token: string | undefined):
   const m = await currentMatch(svc, court);
   if (!m) return { court: summary, match: null, board: null, note: 'Nothing is on this court yet. The organiser will send the next match.' };
   const match: CourtMatch = { kind: m.kind, id: m.id, matchNo: m.matchNo, roundLabel: m.roundLabel, a: m.a, b: m.b, raceTo: m.raceTo };
+  if (match.kind === 'fixture') {
+    const tie = await tieForCourt(svc, match.id);
+    if (tie) return { court: summary, match, board: null, tie, note: null };
+  }
   try {
     const b = await boardFor(svc, court, match);
     if (!b) return { court: summary, match, board: null, note: 'This match has no scoring screen yet. Tell the organiser the result.' };
@@ -231,4 +238,12 @@ export async function courtUndo(svc: SupabaseClient, token: string | undefined) 
 export async function courtFinish(svc: SupabaseClient, token: string | undefined) {
   const session = await courtSession(svc, token);
   return finishScoreboard(svc, '', await ownBoard(svc, session), {}, { sessionId: session.sessionId });
+}
+
+/** Enter one game of the team match on this court. */
+export async function courtTieGame(svc: SupabaseClient, token: string | undefined, raw: unknown) {
+  const session = await courtSession(svc, token);
+  const m = await currentMatch(svc, session.court);
+  if (!m || m.kind !== 'fixture') throw new ActionError(409, 'No team match is on this court right now.');
+  return recordTieGameForCourt(svc, m.id, raw);
 }

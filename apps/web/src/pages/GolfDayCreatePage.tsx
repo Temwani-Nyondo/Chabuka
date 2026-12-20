@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import SportHeader from '../components/ui/SportHeader';
 import { useNavigate } from 'react-router-dom';
 import { COMPETITION_CATEGORIES, venueInstant } from '@chabuka/shared';
 import type { CompetitionCategory } from '@chabuka/shared';
@@ -6,7 +7,7 @@ import { useAuth } from '../auth/AuthContext';
 import { fetchPickableCourses, golfPost } from '../lib/golf';
 import type { CourseView } from '../lib/golf';
 import { CourseCardForm } from '../components/golf/CourseEditor';
-import { Button, Card, ErrorNote, PageHeader, Section, Segmented, Sheet } from '../components/ui';
+import { Button, Card, ErrorNote, Section, Segmented, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 
 // Organise a golf day: the course (one on Chabuka, or enter the card for one that isn't), the format, the start and
@@ -90,7 +91,7 @@ export default function GolfDayCreatePage() {
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 pb-24 pt-4">
-      <PageHeader title="Organise a golf day" back="/competitions" />
+      <SportHeader sport="golf" title="Organise a golf day" />
       <Section title="The day">
         <Card className="flex flex-col gap-3 p-4">
           <Field label="Name">

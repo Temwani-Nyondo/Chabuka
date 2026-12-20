@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import {
   challengePoolSchema,
+  recordPoolResultSchema,
   createPoolEventSchema,
   enterPoolSchema,
   groupDraw,
@@ -547,6 +548,19 @@ async function finish(svc: SupabaseClient, m: MatchRow, framesA: number, framesB
     for (const mv of advanceMoves(m, knockout, winnerEntry, loserEntry)) {
       await svc.from('pool_matches').update({ [mv.side === 'a' ? 'entry_a' : 'entry_b']: mv.entrant }).eq('id', mv.id);
     }
+    // Both players of a next match are known: tell them who they play.
+    try {
+      for (const id of new Set(advanceMoves(m, knockout, winnerEntry, loserEntry).map((mv) => mv.id))) {
+        const next = await loadMatch(svc, id);
+        if (!next.entry_a || !next.entry_b || next.status !== 'scheduled') continue;
+        const { data: es } = await svc.from('pool_entries').select('id,user_id,player_name').in('id', [next.entry_a, next.entry_b]);
+        const rows = (es ?? []) as { id: string; user_id: string | null; player_name: string }[];
+        const nm = (eid: string) => rows.find((r) => r.id === eid)?.player_name ?? '';
+        await notifyUsers(rows.map((r) => r.user_id).filter((u): u is string => !!u), 'next_opponent', { competitionId: g.id, matchId: next.id, pool: true, matchNo: next.match_no, a: nm(next.entry_a), b: nm(next.entry_b) });
+      }
+    } catch {
+      /* a notification must never undo a result */
+    }
   }
   if (decidesEvent(m) && !correction) {
     await svc.from('competitions').update({ status: 'finished' }).eq('id', g.id);
@@ -656,6 +670,67 @@ export async function challengePlayer(svc: SupabaseClient, userId: string, raw: 
   if (error) throw new ActionError(500, 'Could not send the challenge.');
   await notifyUsers([input.opponentId], 'pool_challenge', { matchId: id, raceTo: input.raceTo, game: input.game });
   return { matchId: id, state: 'proposed' };
+}
+
+/**
+ * "Save this result" from the quick scoreboard: a game already played between two people is filed as a casual match
+ * waiting for the other player to confirm. Nothing counts toward ratings until they do, exactly like a reported result.
+ */
+export async function recordCasualResult(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = recordPoolResultSchema.parse(raw);
+  if (input.opponentId === userId) throw new ActionError(400, 'Pick someone else you played.');
+  const winner = poolWinner(input.framesMine, input.framesTheirs, input.raceTo);
+  if (!winner) throw new ActionError(400, `It's a race to ${input.raceTo}: one side must have exactly ${input.raceTo} frames and the other fewer.`);
+  if (await isMinor(svc, userId)) throw new ActionError(403, 'Pool results are for adults.');
+  if (await isMinor(svc, input.opponentId)) throw new ActionError(403, 'You can only save a result against an adult.');
+  const { data: opp } = await svc.from('profiles').select('id').eq('id', input.opponentId).maybeSingle();
+  if (!opp) throw new ActionError(404, 'Player not found.');
+  const id = crypto.randomUUID();
+  const { error } = await svc.from('pool_matches').insert({
+    id,
+    competition_id: null,
+    stage: 'casual',
+    player_a: userId,
+    player_b: input.opponentId,
+    game: input.game,
+    race_to: input.raceTo,
+    status: 'awaiting_confirmation',
+    frames_a: input.framesMine,
+    frames_b: input.framesTheirs,
+    winner_side: winner,
+    reported_by: userId,
+    reported_at: new Date().toISOString(),
+    created_by: userId,
+  });
+  if (error) throw new ActionError(500, 'Could not save the result.');
+  await notifyUsers([input.opponentId], 'pool_result_to_confirm', { matchId: id, competitionId: null, score: `${input.framesMine}-${input.framesTheirs}` });
+  return { matchId: id, state: 'awaiting_confirmation' };
+}
+
+/** People worth offering when saving a result: those you share a circle with and those you have played before. */
+export async function poolOpponents(svc: SupabaseClient, userId: string) {
+  const ids = new Set<string>();
+  const { data: mine } = await svc.from('circle_members').select('circle_id').eq('user_id', userId);
+  const circleIds = ((mine ?? []) as { circle_id: string }[]).map((r) => r.circle_id);
+  if (circleIds.length > 0) {
+    const { data: mates } = await svc.from('circle_members').select('user_id').in('circle_id', circleIds);
+    for (const r of (mates ?? []) as { user_id: string }[]) ids.add(r.user_id);
+  }
+  const { data: played } = await svc.from('pool_matches').select('player_a,player_b').or(`player_a.eq.${userId},player_b.eq.${userId}`).limit(100);
+  for (const r of (played ?? []) as { player_a: string | null; player_b: string | null }[]) {
+    if (r.player_a) ids.add(r.player_a);
+    if (r.player_b) ids.add(r.player_b);
+  }
+  ids.delete(userId);
+  const list = [...ids].slice(0, 60);
+  if (list.length === 0) return { players: [] as { id: string; name: string }[] };
+  const { data: profiles } = await svc.from('profiles').select('id,name').in('id', list);
+  const out: { id: string; name: string }[] = [];
+  for (const p of (profiles ?? []) as { id: string; name: string | null }[]) {
+    if (await isMinor(svc, p.id)) continue;
+    out.push({ id: p.id, name: p.name ?? 'Player' });
+  }
+  return { players: out.sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
 export async function respondChallenge(svc: SupabaseClient, userId: string, raw: unknown) {

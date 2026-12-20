@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { streamUrlField } from './streams.js';
 
 // Courts, tables and pitches: where a match is played on the day. The organiser adds them, sends matches to them, and
 // each has a short code the scorer there uses (no account needed). The word follows the sport.
@@ -42,8 +43,12 @@ export const updateCourtSchema = z.object({
   codeActive: z.boolean().optional(),
   /** Make a new code; the old one stops working. */
   newCode: z.literal(true).optional(),
+  /** A link to this court's live stream (YouTube, Twitch, Facebook, TikTok...). Empty clears it. */
+  streamUrl: streamUrlField,
 });
-export type UpdateCourtInput = z.infer<typeof updateCourtSchema>;
+
+export const setStreamSchema = z.object({ competitionId: uuid, streamUrl: streamUrlField });
+export type UpdateCourtInput = z.input<typeof updateCourtSchema>;
 
 export const removeCourtSchema = z.object({ courtId: uuid });
 
@@ -83,6 +88,8 @@ export interface DayCourt {
   kind: CourtKind;
   code: string;
   codeActive: boolean;
+  /** This court's own live stream link, if any. */
+  streamUrl: string | null;
   sort: number;
   current: DayMatch | null;
   /** The match Chabuka suggests sending here next (free courts only). */

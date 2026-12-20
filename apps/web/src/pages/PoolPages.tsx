@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import SportHeader from '../components/ui/SportHeader';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CircleDot, Plus, Trophy } from 'lucide-react';
 import { POOL_FORMAT_LABELS, POOL_FORMATS, POOL_GAME_LABELS, POOL_GAMES, formatMoney, isDrawFormat } from '@chabuka/shared';
@@ -259,7 +260,8 @@ export function PoolCreatePage() {
 
   return (
     <div className="mx-auto flex max-w-xl flex-col gap-4 px-4 pb-24 pt-4">
-      <PageHeader title="Pool tournament" sub="Your rules: game, format, race and prizes." back="/pool" />
+      <Link to="/pool" className="text-[13px] font-semibold text-muted">← Pool and billiards</Link>
+      <SportHeader sport={game === 'snooker' ? 'snooker' : 'pool'} title="Pool tournament" sub="Your rules: game, format, race and prizes." />
       {error ? <ErrorNote>{error}</ErrorNote> : null}
       <Field label="Name"><input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Friday night 8-ball" /></Field>
       <Field label="Area"><input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Avondale" /></Field>

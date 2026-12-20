@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { COURT_CODE_ALPHABET, addCourtsSchema, courtKindFor, courtWords, removeCourtSchema, sendToCourtSchema, updateCourtSchema } from '@chabuka/shared';
+import { COURT_CODE_ALPHABET, addCourtsSchema, courtKindFor, courtWords, removeCourtSchema, sendToCourtSchema, setStreamSchema, updateCourtSchema } from '@chabuka/shared';
 import type { CourtKind, DayBoardView, DayCourt, DayMatch } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
 import { isEventAdmin, membersOfTeams } from './competitions.js';
@@ -24,6 +24,7 @@ interface CourtRow {
   kind: CourtKind;
   code: string;
   code_active: boolean;
+  stream_url?: string | null;
   sort: number;
 }
 
@@ -89,6 +90,7 @@ export async function updateCourt(svc: SupabaseClient, userId: string, raw: unkn
   const patch: Record<string, unknown> = {};
   if (input.label !== undefined) patch['label'] = input.label;
   if (input.codeActive !== undefined) patch['code_active'] = input.codeActive;
+  if (input.streamUrl !== undefined) patch['stream_url'] = input.streamUrl;
   if (input.newCode) {
     patch['code'] = newCourtCode();
     patch['code_active'] = true;
@@ -100,6 +102,15 @@ export async function updateCourt(svc: SupabaseClient, userId: string, raw: unkn
   const { error } = await svc.from('competition_courts').update(patch).eq('id', court.id);
   if (error) throw new ActionError(500, 'Could not save the court.');
   return { state: 'saved' };
+}
+
+/** The event's own broadcast link (a pitch or table can have its own too). Links only; Chabuka stores no video. */
+export async function setStream(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = setStreamSchema.parse(raw);
+  await requireAdmin(svc, await loadComp(svc, input.competitionId), userId);
+  const { error } = await svc.from('competitions').update({ stream_url: input.streamUrl ?? null }).eq('id', input.competitionId);
+  if (error) throw new ActionError(500, 'Could not save the stream link.');
+  return { state: 'saved', streamUrl: input.streamUrl ?? null };
 }
 
 export async function removeCourt(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -257,6 +268,7 @@ export async function dayBoard(svc: SupabaseClient, userId: string, competitionI
       kind: court.kind,
       code: court.code,
       codeActive: court.code_active,
+      streamUrl: court.stream_url ?? null,
       sort: court.sort,
       current: current ? show(current) : null,
       suggestion,

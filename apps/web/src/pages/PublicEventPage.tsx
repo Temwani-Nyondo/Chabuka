@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { CalendarDays, Heart, MapPin, Share2, Ticket, Trophy } from 'lucide-react';
-import { SPONSOR_TIER_LABELS, SPONSOR_TIERS, formatLabel } from '@chabuka/shared';
-import type { SponsorTier } from '@chabuka/shared';
+import { SPONSOR_TIER_LABELS, SPONSOR_TIERS, formatLabel, standingsProfile } from '@chabuka/shared';
+import type { SponsorTier, StandingsColumn, StandingsProfile } from '@chabuka/shared';
 import { API_BASE } from '../lib/api';
 import { Badge, ButtonLink, Button, Card, Crest, EmptyState, Section, Segmented, Wordmark } from '../components/ui';
 import { FundraisingProgress } from '../components/Fundraising';
@@ -46,6 +46,12 @@ const STATUS: Record<string, { label: string; tone: 'brand' | 'live' | 'muted' |
 
 const day = (iso: string) => new Date(iso.length <= 10 ? `${iso}T12:00:00+02:00` : iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Africa/Lusaka' });
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' });
+
+const PUBLIC_HEAD: Record<StandingsColumn, (p: StandingsProfile) => string> = {
+  played: () => 'P', won: () => 'W', drawn: () => 'D', lost: () => 'L', for: (p) => p.heads.for, against: (p) => p.heads.against, diff: (p) => p.heads.diff, points: () => 'Pts',
+};
+const publicCell = (c: StandingsColumn, r: Row) =>
+  c === 'played' ? r.played : c === 'won' ? r.won : c === 'drawn' ? r.drawn : c === 'lost' ? r.lost : c === 'for' ? r.goalsFor : c === 'against' ? r.goalsAgainst : c === 'diff' ? (r.goalDifference > 0 ? `+${r.goalDifference}` : r.goalDifference) : r.points;
 
 export default function PublicEventPage() {
   const { id } = useParams();
@@ -96,6 +102,7 @@ export default function PublicEventPage() {
   if (!data) return <div className="mx-auto max-w-2xl px-4 py-10 text-muted">Loading…</div>;
 
   const { event, host, cause, tickets, fundraising, sponsorship, sponsors, updates, fixtures, tables, knockout } = data;
+  const profile = standingsProfile(event.sport);
   const status = STATUS[event.status] ?? STATUS['registration']!;
   const url = `${window.location.origin}/e/${event.id}`;
   const share = async () => {
@@ -229,14 +236,14 @@ export default function PublicEventPage() {
               <div className="overflow-x-auto">
                 <table className="w-full text-[13px]">
                   <thead className="text-muted">
-                    <tr><th className="py-1 text-left">#</th><th className="text-left">Team</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr>
+                    <tr><th className="py-1 text-left">#</th><th className="text-left">Team</th>{profile.columns.map((c) => <th key={c}>{PUBLIC_HEAD[c](profile)}</th>)}</tr>
                   </thead>
                   <tbody>
                     {t.rows.map((r, i) => (
                       <tr key={r.teamId} className="border-t border-line text-center">
                         <td className="py-2 text-left">{i + 1}</td>
                         <td className="text-left font-semibold">{name(r.teamId)}</td>
-                        <td>{r.played}</td><td>{r.won}</td><td>{r.drawn}</td><td>{r.lost}</td><td>{r.goalDifference}</td><td className="font-bold">{r.points}</td>
+                        {profile.columns.map((c) => <td key={c} className={c === 'points' ? 'font-bold' : undefined}>{publicCell(c, r)}</td>)}
                       </tr>
                     ))}
                   </tbody>

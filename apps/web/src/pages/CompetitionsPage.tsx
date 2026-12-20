@@ -20,6 +20,9 @@ export default function CompetitionsPage() {
   const [myTeamIds, setMyTeamIds] = useState<Set<string>>(new Set());
   const [following, setFollowing] = useState<Set<string>>(new Set());
   const [category, setCategory] = useState<CompetitionCategory | 'all' | 'races'>('all');
+  const [liveOnly, setLiveOnly] = useState(false);
+  const [sportFilter, setSportFilter] = useState<string | null>(null);
+  const [next, setNext] = useState<{ id: string; competition: string; label: string; vs: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,6 +44,28 @@ export default function CompetitionsPage() {
       .finally(() => setLoading(false));
   }, [user]);
 
+  // Your next matches: ones your teams are in, with both sides known, soonest first.
+  useEffect(() => {
+    if (!supabase || myTeamIds.size === 0) return;
+    const ids = [...myTeamIds];
+    const list2 = ids.join(',');
+    void supabase
+      .from('fixtures')
+      .select('id,competition_id,match_no,round_label,home_team_id,away_team_id,status')
+      .or(`home_team_id.in.(${list2}),away_team_id.in.(${list2})`)
+      .eq('status', 'scheduled')
+      .order('match_no', { ascending: true })
+      .limit(8)
+      .then(async ({ data }) => {
+        const rows = ((data ?? []) as { id: string; competition_id: string; match_no: number | null; round_label: string | null; home_team_id: string | null; away_team_id: string | null }[]).filter((r) => r.home_team_id && r.away_team_id);
+        if (rows.length === 0 || !supabase) return setNext([]);
+        const teamIds = [...new Set(rows.flatMap((r) => [r.home_team_id as string, r.away_team_id as string]))];
+        const { data: ts } = await supabase.from('teams').select('id,name').in('id', teamIds);
+        const nm = new Map(((ts ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
+        setNext(rows.slice(0, 4).map((r) => ({ id: r.id, competition: r.competition_id, label: [r.match_no != null ? `Match ${r.match_no}` : null, r.round_label].filter(Boolean).join(' · '), vs: `${nm.get(r.home_team_id as string) ?? 'Home'} v ${nm.get(r.away_team_id as string) ?? 'Away'}` })));
+      });
+  }, [myTeamIds]);
+
   const mine = useMemo(
     () =>
       list.filter(
@@ -49,7 +74,7 @@ export default function CompetitionsPage() {
     [list, user?.id, myTeamIds, following],
   );
   const discover = list.filter(
-    (l) => l.competition.status !== 'cancelled' && (category === 'all' || (category === 'races' ? l.competition.kind === 'race' : l.competition.category === category)),
+    (l) => l.competition.status !== 'cancelled' && (!liveOnly || l.competition.status === 'live') && (!sportFilter || l.competition.sport_id === sportFilter) && (category === 'all' || (category === 'races' ? l.competition.kind === 'race' : l.competition.category === category)),
   );
 
   const legacy = params.get('c');
@@ -111,6 +136,18 @@ export default function CompetitionsPage() {
         <Skeleton className="h-48" />
       ) : (
         <>
+          {next.length ? (
+            <Section title="Your matches">
+              <div className="grid gap-2 sm:grid-cols-2">
+                {next.map((n) => (
+                  <Link key={n.id} to={`/match/fixture/${n.id}`} className="flex flex-col rounded-2xl border border-line bg-surface p-3.5 text-ink no-underline hover:border-line-strong">
+                    <strong className="text-[15px]">{n.vs}</strong>
+                    <span className="text-[12px] text-muted">{n.label}</span>
+                  </Link>
+                ))}
+              </div>
+            </Section>
+          ) : null}
           {mine.length ? (
             <Section title="Yours" count={mine.length}>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{mine.map(tile)}</div>
@@ -118,6 +155,14 @@ export default function CompetitionsPage() {
           ) : null}
           <Section title="Find one">
             <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4" role="group" aria-label="Category">
+              <Chip on={liveOnly} onClick={() => setLiveOnly((v) => !v)}>
+                Live now
+              </Chip>
+              {[...new Set(list.map((l) => l.competition.sport_id))].map((sid) => (
+                <Chip key={sid} on={sportFilter === sid} onClick={() => setSportFilter((cur) => (cur === sid ? null : sid))}>
+                  {sportName(sid)}
+                </Chip>
+              ))}
               <Chip on={category === 'all'} onClick={() => setCategory('all')}>
                 All
               </Chip>

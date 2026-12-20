@@ -7,6 +7,7 @@ import type {
   ScoreboardEventRecord,
   ScoreboardSport,
   ScoreboardState,
+  TieView,
 } from '@chabuka/shared';
 import { API_BASE } from './api';
 import { supabase } from './supabase';
@@ -165,8 +166,12 @@ export interface CourtView {
   court: CourtInfo;
   match: CourtMatchInfo | null;
   board: (BoardBundle & { id: string }) | null;
+  /** A team match of individual games: scored one game at a time. */
+  tie?: TieView | null;
   note: string | null;
 }
+export const courtTieGameCall = (token: string, body: { gameNo: number; homeScore: number; awayScore: number }) =>
+  call<{ state: string }>('/api/court/tie-game', 'POST', COURT_PREFIX + token, body);
 export const enterCourtCall = (code: string, deviceId: string) =>
   call<{ token: string; expiresAt: string; court: CourtInfo }>('/api/court/enter', 'POST', undefined, { code, deviceId });
 export const fetchCourtView = (token: string) => call<CourtView>('/api/court/view', 'GET', COURT_PREFIX + token);
