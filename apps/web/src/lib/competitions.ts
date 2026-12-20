@@ -3,6 +3,7 @@ import {
   competitionEntrySchema,
   competitionSchema,
   fixtureSchema,
+  isDrawFormat,
   leagueTable,
   sportListSchema,
   teamSchema,
@@ -128,7 +129,7 @@ export async function fetchCompetitionView(id: string, userId: string): Promise<
         ),
       });
     }
-  } else if (competition.format !== 'knockout') {
+  } else if (!isDrawFormat(competition.format)) {
     tables.push({ label: null, rows: leagueTable(approved.map((e) => e.team_id), fixtures.filter((f) => f.stage === 'league'), points) });
   }
   const ko = fixtures.filter((f) => f.stage === 'knockout');

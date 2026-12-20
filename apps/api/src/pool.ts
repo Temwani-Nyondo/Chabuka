@@ -6,9 +6,8 @@ import {
   createPoolEventSchema,
   enterPoolSchema,
   groupDraw,
-  knockoutBracket,
+  isDrawFormat,
   leagueRounds,
-  nextSlot,
   poolCompetitionIdSchema,
   poolEntryIdSchema,
   poolMatchIdSchema,
@@ -18,9 +17,11 @@ import {
   qualifiersToSeeds,
   reportFramesSchema,
   roundName,
+  seedEntries as orderSeeds,
   updatePoolSettingsSchema,
 } from '@chabuka/shared';
-import type { PoolSettings } from '@chabuka/shared';
+import type { DrawFormat, DrawTarget, PoolSettings } from '@chabuka/shared';
+import { advanceMoves, correctionBlockedBy, decidesEvent, planRows } from './drawStore.js';
 import { ActionError, notifyUsers } from './actions.js';
 import { detailColumns } from './competitions.js';
 import { isMinor } from './guardians.js';
@@ -88,6 +89,14 @@ interface MatchRow {
   reported_at: string | null;
   confirmed_by: string | null;
   table_label: string | null;
+  match_no: number | null;
+  bracket: string | null;
+  round_label: string | null;
+  winner_to: DrawTarget | null;
+  loser_to: DrawTarget | null;
+  court_id: string | null;
+  called_at: string | null;
+  started_at: string | null;
   venue_id: string | null;
   starts_at: string | null;
   created_by: string | null;
@@ -139,7 +148,7 @@ export async function createPoolEvent(svc: SupabaseClient, userId: string, raw: 
     sport_id: (sport as { id: string }).id,
     name: input.name,
     kind: 'pool',
-    format: input.settings.format === 'round_robin' ? 'round_robin' : input.settings.format === 'groups_knockout' ? 'groups_knockout' : 'knockout',
+    format: input.settings.format,
     category: input.category,
     area: input.area,
     starts_on: input.settings.startsAt.slice(0, 10),
@@ -341,14 +350,13 @@ async function ratingsOf(svc: SupabaseClient, ids: string[]): Promise<Map<string
   return new Map(((data ?? []) as { user_id: string; rating: number; played: number; won: number }[]).map((r) => [r.user_id, r]));
 }
 
-/** Seeds: rated players by rating, then the rest in random order. */
-async function seedEntries(svc: SupabaseClient, entries: EntryRow[]): Promise<string[]> {
+/** Seeds, best first, by the organiser's method: ratings (unrated players last, in random order), random, or their own order. */
+async function seedEntries(svc: SupabaseClient, entries: EntryRow[], s: PoolSettings): Promise<string[]> {
   const ratings = await ratingsOf(svc, entries.flatMap((e) => (e.user_id ? [e.user_id] : [])));
-  const shuffled = [...entries].sort(() => Math.random() - 0.5);
-  return shuffled
-    .map((e) => ({ id: e.id, r: e.user_id ? ratings.get(e.user_id)?.rating ?? null : null }))
-    .sort((a, b) => (b.r ?? -1) - (a.r ?? -1))
-    .map((x) => x.id);
+  const shuffled = orderSeeds(entries.map((e) => e.id), 'random', { random: () => crypto.randomInt(1_000_000_000) / 1_000_000_000 });
+  const ratingOf = new Map(entries.map((e) => [e.id, e.user_id ? ratings.get(e.user_id)?.rating ?? 0 : 0]));
+  const manual = [...entries].filter((e) => e.seed != null).sort((a, b) => (a.seed ?? 0) - (b.seed ?? 0)).map((e) => e.id);
+  return orderSeeds(shuffled, s.seedingMethod, { ratings: ratingOf, manual, protectedSeeds: s.protectedSeeds, random: () => crypto.randomInt(1_000_000_000) / 1_000_000_000 });
 }
 
 function matchRow(g: PoolRow & { pool_settings: PoolSettings }, m: Partial<MatchRow>): Record<string, unknown> {
@@ -368,36 +376,61 @@ function matchRow(g: PoolRow & { pool_settings: PoolSettings }, m: Partial<Match
 }
 
 /**
- * The whole knockout from seeds: every round's matches exist from the start (later ones waiting for their players), so
- * a winner always has a slot to move into and the final is simply the last round. A player facing a bye goes straight
- * into round 2 (no round-1 match is made for them).
+ * The whole draw from seeds, from the shared plan: every match exists from the start with its number, bracket and where
+ * its winner and loser go, so "Loser to #13" is always true and the deciding match ends the event.
  */
-async function insertKnockout(svc: SupabaseClient, g: PoolRow & { pool_settings: PoolSettings }, seeds: string[]) {
-  const { first, rounds } = knockoutBracket(seeds);
-  const rows: Record<string, unknown>[] = [];
-  const carried = new Map<number, { a: string | null; b: string | null }>();
-  for (const s of first) {
-    if (s.home && s.away) {
-      rows.push(matchRow(g, { stage: 'knockout', round: 1, slot: s.slot, entry_a: s.home, entry_b: s.away }));
-    } else if (s.home || s.away) {
-      const n = nextSlot(s.slot);
-      const cur = carried.get(n.slot) ?? { a: null, b: null };
-      if (n.side === 'home') cur.a = s.home ?? s.away;
-      else cur.b = s.home ?? s.away;
-      carried.set(n.slot, cur);
-    }
-  }
-  for (let round = 2; round <= rounds; round += 1) {
-    const slots = 2 ** (rounds - round);
-    for (let slot = 1; slot <= slots; slot += 1) {
-      const c = round === 2 ? carried.get(slot) : undefined;
-      rows.push(matchRow(g, { stage: 'knockout', round, slot, entry_a: c?.a ?? null, entry_b: c?.b ?? null }));
-    }
-  }
+async function insertKnockout(svc: SupabaseClient, g: PoolRow & { pool_settings: PoolSettings }, seeds: string[], format: DrawFormat) {
+  const s = g.pool_settings;
+  const rows = planRows({ format, thirdPlace: s.thirdPlace, untilLast: s.secondChanceUntil }, seeds).map((p) =>
+    matchRow(g, {
+      stage: 'knockout',
+      round: p.round,
+      slot: p.slot,
+      match_no: p.match_no,
+      bracket: p.bracket,
+      round_label: p.round_label,
+      winner_to: p.winner_to,
+      loser_to: p.loser_to,
+      entry_a: p.a,
+      entry_b: p.b,
+    }),
+  );
   if (rows.length) {
     const { error } = await svc.from('pool_matches').insert(rows);
     if (error) throw new ActionError(500, 'Could not save the draw.');
   }
+}
+
+/** The draw the organiser would get now, without saving it. Random draws are made again on confirm. */
+export async function previewPoolDraw(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { competitionId } = poolCompetitionIdSchema.parse(raw);
+  const g = await loadPool(svc, competitionId);
+  requireOrganiser(g, userId);
+  const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed');
+  const seeds = await seedEntries(svc, confirmed, g.pool_settings);
+  const nameOf = new Map(confirmed.map((e) => [e.id, e.partner_name ? `${e.player_name} & ${e.partner_name}` : e.player_name]));
+  const f = g.pool_settings.format;
+  const matches = isDrawFormat(f) && seeds.length >= 2 ? planRows({ format: f, thirdPlace: g.pool_settings.thirdPlace, untilLast: g.pool_settings.secondChanceUntil }, seeds) : [];
+  return {
+    seeds: seeds.map((id, i) => ({ seed: i + 1, entryId: id, name: nameOf.get(id) ?? 'Player' })),
+    matches: matches.map((m) => ({ ...m, aName: m.a ? nameOf.get(m.a) ?? null : null, bName: m.b ? nameOf.get(m.b) ?? null : null })),
+    note: g.pool_settings.seedingMethod === 'random' ? 'A random draw is made again when you confirm.' : null,
+  };
+}
+
+/** The organiser's own seed order. Switches seeding to manual. */
+export async function setPoolSeeds(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = z.object({ competitionId: z.string().uuid(), order: z.array(z.string().uuid()).max(128) }).parse(raw);
+  const g = await loadPool(svc, input.competitionId);
+  requireOrganiser(g, userId);
+  if ((await matchesOf(svc, g.id)).length > 0) throw new ActionError(409, 'The draw is made: redo it from the draw screen.');
+  const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed').map((e) => e.id);
+  const order = orderSeeds(confirmed, 'manual', { manual: input.order });
+  for (const [i, id] of order.entries()) await svc.from('pool_entries').update({ seed: i + 1 }).eq('id', id);
+  if (g.pool_settings.seedingMethod !== 'manual') {
+    await svc.from('competitions').update({ pool_settings: { ...g.pool_settings, seedingMethod: 'manual' } }).eq('id', g.id);
+  }
+  return { state: 'saved' };
 }
 
 /** Makes the draw from confirmed entries, by the organiser's format. Can be redone until a match is played. */
@@ -410,11 +443,11 @@ export async function drawPool(svc: SupabaseClient, userId: string, raw: unknown
   const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed');
   if (confirmed.length < 2) throw new ActionError(409, 'At least two confirmed players are needed for a draw.');
   await svc.from('pool_matches').delete().eq('competition_id', g.id);
-  const seeds = await seedEntries(svc, confirmed);
+  const seeds = await seedEntries(svc, confirmed, g.pool_settings);
   for (const [i, id] of seeds.entries()) await svc.from('pool_entries').update({ seed: i + 1 }).eq('id', id);
   const s = g.pool_settings;
-  if (s.format === 'knockout') {
-    await insertKnockout(svc, g, seeds);
+  if (isDrawFormat(s.format)) {
+    await insertKnockout(svc, g, seeds, s.format);
   } else if (s.format === 'round_robin') {
     const rows = leagueRounds(seeds).map((p, i) => matchRow(g, { stage: 'league', round: p.round, slot: i + 1, entry_a: p.home, entry_b: p.away }));
     await svc.from('pool_matches').insert(rows);
@@ -450,7 +483,7 @@ export async function startPoolKnockout(svc: SupabaseClient, userId: string, raw
     const table = poolStandings(ids, ms.map((m) => ({ a: m.entry_a, b: m.entry_b, framesA: m.frames_a, framesB: m.frames_b, winner: m.winner_side })));
     tables.set(label, table.map((r) => r.id));
   }
-  await insertKnockout(svc, g, qualifiersToSeeds(tables, g.pool_settings.advancePerGroup));
+  await insertKnockout(svc, g, qualifiersToSeeds(tables, g.pool_settings.advancePerGroup), 'knockout');
   return { state: 'knockout_started' };
 }
 
@@ -486,25 +519,35 @@ async function applyRatings(svc: SupabaseClient, winnerId: string, loserId: stri
   await svc.from('pool_ratings').upsert({ user_id: loserId, rating: l.rating + change.loser, played: l.played + 1, won: l.won, updated_at: at }, { onConflict: 'user_id' });
 }
 
-/** A result is final: record it, move ratings, and move the knockout winner on (or finish the tournament). */
-async function finish(svc: SupabaseClient, m: MatchRow, framesA: number, framesB: number, winner: 'a' | 'b', by: string) {
+/**
+ * A result is final: record it, move ratings, and move the winner (and in double elimination or second chance, the
+ * loser) on through the draw, or finish the tournament. A correction re-routes the draw but leaves ratings alone.
+ */
+async function finish(svc: SupabaseClient, m: MatchRow, framesA: number, framesB: number, winner: 'a' | 'b', by: string, correction = false) {
   await svc
     .from('pool_matches')
     .update({ frames_a: framesA, frames_b: framesB, winner_side: winner, status: 'finished', confirmed_by: by })
     .eq('id', m.id);
-  const sides = await sidesOf(svc, m);
-  const singles = !m.competition_id || (await loadPool(svc, m.competition_id)).pool_settings.play === 'singles';
-  const winnerUser = winner === 'a' ? sides.a : sides.b;
-  const loserUser = winner === 'a' ? sides.b : sides.a;
-  if (singles && winnerUser && loserUser) await applyRatings(svc, winnerUser, loserUser);
-  // A casual match with a money stake (switched off until the legal checks are done): pay out the pot.
-  if (!m.competition_id) await settleStake(svc, m.id, winnerUser);
+  if (!correction) {
+    const sides = await sidesOf(svc, m);
+    const singles = !m.competition_id || (await loadPool(svc, m.competition_id)).pool_settings.play === 'singles';
+    const winnerUser = winner === 'a' ? sides.a : sides.b;
+    const loserUser = winner === 'a' ? sides.b : sides.a;
+    if (singles && winnerUser && loserUser) await applyRatings(svc, winnerUser, loserUser);
+    // A casual match with a money stake (switched off until the legal checks are done): pay out the pot.
+    if (!m.competition_id) await settleStake(svc, m.id, winnerUser);
+  }
   if (!m.competition_id || m.stage !== 'knockout') return;
   const g = await loadPool(svc, m.competition_id);
   const knockout = (await matchesOf(svc, g.id)).filter((x) => x.stage === 'knockout');
   const winnerEntry = winner === 'a' ? m.entry_a : m.entry_b;
-  const lastRound = Math.max(...knockout.map((x) => x.round));
-  if (m.round >= lastRound) {
+  const loserEntry = winner === 'a' ? m.entry_b : m.entry_a;
+  if (winnerEntry) {
+    for (const mv of advanceMoves(m, knockout, winnerEntry, loserEntry)) {
+      await svc.from('pool_matches').update({ [mv.side === 'a' ? 'entry_a' : 'entry_b']: mv.entrant }).eq('id', mv.id);
+    }
+  }
+  if (decidesEvent(m) && !correction) {
     await svc.from('competitions').update({ status: 'finished' }).eq('id', g.id);
     const { data: champion } = winnerEntry ? await svc.from('pool_entries').select('player_name,partner_name').eq('id', winnerEntry).maybeSingle() : { data: null };
     const c = champion as { player_name: string; partner_name: string | null } | null;
@@ -514,17 +557,23 @@ async function finish(svc: SupabaseClient, m: MatchRow, framesA: number, framesB
       title: g.name,
       winner: c ? (c.partner_name ? `${c.player_name} & ${c.partner_name}` : c.player_name) : 'The winner',
     });
-    return;
   }
-  const n = nextSlot(m.slot);
-  const next = knockout.find((x) => x.round === m.round + 1 && x.slot === n.slot);
-  if (next) await svc.from('pool_matches').update({ [n.side === 'home' ? 'entry_a' : 'entry_b']: winnerEntry }).eq('id', next.id);
 }
 
 /** A player in the match (or the organiser) reports the frames. The organiser's word is final; a player's waits for the opponent. */
 export async function reportFrames(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = reportFramesSchema.parse(raw);
   const m = await loadMatch(svc, input.matchId);
+  const organiserId = await organiserOf(svc, m);
+  // The organiser can correct a finished tournament result while the matches it fed are unplayed.
+  if (m.status === 'finished' && m.competition_id && organiserId === userId) {
+    const winnerFix = poolWinner(input.framesA, input.framesB, m.race_to);
+    if (!winnerFix) throw new ActionError(400, `It's a race to ${m.race_to}: one side must have exactly ${m.race_to} frames and the other fewer.`);
+    const blocked = correctionBlockedBy(m, (await matchesOf(svc, m.competition_id)).filter((x) => x.stage === 'knockout'));
+    if (m.stage === 'knockout' && blocked != null) throw new ActionError(409, `Match #${blocked} is already played; this result can no longer change.`);
+    await finish(svc, m, input.framesA, input.framesB, winnerFix, userId, true);
+    return { state: 'finished' };
+  }
   if (!['scheduled', 'awaiting_confirmation', 'disputed'].includes(m.status)) throw new ActionError(409, 'This match is not open for a result.');
   if (m.competition_id && (!m.entry_a || !m.entry_b)) throw new ActionError(409, 'Both players are not known yet.');
   const winner = poolWinner(input.framesA, input.framesB, m.race_to);
@@ -666,7 +715,17 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
       id: m.id,
       stage: m.stage,
       round: m.round,
-      roundName: m.stage === 'knockout' && rounds ? roundName(m.round, rounds) : m.stage === 'group' ? `Group ${m.group_label ?? 'A'}` : `Round ${m.round}`,
+      roundName: m.round_label ?? (m.stage === 'knockout' && rounds ? roundName(m.round, rounds) : m.stage === 'group' ? `Group ${m.group_label ?? 'A'}` : `Round ${m.round}`),
+      matchNo: m.match_no,
+      bracket: m.bracket,
+      winnerTo: m.winner_to,
+      loserTo: m.loser_to,
+      entryA: m.entry_a,
+      entryB: m.entry_b,
+      courtId: m.court_id,
+      calledAt: m.called_at,
+      startedAt: m.started_at,
+      startsAt: m.starts_at,
       slot: m.slot,
       group: m.group_label,
       a: m.entry_a ? label(byId.get(m.entry_a)) : 'To be decided',

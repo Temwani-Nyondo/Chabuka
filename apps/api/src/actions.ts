@@ -93,6 +93,8 @@ import {
   createSeries,
   endSeries,
   generateFixtures,
+  previewDraw,
+  setSeeds,
   joinSeries,
   leaveSeries,
   registerTeam,
@@ -2389,6 +2391,10 @@ export async function runAction(
     case 'close_registration':
     case 'generate_fixtures':
       return generateFixtures(privilegedClient(db), userId, competitionIdSchema.parse(body).competitionId);
+    case 'preview_draw':
+      return previewDraw(privilegedClient(db), userId, competitionIdSchema.parse(body).competitionId);
+    case 'set_seeds':
+      return setSeeds(privilegedClient(db), userId, z.object({ competitionId: z.string().uuid(), order: z.array(z.string().uuid()).max(64) }).parse(body)).then(() => ({ state: 'saved' }));
     case 'start_knockout':
       return startKnockout(privilegedClient(db), userId, competitionIdSchema.parse(body).competitionId);
     case 'update_competition':

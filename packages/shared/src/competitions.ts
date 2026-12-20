@@ -3,19 +3,37 @@ import { z } from 'zod';
 // --- Competitions v2: formats, categories, events, registration, results,
 // recurring game series (Phase 3). Pure logic here; the API applies it.
 
-export const COMPETITION_FORMATS = ['round_robin', 'double_round_robin', 'knockout', 'groups_knockout'] as const;
+export const COMPETITION_FORMATS = ['round_robin', 'double_round_robin', 'knockout', 'groups_knockout', 'double_elimination', 'second_chance'] as const;
 export type CompetitionFormat = (typeof COMPETITION_FORMATS)[number];
 export const FORMAT_LABELS: Record<CompetitionFormat, string> = {
   round_robin: 'League',
   double_round_robin: 'League, home and away',
   knockout: 'Knockout',
   groups_knockout: 'Groups, then knockout',
+  double_elimination: 'Double elimination',
+  second_chance: 'Second chance, then knockout',
 };
 export const FORMAT_HELP: Record<CompetitionFormat, string> = {
   round_robin: 'Every team plays every other team once. Most points wins.',
   double_round_robin: 'Every team plays every other team twice, home and away.',
   knockout: 'Lose and you are out. Winners go through until the final.',
   groups_knockout: 'Teams play in small groups first; the top teams go into a knockout.',
+  double_elimination: 'Nobody is out until they lose twice. Losers drop into a second bracket; one grand final.',
+  second_chance: 'Everyone gets a second life early on, then it is a straight knockout from the last 8 (or 4). Ends on time.',
+};
+
+/** Formats played as one draw (bracket) rather than a table. */
+export const DRAW_STYLE_FORMATS = ['knockout', 'double_elimination', 'second_chance'] as const;
+export function isDrawFormat(format: string): format is (typeof DRAW_STYLE_FORMATS)[number] {
+  return (DRAW_STYLE_FORMATS as readonly string[]).includes(format);
+}
+
+/** How the draw is made and run. Shared by team competitions and pool events. */
+export const drawSettingsFields = {
+  seedingMethod: z.enum(['random', 'rating', 'manual']).optional(),
+  protectedSeeds: z.number().int().min(0).max(16).optional(),
+  thirdPlace: z.boolean().optional(),
+  secondChanceUntil: z.number().int().min(2).max(32).nullable().optional(),
 };
 
 /** Label for any competition format, including 'race' (a race event has no team format). */
@@ -358,6 +376,7 @@ export const createCompetitionV2Schema = z
     maxEntries: z.number().int().min(2, 'Needs at least 2 teams').max(64),
     groupCount: z.number().int().min(2).max(8).optional(),
     advancePerGroup: z.number().int().min(1).max(4).optional(),
+    ...drawSettingsFields,
     pointsWin: z.number().int().min(0).max(10).optional(),
     pointsDraw: z.number().int().min(0).max(10).optional(),
     pointsLoss: z.number().int().min(0).max(10).optional(),
@@ -378,6 +397,8 @@ export const updateCompetitionSchema = z.object({
   category: z.enum(COMPETITION_CATEGORIES).optional(),
   maxEntries: z.number().int().min(2).max(64).optional(),
   visibility: z.enum(['public', 'private']).optional(),
+  ...drawSettingsFields,
+  tiebreakOrder: z.array(z.string().max(30)).max(8).nullable().optional(),
   ...competitionDetails,
 });
 export type UpdateCompetitionInput = z.infer<typeof updateCompetitionSchema>;

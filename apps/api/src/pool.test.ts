@@ -13,6 +13,7 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')
 const ORG = id(1);
 const KID = id(9);
 const PLAYERS = [id(11), id(12), id(13), id(14), id(15)];
+const EIGHT = [...PLAYERS, id(16), id(17), id(18)];
 const SPORT = id(40);
 const NOW = new Date('2026-11-26T10:00:00Z');
 
@@ -32,7 +33,7 @@ function world() {
     },
   };
   t['sports']!.set(SPORT, { id: SPORT, name: 'pool' });
-  for (const u of [ORG, ...PLAYERS]) t['profiles']!.set(u, { id: u, name: `Player ${u.slice(-2)}`, account_kind: 'adult', birth_year: 1990 });
+  for (const u of [ORG, ...EIGHT]) t['profiles']!.set(u, { id: u, name: `Player ${u.slice(-2)}`, account_kind: 'adult', birth_year: 1990 });
   t['profiles']!.set(KID, { id: KID, name: 'Young One', account_kind: 'child', birth_date: '2012-01-01' });
   return { t, svc: client as never };
 }
@@ -90,6 +91,74 @@ describe('tournaments', () => {
     }
     expect(w.t['competitions']!.get(w.competitionId)).toMatchObject({ status: 'finished' });
     expect(w.t['pool_ratings']!.size).toBeGreaterThan(0);
+  });
+
+  /** Plays every ready match in match-number order (side A wins 3-1) until nothing is left to play. */
+  async function playOut(w: Awaited<ReturnType<typeof event>>) {
+    for (let guard = 0; guard < 100; guard += 1) {
+      const next = matches(w)
+        .filter((x) => x['status'] === 'scheduled' && x['entry_a'] && x['entry_b'])
+        .sort((x, y) => Number(x['match_no']) - Number(y['match_no']))[0];
+      if (!next) return;
+      await p.reportFrames(w.svc, ORG, { matchId: next['id'], framesA: 3, framesB: 1 });
+    }
+  }
+
+  it('double elimination of eight: nobody is out after one loss, losers are routed, and the grand final ends it', async () => {
+    const w = await event({ format: 'double_elimination' }, EIGHT);
+    await p.drawPool(w.svc, ORG, { competitionId: w.competitionId });
+    const all = matches(w);
+    expect(all).toHaveLength(14); // 2n - 2 matches with one grand final
+    expect(all.every((m) => typeof m['match_no'] === 'number')).toBe(true);
+    expect(all.filter((m) => m['bracket'] === 'losers').length).toBeGreaterThan(0);
+    expect(all.find((m) => m['round_label'] === 'Grand final')).toBeTruthy();
+    await playOut(w);
+    expect(w.t['competitions']!.get(w.competitionId)).toMatchObject({ status: 'finished' });
+    const played = new Map<string, number>();
+    for (const m of matches(w)) for (const e of [m['entry_a'], m['entry_b']]) played.set(String(e), (played.get(String(e)) ?? 0) + 1);
+    expect([...played.values()].every((n) => n >= 2)).toBe(true);
+  });
+
+  it('second chance of eight down to four: everyone plays twice, then a straight knockout', async () => {
+    const w = await event({ format: 'second_chance', secondChanceUntil: 4 }, EIGHT);
+    await p.drawPool(w.svc, ORG, { competitionId: w.competitionId });
+    expect(matches(w).some((m) => m['round_label'] === 'Semi-final')).toBe(true);
+    await playOut(w);
+    expect(w.t['competitions']!.get(w.competitionId)).toMatchObject({ status: 'finished' });
+    const played = new Map<string, number>();
+    for (const m of matches(w)) for (const e of [m['entry_a'], m['entry_b']]) played.set(String(e), (played.get(String(e)) ?? 0) + 1);
+    expect(played.size).toBe(8);
+    expect([...played.values()].every((n) => n >= 2)).toBe(true);
+  });
+
+  it('the organiser corrects a result: the right players move on, until the next match is played', async () => {
+    const w = await event({ format: 'double_elimination', seedingMethod: 'random' }, EIGHT.slice(0, 4));
+    await p.drawPool(w.svc, ORG, { competitionId: w.competitionId });
+    const first = matches(w).find((m) => m['match_no'] === 1)!;
+    await p.reportFrames(w.svc, ORG, { matchId: first['id'], framesA: 3, framesB: 0 });
+    const byNo = (n: number) => matches(w).find((m) => m['match_no'] === n)!;
+    const wt = first['winner_to'] as { matchNo: number; side: 'a' | 'b' };
+    const lt = first['loser_to'] as { matchNo: number; side: 'a' | 'b' };
+    expect(byNo(wt.matchNo)[`entry_${wt.side}`]).toBe(first['entry_a']);
+    expect(byNo(lt.matchNo)[`entry_${lt.side}`]).toBe(first['entry_b']);
+    // Wrong way round: the organiser fixes it and the two players swap places downstream.
+    await p.reportFrames(w.svc, ORG, { matchId: first['id'], framesA: 1, framesB: 3 });
+    expect(byNo(wt.matchNo)[`entry_${wt.side}`]).toBe(first['entry_b']);
+    expect(byNo(lt.matchNo)[`entry_${lt.side}`]).toBe(first['entry_a']);
+    // Once a match it fed is played, the result is locked.
+    await playOut(w);
+    await expect(p.reportFrames(w.svc, ORG, { matchId: first['id'], framesA: 3, framesB: 2 })).rejects.toThrow(/already played/);
+  });
+
+  it('the draw preview shows seeds and the plan; manual seeds are kept in order', async () => {
+    const w = await event({}, EIGHT.slice(0, 4));
+    const entries = [...w.t['pool_entries']!.values()].map((e) => String(e['id']));
+    const order = [entries[3]!, entries[1]!, entries[0]!, entries[2]!];
+    await p.setPoolSeeds(w.svc, ORG, { competitionId: w.competitionId, order });
+    const preview = await p.previewPoolDraw(w.svc, ORG, { competitionId: w.competitionId });
+    expect(preview.seeds.map((s) => s.entryId)).toEqual(order);
+    expect(preview.matches).toHaveLength(3);
+    await expect(p.previewPoolDraw(w.svc, PLAYERS[0]!, { competitionId: w.competitionId })).rejects.toThrow();
   });
 
   it("a player's result waits for the opponent; only the opponent confirms or disputes", async () => {

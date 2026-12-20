@@ -19,6 +19,19 @@ export interface PoolMatchView {
   table: string | null;
   mine: boolean;
   reportedByMe: boolean;
+  // The draw plan (event-day tools).
+  matchNo?: number | null;
+  bracket?: string | null;
+  winnerTo?: { matchNo: number; side: 'a' | 'b' } | null;
+  loserTo?: { matchNo: number; side: 'a' | 'b' } | null;
+  entryA?: string | null;
+  entryB?: string | null;
+  courtId?: string | null;
+  /** The court or table's name, when the match is on one. */
+  court?: string | null;
+  calledAt?: string | null;
+  startedAt?: string | null;
+  startsAt?: string | null;
 }
 
 export interface PoolTableRow {
@@ -98,6 +111,15 @@ export const enterPool = (token: string, body: { competitionId: string; playerNa
   post<{ state: string; entryId: string; checkoutUrl: string | null }>('/api/pool/events/enter', token, body, 'Could not enter.');
 export const cancelPoolEntry = (token: string, entryId: string) => post('/api/pool/events/cancel-entry', token, { entryId });
 export const drawPool = (token: string, competitionId: string) => post<{ players: number }>('/api/pool/events/draw', token, { competitionId }, 'Could not make the draw.');
+export interface DrawPreview<Seed> {
+  seeds: Seed[];
+  matches: { match_no: number; bracket: string; round: number; slot: number; round_label: string; winner_to: { matchNo: number; side: 'a' | 'b' } | null; loser_to: { matchNo: number; side: 'a' | 'b' } | null; a: string | null; b: string | null; aName: string | null; bName: string | null }[];
+  note: string | null;
+}
+export const previewPoolDraw = (token: string, competitionId: string) =>
+  post<DrawPreview<{ seed: number; entryId: string; name: string }>>('/api/pool/events/draw-preview', token, { competitionId }, 'Could not preview the draw.');
+export const setPoolSeeds = (token: string, competitionId: string, order: string[]) => post('/api/pool/events/seeds', token, { competitionId, order }, 'Could not save the seeds.');
+export const updatePoolSettings = (token: string, competitionId: string, settings: PoolSettings) => post('/api/pool/events/settings', token, { competitionId, settings }, 'Could not save the settings.');
 export const startPoolKnockout = (token: string, competitionId: string) => post('/api/pool/events/start-knockout', token, { competitionId });
 export const reportFrames = (token: string, matchId: string, framesA: number, framesB: number) =>
   post<{ state: string }>('/api/pool/matches/report', token, { matchId, framesA, framesB }, 'Could not save the result.');

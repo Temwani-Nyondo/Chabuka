@@ -17,7 +17,7 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
-import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SPONSOR_TIER_LABELS, roundName } from '@chabuka/shared';
+import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SPONSOR_TIER_LABELS, roundName, isDrawFormat } from '@chabuka/shared';
 import type { Fixture } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { addEntryTeamAction, captainLinksAction, followCompetitionAction, groupInviteLinkAction, runAction } from '../lib/api';
@@ -30,7 +30,10 @@ import EventVenue from '../components/EventVenue';
 import { fetchCompetitionView, fetchOrganiserEntries } from '../lib/competitions';
 import type { CompetitionView, PrivateEntry } from '../lib/competitions';
 import { sportBackdrop, sportLabel } from '../components/GameCard';
-import Bracket from '../components/Bracket';
+import DrawView from '../components/draw/DrawView';
+import DrawSetup from '../components/draw/DrawSetup';
+import type { DrawPreview } from '../lib/pool';
+import { boxesFromFixtures } from '../lib/draw';
 import SpacePicker from '../components/SpacePicker';
 import {
   EventDetailsFields,
@@ -130,7 +133,7 @@ export default function CompetitionPage() {
   const hasTable = view.fixtures.length > 0 && (view.tables.length > 0 || !!view.knockout);
   const tabs: { value: Tab; label: string }[] = [
     { value: 'overview', label: 'Overview' },
-    ...(hasTable ? [{ value: 'table' as Tab, label: c.format === 'knockout' ? 'Bracket' : 'Table' }] : []),
+    ...(hasTable ? [{ value: 'table' as Tab, label: isDrawFormat(c.format) ? 'Draw' : 'Table' }] : []),
     ...(view.fixtures.length ? [{ value: 'fixtures' as Tab, label: 'Fixtures' }] : []),
     { value: 'teams', label: `Teams ${approved.length}` },
     { value: 'news', label: 'News' },
@@ -242,8 +245,13 @@ export default function CompetitionPage() {
               </Section>
             ))}
             {view.knockout ? (
-              <Section title="Knockout">
-                <Bracket rounds={view.knockout.rounds} byRound={view.knockout.byRound} teams={view.teams} highlightTeamIds={view.myCaptainTeamIds} />
+              <Section title={view.tables.length ? 'Knockout' : 'The draw'}>
+                <DrawView
+                  boxes={boxesFromFixtures(view.fixtures, view.teams, {
+                    mine: view.myTeams.map((m) => m.team.id),
+                    seeds: new Map(view.entries.filter((e) => e.seed != null).map((e) => [e.team_id, e.seed as number])),
+                  })}
+                />
               </Section>
             ) : c.format === 'groups_knockout' ? (
               <p className="m-0 text-[14px] text-muted">The knockout is drawn when the group games are done.</p>
@@ -336,7 +344,7 @@ function Overview({ view, open, closesAt }: { view: CompetitionView; open: boole
     ['Teams', `Up to ${c.max_entries}`],
     ...(c.team_size_min || c.team_size_max ? ([['Squad size', `${c.team_size_min ?? 1}–${c.team_size_max ?? 'any'} players`]] as [string, ReactNode][]) : []),
     ...(c.entry_fee_note ? ([['Entry fee', c.entry_fee_note]] as [string, ReactNode][]) : []),
-    ...(c.format !== 'knockout' ? ([['Points', `Win ${c.points_win} · Draw ${c.points_draw} · Loss ${c.points_loss}`]] as [string, ReactNode][]) : []),
+    ...(!isDrawFormat(c.format) ? ([['Points', `Win ${c.points_win} · Draw ${c.points_draw} · Loss ${c.points_loss}`]] as [string, ReactNode][]) : []),
     ...(closesAt && c.status === 'registration' ? ([['Entries close', `${dayFmt.format(closesAt)} ${timeFmt.format(closesAt)}`]] as [string, ReactNode][]) : []),
     ['Entries', c.requires_approval ? 'Approved by the organiser' : 'Accepted automatically'],
   ];
@@ -505,8 +513,8 @@ function FixtureList({
   const groups = useMemo(() => {
     const rounds = view.knockout?.rounds ?? 0;
     const label = (f: Fixture) =>
-      f.stage === 'knockout' ? roundName(f.round ?? 1, rounds) : f.stage === 'group' ? `Group ${f.group_label} · Matchday ${f.round ?? 1}` : `Matchday ${f.round ?? 1}`;
-    const order = (f: Fixture) => (f.stage === 'knockout' ? 1000 + (f.round ?? 0) : (f.round ?? 0) * 10 + (f.group_label ? f.group_label.charCodeAt(0) - 64 : 0));
+      f.stage === 'knockout' ? f.round_label ?? roundName(f.round ?? 1, rounds) : f.stage === 'group' ? `Group ${f.group_label} · Matchday ${f.round ?? 1}` : `Matchday ${f.round ?? 1}`;
+    const order = (f: Fixture) => (f.stage === 'knockout' ? 1000 + (f.match_no ?? (f.round ?? 0) * 100) : (f.round ?? 0) * 10 + (f.group_label ? f.group_label.charCodeAt(0) - 64 : 0));
     const map = new Map<string, { order: number; list: Fixture[] }>();
     for (const f of view.fixtures) {
       const k = label(f);
@@ -829,8 +837,34 @@ function Manage({
             <>
               <p className="m-0 text-[14px]">
                 <strong>{approved}</strong> approved team{approved === 1 ? '' : 's'} of {c.max_entries}. When you’re ready, close entries and make the{' '}
-                {c.format === 'knockout' ? 'draw' : c.format === 'groups_knockout' ? 'group draw and fixtures' : 'fixtures'}. Teams are drawn at random.
+                {isDrawFormat(c.format) ? 'draw' : c.format === 'groups_knockout' ? 'group draw and fixtures' : 'fixtures'}.
               </p>
+              {token && c.format !== 'round_robin' && c.format !== 'double_round_robin' ? (
+                <DrawSetup
+                  format={c.format}
+                  entrants={approved}
+                  noun="teams"
+                  ratingHelp="each team's Chabuka rating in this sport"
+                  value={{
+                    seedingMethod: c.seeding_method ?? 'random',
+                    protectedSeeds: c.protected_seeds ?? 0,
+                    thirdPlace: c.third_place ?? false,
+                    secondChanceUntil: c.second_chance_until ?? null,
+                  }}
+                  onChange={async (patch) => {
+                    await runAction('update_competition', { competitionId: c.id, ...patch }, token);
+                    await reload();
+                  }}
+                  loadPreview={async () => {
+                    const p = await runAction<DrawPreview<{ seed: number; teamId: string; name: string }>>('preview_draw', { competitionId: c.id }, token);
+                    return { ...p, seeds: p.seeds.map((s) => ({ seed: s.seed, id: s.teamId, name: s.name })) };
+                  }}
+                  saveOrder={async (order) => {
+                    await runAction('set_seeds', { competitionId: c.id, order }, token);
+                    await reload();
+                  }}
+                />
+              ) : null}
               {confirmDraw ? (
                 <div className="flex flex-wrap gap-2">
                   <Button

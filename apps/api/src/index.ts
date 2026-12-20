@@ -1508,6 +1508,8 @@ const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: strin
   ['/api/pool/events/enter', pool.enterPool],
   ['/api/pool/events/cancel-entry', pool.cancelPoolEntry],
   ['/api/pool/events/draw', pool.drawPool],
+  ['/api/pool/events/draw-preview', pool.previewPoolDraw],
+  ['/api/pool/events/seeds', pool.setPoolSeeds],
   ['/api/pool/events/start-knockout', pool.startPoolKnockout],
   ['/api/pool/matches/report', pool.reportFrames],
   ['/api/pool/matches/confirm', pool.confirmFrames],

@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CircleDot, Plus, Trophy } from 'lucide-react';
-import { POOL_FORMAT_LABELS, POOL_FORMATS, POOL_GAME_LABELS, POOL_GAMES, formatMoney } from '@chabuka/shared';
+import { POOL_FORMAT_LABELS, POOL_FORMATS, POOL_GAME_LABELS, POOL_GAMES, formatMoney, isDrawFormat } from '@chabuka/shared';
 import type { PoolFormat } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import * as api from '../lib/pool';
 import type { MyPool, PoolEventView, PoolMatchView, PoolTableRow } from '../lib/pool';
 import { Badge, Button, ButtonLink, Card, EmptyState, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+import DrawView from '../components/draw/DrawView';
+import DrawSetup from '../components/draw/DrawSetup';
+import { boxesFromPool } from '../lib/draw';
 
 // Pool and billiards: a player's rating and challenges, the rankings, tournaments and their draws.
 
@@ -347,11 +350,16 @@ export function PoolEventPage() {
 
   if (!v) return <div className="mx-auto max-w-2xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <p className="text-muted">Loading…</p>}</div>;
   const s = v.settings;
-  const rounds = [...new Set(v.matches.map((m) => `${m.stage}|${m.stage === 'group' ? m.group : m.round}`))];
+  // Matches grouped by stage and round in playing order (the draw's bracket keeps losers' rounds apart).
+  const keyOf = (m: PoolMatchView) => `${m.stage}|${m.bracket ?? ''}|${m.stage === 'group' ? m.group : m.round}`;
+  const ordered = [...v.matches].sort((x, y) => (x.matchNo ?? 0) - (y.matchNo ?? 0));
+  const rounds = [...new Set(ordered.map(keyOf))];
+  const drawBoxes = boxesFromPool(v.matches, v.entries);
   const matchLine = (m: PoolMatchView) => (
-    <li key={m.id} className="rounded-xl border border-line px-3 py-2 text-[14px]">
+    <li key={m.id} id={`match-${m.id}`} className="rounded-xl border border-line px-3 py-2 text-[14px]">
       <div className="flex items-center justify-between gap-2">
         <span>
+          {m.matchNo != null ? <span className="tnum mr-1.5 text-[12px] font-extrabold text-muted">#{m.matchNo}</span> : null}
           <span className={m.winner === 'a' ? 'font-bold' : ''}>{m.a}</span>
           <span className="text-muted"> v </span>
           <span className={m.winner === 'b' ? 'font-bold' : ''}>{m.b}</span>
@@ -432,7 +440,36 @@ export function PoolEventPage() {
               <Button size="sm" disabled={busy} onClick={() => void run(() => api.startPoolKnockout(token, v.id))}>Start the knockout</Button>
             ) : null}
           </div>
-          <p className="mt-2 text-[13px] text-muted">You can enter any result; your entry is final. Players report and the opponent confirms.</p>
+          {v.status === 'registration' && s.format !== 'round_robin' ? (
+            <div className="mt-3">
+              <DrawSetup
+                format={s.format}
+                entrants={v.entries.filter((e) => e.status === 'confirmed').length}
+                noun="players"
+                ratingHelp="Chabuka pool rating (unrated players go last)"
+                value={{ seedingMethod: s.seedingMethod, protectedSeeds: s.protectedSeeds, thirdPlace: s.thirdPlace, secondChanceUntil: s.secondChanceUntil }}
+                onChange={async (patch) => {
+                  await api.updatePoolSettings(token, v.id, { ...s, ...patch, secondChanceUntil: patch.secondChanceUntil ?? s.secondChanceUntil });
+                  load();
+                }}
+                loadPreview={async () => {
+                  const p = await api.previewPoolDraw(token, v.id);
+                  return { ...p, seeds: p.seeds.map((x) => ({ seed: x.seed, id: x.entryId, name: x.name })) };
+                }}
+                saveOrder={async (order) => {
+                  await api.setPoolSeeds(token, v.id, order);
+                  load();
+                }}
+              />
+            </div>
+          ) : null}
+          <p className="mt-2 text-[13px] text-muted">You can enter or correct any result; a correction moves the right players on until their next match is played. Players report and the opponent confirms.</p>
+        </Section>
+      ) : null}
+
+      {drawBoxes.length && (isDrawFormat(s.format) || s.format === 'groups_knockout') ? (
+        <Section title={s.format === 'groups_knockout' ? 'Knockout' : 'The draw'}>
+          <DrawView boxes={drawBoxes} onOpen={(b) => document.getElementById(`match-${b.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />
         </Section>
       ) : null}
 
@@ -445,7 +482,7 @@ export function PoolEventPage() {
         <Section title="Matches">
           <div className="flex flex-col gap-4">
             {rounds.map((key) => {
-              const ms = v.matches.filter((m) => `${m.stage}|${m.stage === 'group' ? m.group : m.round}` === key);
+              const ms = ordered.filter((m) => keyOf(m) === key);
               return (
                 <div key={key}>
                   <h3 className="mb-2 text-[13px] font-semibold text-muted">{ms[0]?.roundName}</h3>

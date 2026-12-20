@@ -4,15 +4,16 @@ import {
   competitionSchema,
   fixtureSchema,
   groupDraw,
-  knockoutBracket,
+  isDrawFormat,
   knockoutWinner,
   leagueRounds,
   leagueTable,
   nextSeriesDates,
-  nextSlot,
   qualifiersToSeeds,
+  seedEntries,
 } from '@chabuka/shared';
 import type {
+  DrawFormat,
   AddEntryTeamInput,
   Competition,
   CreateCompetitionV2Input,
@@ -26,6 +27,8 @@ import type {
 } from '@chabuka/shared';
 import { ActionError, joinMatch, notifyUsers, recordFixtureResult, updateMatch } from './actions.js';
 import { checkCompetitionRules } from './seasons.js';
+import { advanceMoves, correctionBlockedBy, decidesEvent, planRows } from './drawStore.js';
+import type { DrawConfig } from './drawStore.js';
 
 // Competitions v2 and recurring game series. Every function takes the service
 // client and does its own permission checks first, like teamAdmin.ts.
@@ -100,13 +103,33 @@ async function requireOrganiser(service: SupabaseClient, c: Competition, userId:
   if (!(await isEventAdmin(service, c, userId))) throw new ActionError(403, 'Only the organiser can do that.');
 }
 
-function shuffle<T>(list: T[]): T[] {
-  const out = list.slice();
-  for (let i = out.length - 1; i > 0; i -= 1) {
-    const j = crypto.randomInt(i + 1);
-    [out[i], out[j]] = [out[j] as T, out[i] as T];
-  }
+/** A fair random number in [0, 1) from the crypto source, for the draw. */
+function fairRandom(): number {
+  return crypto.randomInt(1_000_000_000) / 1_000_000_000;
+}
+
+/** Draw settings columns from create or update input (only the ones given). */
+function drawColumns(input: { seedingMethod?: string; protectedSeeds?: number; thirdPlace?: boolean; secondChanceUntil?: number | null }): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (input.seedingMethod !== undefined) out['seeding_method'] = input.seedingMethod;
+  if (input.protectedSeeds !== undefined) out['protected_seeds'] = input.protectedSeeds;
+  if (input.thirdPlace !== undefined) out['third_place'] = input.thirdPlace;
+  if (input.secondChanceUntil !== undefined) out['second_chance_until'] = input.secondChanceUntil;
   return out;
+}
+
+/** The seed list for a competition, best first, by the organiser's seeding method. */
+export async function seedTeams(service: SupabaseClient, c: Competition, entries: { team_id: string; seed?: number | null }[]): Promise<string[]> {
+  const ids = entries.map((e) => e.team_id);
+  const needRatings = ids.length > 0 && (c.seeding_method === 'rating' || (c.seeding_method !== 'manual' && (c.protected_seeds ?? 0) > 0));
+  const { data } = needRatings ? await service.from('team_ratings').select('team_id,rating').eq('sport_id', c.sport_id).in('team_id', ids) : { data: [] };
+  const ratings = new Map(((data ?? []) as { team_id: string; rating: number }[]).map((r) => [r.team_id, r.rating]));
+  const manual = [...entries].filter((e) => e.seed != null).sort((a, b) => (a.seed ?? 0) - (b.seed ?? 0)).map((e) => e.team_id);
+  return seedEntries(ids, c.seeding_method ?? 'random', { ratings, manual, protectedSeeds: c.protected_seeds ?? 0, random: fairRandom });
+}
+
+function drawConfigOf(c: Competition, format: DrawFormat): DrawConfig {
+  return { format, thirdPlace: c.third_place ?? false, untilLast: c.second_chance_until ?? null };
 }
 
 // --- Create and edit -------------------------------------------------------------------
@@ -174,6 +197,7 @@ export async function createCompetitionV2(service: SupabaseClient, userId: strin
     points_win: input.pointsWin ?? 3,
     points_draw: input.pointsDraw ?? 1,
     points_loss: input.pointsLoss ?? 0,
+    ...drawColumns(input),
     requires_approval: input.requiresApproval ?? true,
     registration_questions: input.registrationQuestions ?? [],
     ...detailColumns(input),
@@ -194,6 +218,12 @@ export async function updateCompetition(service: SupabaseClient, userId: string,
   if (input.endsOn !== undefined) patch['ends_on'] = input.endsOn;
   if (input.category !== undefined) patch['category'] = input.category;
   if (input.visibility !== undefined) patch['visibility'] = input.visibility;
+  if (input.tiebreakOrder !== undefined) patch['tiebreak_order'] = input.tiebreakOrder;
+  const draw = drawColumns(input);
+  if (Object.keys(draw).length > 0) {
+    if (c.status !== 'registration') throw new ActionError(409, 'The draw is made; seeding and draw settings are fixed.');
+    Object.assign(patch, draw);
+  }
   if (input.maxEntries !== undefined) {
     if (c.status !== 'registration') throw new ActionError(409, 'The draw is made; the number of teams is fixed.');
     const taken = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved' || e.status === 'pending').length;
@@ -481,29 +511,52 @@ async function insertFixtures(service: SupabaseClient, rows: Record<string, unkn
   }
 }
 
-// Every round of a knockout as fixtures: round 1 from the seeds, later rounds
-// as empty slots. A team drawn against a bye goes straight into round 2.
-async function createBracket(service: SupabaseClient, competitionId: string, seeds: string[]): Promise<void> {
-  const { rounds, first } = knockoutBracket(seeds);
-  const later: Record<number, { home: string | null; away: string | null }[]> = {};
-  for (let r = 2; r <= rounds; r += 1) later[r] = Array.from({ length: first.length / 2 ** (r - 1) }, () => ({ home: null, away: null }));
-  const rows: Record<string, unknown>[] = [];
-  for (const s of first) {
-    if (s.home && s.away) {
-      rows.push({ competition_id: competitionId, stage: 'knockout', round: 1, bracket_slot: s.slot, home_team_id: s.home, away_team_id: s.away });
-    } else {
-      const through = s.home ?? s.away;
-      if (through && rounds >= 2) {
-        const n = nextSlot(s.slot);
-        const target = later[2]?.[n.slot - 1];
-        if (target) target[n.side] = through;
-      }
-    }
-  }
-  for (let r = 2; r <= rounds; r += 1) {
-    (later[r] ?? []).forEach((s, i) => rows.push({ competition_id: competitionId, stage: 'knockout', round: r, bracket_slot: i + 1, home_team_id: s.home, away_team_id: s.away }));
-  }
+// The whole draw as fixtures, from the shared plan: every match exists from the start with its number, bracket and where
+// its winner and loser go. Seeds facing a bye are already placed in their first real match.
+async function createBracket(service: SupabaseClient, competitionId: string, seeds: string[], cfg: DrawConfig): Promise<void> {
+  const rows = planRows(cfg, seeds).map((p) => ({
+    competition_id: competitionId,
+    stage: 'knockout',
+    round: p.round,
+    bracket_slot: p.slot,
+    match_no: p.match_no,
+    bracket: p.bracket,
+    round_label: p.round_label,
+    winner_to: p.winner_to,
+    loser_to: p.loser_to,
+    home_team_id: p.a,
+    away_team_id: p.b,
+  }));
   await insertFixtures(service, rows);
+}
+
+/** The draw a competition would get now, without saving it: for the organiser's preview before confirming. */
+export async function previewDraw(service: SupabaseClient, userId: string, competitionId: string) {
+  const c = await loadCompetitionV2(service, competitionId);
+  await requireOrganiser(service, c, userId);
+  const approved = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved');
+  const seeds = await seedTeams(service, c, approved);
+  const { data: teams } = seeds.length ? await service.from('teams').select('id,name').in('id', seeds) : { data: [] };
+  const nameOf = new Map(((teams ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
+  const matches = isDrawFormat(c.format) && seeds.length >= 2 ? planRows(drawConfigOf(c, c.format), seeds) : [];
+  return {
+    seeds: seeds.map((id, i) => ({ seed: i + 1, teamId: id, name: nameOf.get(id) ?? 'Team' })),
+    matches: matches.map((m) => ({ ...m, aName: m.a ? nameOf.get(m.a) ?? null : null, bName: m.b ? nameOf.get(m.b) ?? null : null })),
+    note: c.seeding_method === 'random' ? 'A random draw is made again when you confirm.' : null,
+  };
+}
+
+/** The organiser's own seed order (manual seeding). Approved teams not listed keep their place after the listed ones. */
+export async function setSeeds(service: SupabaseClient, userId: string, input: { competitionId: string; order: string[] }): Promise<void> {
+  const c = await loadCompetitionV2(service, input.competitionId);
+  await requireOrganiser(service, c, userId);
+  if (c.status !== 'registration') throw new ActionError(409, 'The draw is made; the seeds are fixed.');
+  const approved = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved').map((e) => e.team_id);
+  const order = seedEntries(approved, 'manual', { manual: input.order });
+  for (const [i, team] of order.entries()) {
+    await service.from('competition_entries').update({ seed: i + 1 }).eq('competition_id', c.id).eq('team_id', team);
+  }
+  if (c.seeding_method !== 'manual') await service.from('competitions').update({ seeding_method: 'manual' }).eq('id', c.id);
 }
 
 export async function generateFixtures(service: SupabaseClient, userId: string, competitionId: string): Promise<{ fixtures: number }> {
@@ -513,12 +566,15 @@ export async function generateFixtures(service: SupabaseClient, userId: string, 
   const approved = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved');
   const minimum = c.format === 'groups_knockout' ? (c.group_count ?? 2) * 2 : 2;
   if (approved.length < minimum) throw new ActionError(409, `At least ${minimum} approved teams are needed to make the fixtures.`);
-  const drawn = shuffle(approved.map((e) => e.team_id));
+  // Leagues draw at random (the order only sets the fixture list); groups and draws use the organiser's seeding.
+  const drawn = c.format === 'round_robin' || c.format === 'double_round_robin'
+    ? seedEntries(approved.map((e) => e.team_id), 'random', { random: fairRandom })
+    : await seedTeams(service, c, approved);
   for (const [i, team] of drawn.entries()) {
     await service.from('competition_entries').update({ seed: i + 1 }).eq('competition_id', c.id).eq('team_id', team);
   }
-  if (c.format === 'knockout') {
-    await createBracket(service, c.id, drawn);
+  if (isDrawFormat(c.format)) {
+    await createBracket(service, c.id, drawn, drawConfigOf(c, c.format));
   } else if (c.format === 'groups_knockout') {
     const groups = groupDraw(drawn, c.group_count ?? 2);
     const rows: Record<string, unknown>[] = [];
@@ -559,7 +615,7 @@ export async function startKnockout(service: SupabaseClient, userId: string, com
     byGroup.set(label, table.map((r) => r.teamId));
   }
   const seeds = qualifiersToSeeds(byGroup, c.advance_per_group ?? 2);
-  await createBracket(service, c.id, seeds);
+  await createBracket(service, c.id, seeds, drawConfigOf(c, 'knockout'));
   const made = (await fixturesOf(service, c.id)).filter((f) => f.stage === 'knockout').length;
   await notifyUsers(await membersOfTeams(service, seeds), 'knockout_drawn', { competitionId: c.id, name: c.name });
   return { fixtures: made };
@@ -619,9 +675,9 @@ export async function reportResult(service: SupabaseClient, userId: string, inpu
 
   if (await isEventAdmin(service, c, userId)) {
     if (f.status === 'finished' && f.stage === 'knockout') {
-      // Correcting a knockout result is only safe before the next round is played.
-      const later = (await fixturesOf(service, c.id)).find((x) => x.stage === 'knockout' && (x.round ?? 0) === (f.round ?? 0) + 1 && x.bracket_slot === nextSlot(f.bracket_slot ?? 1).slot);
-      if (later && later.status === 'finished') throw new ActionError(409, 'The next round is already played; this result can no longer change.');
+      // Correcting a draw result is only safe while the matches it fed are unplayed.
+      const blocked = correctionBlockedBy(f, (await fixturesOf(service, c.id)).filter((x) => x.stage === 'knockout'));
+      if (blocked != null) throw new ActionError(409, `Match #${blocked} is already played; this result can no longer change.`);
     }
     await finalise(service, f, c, input.homeScore, input.awayScore, winner, userId);
     return { state: 'final' };
@@ -684,21 +740,19 @@ export async function confirmResult(service: SupabaseClient, userId: string, fix
   return { state: 'final' };
 }
 
-// Called after any result: moves a knockout winner into the next round.
+// Called after any result: moves the winner (and, in double elimination or second chance, the loser) on through the
+// draw. Re-running it after a correction overwrites the same slots with the right teams.
 export async function advanceKnockout(service: SupabaseClient, fixtureId: string): Promise<{ champion: string | null }> {
   const f = await loadFixtureV2(service, fixtureId);
   if (f.stage !== 'knockout' || f.status !== 'finished') return { champion: null };
   const winner = knockoutWinner(f);
   if (!winner) return { champion: null };
-  const all = await fixturesOf(service, f.competition_id);
-  const rounds = Math.max(...all.filter((x) => x.stage === 'knockout').map((x) => x.round ?? 1));
-  if ((f.round ?? 1) >= rounds) return { champion: winner };
-  const n = nextSlot(f.bracket_slot ?? 1);
-  const target = all.find((x) => x.stage === 'knockout' && x.round === (f.round ?? 1) + 1 && x.bracket_slot === n.slot);
-  if (target) {
-    await service.from('fixtures').update({ [n.side === 'home' ? 'home_team_id' : 'away_team_id']: winner }).eq('id', target.id);
+  const loser = winner === f.home_team_id ? f.away_team_id : f.home_team_id;
+  const all = (await fixturesOf(service, f.competition_id)).filter((x) => x.stage === 'knockout');
+  for (const mv of advanceMoves(f, all, winner, loser ?? null)) {
+    await service.from('fixtures').update({ [mv.side === 'a' ? 'home_team_id' : 'away_team_id']: mv.entrant }).eq('id', mv.id);
   }
-  return { champion: null };
+  return { champion: decidesEvent(f) ? winner : null };
 }
 
 // --- Recurring weekly games ---------------------------------------------------------------------

@@ -15,10 +15,12 @@ export const POOL_GAME_LABELS: Record<(typeof POOL_GAMES)[number], string> = {
   billiards: 'English billiards',
   other: 'Other',
 };
-export const POOL_FORMATS = ['knockout', 'round_robin', 'groups_knockout'] as const;
+export const POOL_FORMATS = ['knockout', 'double_elimination', 'second_chance', 'round_robin', 'groups_knockout'] as const;
 export type PoolFormat = (typeof POOL_FORMATS)[number];
 export const POOL_FORMAT_LABELS: Record<PoolFormat, string> = {
   knockout: 'Knockout',
+  double_elimination: 'Double elimination',
+  second_chance: 'Second chance, then knockout',
   round_robin: 'League (everyone plays everyone)',
   groups_knockout: 'Groups, then knockout',
 };
@@ -31,6 +33,14 @@ export const poolSettingsSchema = z.object({
   /** Groups then knockout: players per group and how many go through from each. */
   groupSize: z.number().int().min(3).max(8).default(4),
   advancePerGroup: z.number().int().min(1).max(4).default(2),
+  /** How the draw is seeded: ratings (default for pool), random or the organiser's order. */
+  seedingMethod: z.enum(['random', 'rating', 'manual']).default('rating'),
+  protectedSeeds: z.number().int().min(0).max(16).default(0),
+  thirdPlace: z.boolean().default(false),
+  /** Second chance: players left when it turns into a straight knockout. */
+  secondChanceUntil: z.number().int().min(2).max(32).default(8),
+  /** Who breaks: the winner of the last frame, or players take turns. */
+  breakRule: z.enum(['winner', 'alternate']).default('alternate'),
   startsAt: z.string().datetime({ offset: true }),
   /** Kwacha. 0 = free. Paid entries are checked out on WaitApp. */
   entryFee: z.number().min(0).max(100000).default(0),

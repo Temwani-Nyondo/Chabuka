@@ -556,7 +556,7 @@ export const competitionSchema = z.object({
   sport_id: z.string().uuid(),
   name: z.string().min(1).max(80),
   kind: z.enum(['tournament', 'league', 'race', 'golf_day']),
-  format: z.enum(['round_robin', 'double_round_robin', 'knockout', 'groups_knockout', 'race', 'golf']),
+  format: z.enum(['round_robin', 'double_round_robin', 'knockout', 'groups_knockout', 'double_elimination', 'second_chance', 'race', 'golf']),
   area: z.string().nullable().optional(),
   starts_on: z.string(),
   ends_on: z.string().nullable().optional(),
@@ -590,6 +590,12 @@ export const competitionSchema = z.object({
   points_loss: z.number().int().default(0),
   group_count: z.number().int().nullable().optional(),
   advance_per_group: z.number().int().nullable().optional(),
+  seeding_method: z.enum(['random', 'rating', 'manual']).catch('random').default('random'),
+  protected_seeds: z.number().int().default(0),
+  third_place: z.boolean().default(false),
+  second_chance_until: z.number().int().nullable().optional(),
+  tiebreak_order: z.array(z.string()).nullable().optional(),
+  ties: z.unknown().nullable().optional(),
 });
 export type Competition = z.infer<typeof competitionSchema>;
 
@@ -626,6 +632,15 @@ export const fixtureSchema = z.object({
   reported_home: z.number().int().nullable().optional(),
   reported_away: z.number().int().nullable().optional(),
   reported_winner: z.string().uuid().nullable().optional(),
+  // The draw plan (event-day tools): match number, bracket, label and where winner and loser go.
+  match_no: z.number().int().nullable().optional(),
+  bracket: z.enum(['main', 'losers', 'final', 'third']).nullable().optional(),
+  round_label: z.string().nullable().optional(),
+  winner_to: z.object({ matchNo: z.number().int(), side: z.enum(['a', 'b']) }).nullable().optional(),
+  loser_to: z.object({ matchNo: z.number().int(), side: z.enum(['a', 'b']) }).nullable().optional(),
+  court_id: z.string().uuid().nullable().optional(),
+  called_at: z.string().nullable().optional(),
+  started_at: z.string().nullable().optional(),
 });
 export type Fixture = z.infer<typeof fixtureSchema>;
 
@@ -1001,6 +1016,8 @@ export const ACTION_NAMES = [
   'withdraw_entry',
   'generate_fixtures',
   'start_knockout',
+  'preview_draw',
+  'set_seeds',
   'schedule_fixture',
   'report_result',
   'confirm_result',
@@ -1573,3 +1590,4 @@ export * from './records.js';
 export * from './golf.js';
 export * from './pool.js';
 export * from './display.js';
+export * from './draw.js';
