@@ -138,6 +138,9 @@ export interface MyBooking {
   code: string | null;
   groupId: string | null;
   payLine: string | null;
+  /** What this booking costs, for adding up a weekly series. */
+  amount?: number | null;
+  currency?: string | null;
   checkoutUrl: string | null;
 }
 
@@ -234,4 +237,39 @@ export function dayChip(ymd: string): { dow: string; day: string; month: string 
 
 export function longDay(ymd: string): string {
   return new Date(`${ymd}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+}
+
+/** A weekly series shown as one line: its slots, what is due across them, and the one place to pay. */
+export interface BookingGroup {
+  key: string;
+  items: MyBooking[];
+  first: MyBooking;
+  /** Slots that are accepted and waiting for payment. WaitApp takes one payment for all of them. */
+  payable: MyBooking[];
+  due: number;
+  currency: string | null;
+}
+
+/** Bookings that were requested together (a weekly series) become one entry; everything else stays on its own. */
+export function groupMyBookings(list: MyBooking[]): BookingGroup[] {
+  const out: BookingGroup[] = [];
+  const byId = new Map<string, BookingGroup>();
+  for (const b of list) {
+    const existing = b.groupId ? byId.get(b.groupId) : undefined;
+    if (existing) {
+      existing.items.push(b);
+      continue;
+    }
+    const g: BookingGroup = { key: b.groupId ?? b.id, items: [b], first: b, payable: [], due: 0, currency: null };
+    if (b.groupId) byId.set(b.groupId, g);
+    out.push(g);
+  }
+  for (const g of out) {
+    g.items.sort((x, y) => x.startsAt.localeCompare(y.startsAt));
+    g.first = g.items[0]!;
+    g.payable = g.items.filter((i) => i.checkoutUrl);
+    g.due = g.payable.reduce((n, i) => n + (i.amount ?? 0), 0);
+    g.currency = g.payable[0]?.currency ?? g.first.currency ?? null;
+  }
+  return out;
 }

@@ -1356,6 +1356,8 @@ export async function myBookings(svc: SupabaseClient, userId: string) {
       code: codes.get(r.id) ?? null,
       groupId: r.group_id,
       payLine: r.pay_at_venue_amount != null ? `${r.currency ?? ''} ${Number(r.pay_at_venue_amount)} at the venue`.trim() : null,
+      amount: null as number | null,
+      currency: null as string | null,
       checkoutUrl: null as string | null,
     })),
     ...waList.map((w) => ({
@@ -1370,6 +1372,8 @@ export async function myBookings(svc: SupabaseClient, userId: string) {
       code: w.booking_code,
       groupId: w.group_id,
       payLine: w.total != null ? `${w.currency ?? ''} ${Number(w.total)}${w.status === 'paid' ? ', paid' : ''}`.trim() : null,
+      amount: w.total != null ? Number(w.total) : null,
+      currency: w.currency ?? null,
       checkoutUrl: w.status === 'accepted' ? w.checkout_url : null,
     })),
   ];
@@ -1465,6 +1469,18 @@ export async function copyVenueToWaitApp(svc: SupabaseClient, venue: VenueRow, d
   return result;
 }
 
+/** Brings the WaitApp venue's pictures here when this venue has none of its own. Returns how many it took. */
+export async function pullVenuePhotos(svc: SupabaseClient, venue: VenueRow, deps: Deps = {}): Promise<number> {
+  const { data: row } = await svc.from('venues').select('photos').eq('id', venue.id).maybeSingle();
+  if (((row as { photos?: string[] | null } | null)?.photos ?? []).length > 0) return 0;
+  const data = await wa(svc, venue, '/spaces', { method: 'GET' }, deps);
+  const photos = (((data['venue'] ?? {}) as { photos?: unknown }).photos ?? []) as unknown[];
+  const urls = photos.filter((p): p is string => typeof p === 'string' && /^https?:\/\//.test(p)).slice(0, 8);
+  if (urls.length === 0) return 0;
+  await svc.from('venues').update({ photos: urls }).eq('id', venue.id);
+  return urls.length;
+}
+
 /** After unlinking: refresh Chabuka's own spaces and hours from WaitApp so the venue keeps working here. */
 export async function pullVenueFromWaitApp(svc: SupabaseClient, venue: VenueRow, deps: Deps = {}) {
   const data = await wa(svc, venue, '/spaces', { method: 'GET' }, deps);
@@ -1492,5 +1508,6 @@ export async function pullVenueFromWaitApp(svc: SupabaseClient, venue: VenueRow,
     pulled += 1;
   }
   if (hours) await svc.from('venues').update({ opening_hours: hours }).eq('id', venue.id);
+  await pullVenuePhotos(svc, venue, deps).catch(() => 0);
   return { spaces: pulled };
 }

@@ -295,11 +295,11 @@ function BookingSheet({
                 : 'The venue will confirm. You will get a notification, and your booking code appears under You, My bookings.'}
           </p>
           {result.failed.length > 0 ? <ErrorNote>{`These weeks could not be booked: ${result.failed.map(longDay).join(', ')}.`}</ErrorNote> : null}
-          {pay.map((m) => (
-            <a key={m.id} href={m.checkoutUrl!} target="_blank" rel="noreferrer" className="font-bold text-brand-text">
-              Pay for {longDay(m.date)} on WaitApp
+          {pay.length > 0 ? (
+            <a href={pay[0]!.checkoutUrl!} target="_blank" rel="noreferrer" className="font-bold text-brand-text">
+              {pay.length > 1 ? `Pay for all ${pay.length} weeks in one payment on WaitApp` : `Pay for ${longDay(pay[0]!.date)} on WaitApp`}
             </a>
-          ))}
+          ) : null}
           <Button variant="primary" block onClick={onDone}>
             Done
           </Button>

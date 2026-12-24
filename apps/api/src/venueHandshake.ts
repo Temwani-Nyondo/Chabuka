@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError } from './actions.js';
 import { baseUrl, encryptToken, partnerSecret, signState, venueCall, venueLinkToken, verifyState } from './waitapp.js';
-import { copyVenueToWaitApp, loadVenueRow } from './venueBooking.js';
+import { copyVenueToWaitApp, loadVenueRow, pullVenuePhotos } from './venueBooking.js';
 
 // The venue handshake: an approved Chabuka venue gets its own WaitApp Bookable Venue account in one step.
 //
@@ -175,6 +175,14 @@ export async function completeVenueConnect(
 
   // Spaces, hours, closures and upcoming bookings go across so nothing is lost. Best effort: the link stands either way.
   const copied = await copyVenueToWaitApp(svc, await loadVenueRow(svc, venueId), deps).catch(() => null);
+  // The venue's photos: Chabuka's go to WaitApp; if Chabuka has none yet, WaitApp's come here (see pullVenuePhotos).
+  const { data: pics } = await svc.from('venues').select('photos').eq('id', venueId).maybeSingle();
+  const mine = ((pics as { photos?: string[] | null } | null)?.photos ?? []).filter(Boolean);
+  if (mine.length > 0) {
+    await pushVenueProfile(svc, { id: venueId, owner_id: userId, waitapp_restaurant_id: data.restaurantId }, { photos: mine }, deps).catch(() => false);
+  } else {
+    await pullVenuePhotos(svc, await loadVenueRow(svc, venueId), deps).catch(() => 0);
+  }
   return { venueId, restaurantId: data.restaurantId, bookingPage: data.bookingPage ?? null, copied };
 }
 

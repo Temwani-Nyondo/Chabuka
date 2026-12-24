@@ -121,19 +121,20 @@ export default function VenueManagePage() {
         <TodayTab venueId={venueId} token={token} act={act} />
       ) : tab === 'setup' ? (
         <div className="flex flex-col gap-6">
+          {isOwner && venue ? (
+            <Section title={venue.photos.length === 0 ? 'Add photos of your venue' : 'Photos and details'}>
+              <Card className="p-4">
+                {venue.photos.length === 0 ? <p className="m-0 mb-3 text-[14px] text-muted">Players choose a venue by how it looks. Add a few pictures: they show on your venue page and on your WaitApp booking page.</p> : null}
+                <VenueEditor venue={venue} token={token} onSaved={() => void load()} />
+              </Card>
+            </Section>
+          ) : null}
           <SpacesCard venueId={venueId} cal={cal} token={token} act={act} venueSports={venue?.sports ?? []} />
           <HoursCard venueId={venueId} hours={cal.hours} token={token} act={act} />
           {(venue?.sports ?? []).some((sp) => sp.toLowerCase() === 'golf') ? <GolfCoursesCard venueId={venueId} token={token} canEdit /> : null}
           <ClosuresCard venueId={venueId} cal={cal} token={token} act={act} />
           <StaffCard venueId={venueId} token={token} act={act} />
           <WaitAppCard venueId={venueId} linked={cal.linked} isOwner={isOwner} token={token} act={act} onChanged={() => void load()} />
-          {isOwner && venue ? (
-            <Section title="Venue details">
-              <Card className="p-4">
-                <VenueEditor venue={venue} token={token} onSaved={() => void load()} />
-              </Card>
-            </Section>
-          ) : null}
         </div>
       ) : (
         <NumbersTab venueId={venueId} token={token} />

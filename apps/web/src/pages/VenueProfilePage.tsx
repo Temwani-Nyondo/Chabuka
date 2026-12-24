@@ -3,14 +3,14 @@ import { formatMoney } from '@chabuka/shared';
 import { useParams } from 'react-router-dom';
 import { MapPin, Navigation, Phone, Settings2 } from 'lucide-react';
 import type { Venue } from '@chabuka/shared';
-import VenuePhoto from '../components/VenuePhoto';
+import VenueGallery from '../components/VenueGallery';
 import SpacePicker from '../components/SpacePicker';
 import { FollowButton } from '../components/Social';
 import { useAuth } from '../auth/AuthContext';
 import { claimVenueAction, requestBookingAction, runAction } from '../lib/api';
 import { fetchSlotLoad, fetchVenueById, fetchVenueSlots } from '../lib/venues';
 import type { VenueSlot } from '../lib/venues';
-import { fetchMyBookingsAll, fetchMyVenues } from '../lib/venueBooking';
+import { fetchMyBookingsAll, fetchMyVenues, groupMyBookings } from '../lib/venueBooking';
 import type { MyBooking } from '../lib/venueBooking';
 import { Badge, Button, ButtonLink, Card, ErrorNote, ListRow, PageHeader, Section } from '../components/ui';
 import { fieldCls } from '../components/CompetitionForms';
@@ -91,7 +91,7 @@ export default function VenueProfilePage() {
         sub={[venue.area, venue.sports.join(', ')].filter(Boolean).join(' · ')}
         actions={manager ? <ButtonLink to={`/venues/${venue.id}/manage`} size="sm" icon={<Settings2 size={16} />}>Manage</ButtonLink> : <FollowButton subjectType="venue" subjectId={venue.id} />}
       />
-      <VenuePhoto photos={venue.photos} name={venue.name} banner />
+      <VenueGallery photos={venue.photos} name={venue.name} />
 
       {venue.status === 'pending' ? <Badge tone="hl">Waiting for approval: only you can see this venue</Badge> : null}
       {venue.status === 'rejected' ? <ErrorNote>Not approved. {venue.review_note ?? ''}</ErrorNote> : null}
@@ -119,24 +119,34 @@ export default function VenueProfilePage() {
       </Card>
 
       {upcoming.length > 0 ? (
-        <Section title="Your bookings here" count={upcoming.length}>
+        <Section title="Your bookings here" count={groupMyBookings(upcoming).length}>
           <Card>
-            {upcoming.map((b) => (
-              <ListRow
-                key={b.id}
-                title={`${when.format(new Date(b.startsAt))} · ${b.spaceName}`}
-                sub={[STATUS[b.status]?.label ?? b.status, b.code ? `code ${b.code}` : null, b.payLine].filter(Boolean).join(' · ')}
-                trailing={
-                  b.checkoutUrl ? (
-                    <ButtonLink href={b.checkoutUrl} size="sm" variant="primary">Pay</ButtonLink>
-                  ) : (
-                    <Button size="sm" variant="ghost" disabled={busy || !token} onClick={() => token && void act(() => runAction('cancel_space_booking', { bookingId: b.id }, token), 'Booking cancelled.')}>
-                      Cancel
-                    </Button>
-                  )
-                }
-              />
-            ))}
+            {groupMyBookings(upcoming).map((g) => {
+              const b = g.first;
+              const series = g.items.length > 1;
+              const day = (iso: string) => new Intl.DateTimeFormat([], { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(iso));
+              return (
+                <ListRow
+                  key={g.key}
+                  title={series ? `${g.items.length} weekly slots · ${b.spaceName}` : `${when.format(new Date(b.startsAt))} · ${b.spaceName}`}
+                  sub={[
+                    series ? `${day(b.startsAt)} to ${day(g.items[g.items.length - 1]!.startsAt)}` : null,
+                    STATUS[b.status]?.label ?? b.status,
+                    g.due > 0 ? `${formatMoney(g.due, g.currency)} due now${series ? ` for ${g.payable.length}` : ''}` : series ? null : b.payLine,
+                    !series && b.code ? `code ${b.code}` : null,
+                  ].filter(Boolean).join(' · ')}
+                  trailing={
+                    g.payable.length > 0 ? (
+                      <ButtonLink href={g.payable[0]!.checkoutUrl!} size="sm" variant="primary">{g.due > 0 ? `Pay ${formatMoney(g.due, g.currency)}` : 'Pay'}</ButtonLink>
+                    ) : (
+                      <Button size="sm" variant="ghost" disabled={busy || !token} onClick={() => token && void act(() => runAction('cancel_space_booking', b.groupId ? { groupId: b.groupId } : { bookingId: b.id }, token), series ? 'Bookings cancelled.' : 'Booking cancelled.')}>
+                        {series ? 'Cancel all' : 'Cancel'}
+                      </Button>
+                    )
+                  }
+                />
+              );
+            })}
           </Card>
         </Section>
       ) : null}

@@ -1,3 +1,4 @@
+import { formatMoney } from '@chabuka/shared';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDataChanged } from '../lib/dataChanged';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -12,7 +13,7 @@ import { fetchMyTeams } from '../lib/teams';
 import type { MyTeam } from '../lib/teams';
 import { fetchCircles } from '../lib/circles';
 import type { CircleListing } from '../lib/circles';
-import { fetchMyBookingsAll, fetchMyVenues as fetchRunVenues } from '../lib/venueBooking';
+import { fetchMyBookingsAll, fetchMyVenues as fetchRunVenues, groupMyBookings } from '../lib/venueBooking';
 import type { MyBooking, MyVenue } from '../lib/venueBooking';
 import { fetchMyRaces } from '../lib/races';
 import { fetchFamily } from '../lib/family';
@@ -276,22 +277,25 @@ export default function ProfilePage() {
                         .join(' · ')}
                     />
                   ))}
-                  {bookings.map((b) => (
-                    <ListRow
-                      key={b.id}
-                      to={`/venues/${b.venueId}`}
-                      leading={<DateBlock iso={b.startsAt} />}
-                      title={`${b.venueName} · ${b.spaceName}`}
-                      sub={[
-                        `${timeLabel(b.startsAt)}`,
-                        b.status === 'confirmed' ? (b.checkoutUrl ? 'Accepted, payment due' : 'Booked') : 'Waiting for the venue',
-                        b.code ? `code ${b.code}` : null,
-                        b.groupId ? 'weekly' : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    />
-                  ))}
+                  {groupMyBookings(bookings).map((g) => {
+                    const b = g.first;
+                    const series = g.items.length > 1;
+                    return (
+                      <ListRow
+                        key={g.key}
+                        to={`/venues/${b.venueId}`}
+                        leading={<DateBlock iso={b.startsAt} />}
+                        title={`${b.venueName} · ${b.spaceName}`}
+                        sub={[
+                          series ? `${g.items.length} weekly slots from ${timeLabel(b.startsAt)}` : `${timeLabel(b.startsAt)}`,
+                          g.payable.length > 0 ? `${formatMoney(g.due, g.currency)} due now` : b.status === 'confirmed' ? 'Booked' : 'Waiting for the venue',
+                          !series && b.code ? `code ${b.code}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      />
+                    );
+                  })}
                 </Card>
               )}
             </Section>
