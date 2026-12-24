@@ -15,6 +15,7 @@ import type {
   UpdateTeamInput,
   UpdateMatchInput,
 } from '@chabuka/shared';
+import { saveFile } from './saveFile';
 
 // One action layer: every write goes through POST /api/actions/:name with
 // the signed-in user's token, so the API runs it as that user under RLS.
@@ -134,12 +135,7 @@ export async function downloadMatchIcs(matchId: string, accessToken: string): Pr
   }
   if (!res.ok) throw new Error('Could not build the calendar file. Try again.');
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `chabuka-${matchId}.ics`;
-  a.click();
-  URL.revokeObjectURL(url);
+  await saveFile(`chabuka-${matchId}.ics`, blob, 'text/calendar');
 }
 
 // Gaffer chats through the internal helper endpoint (path kept);

@@ -22,6 +22,8 @@ import type { AgentTokenRow } from '../lib/api';
 import { useIsAdmin } from '../lib/admin';
 import { CreatorSettings, PrivacySettings } from '../components/SettingsSocial';
 import MySportsEditor from '../components/MySportsEditor';
+import PhoneNotifications from '../components/PhoneNotifications';
+import { isNativeApp } from '../native/platform';
 import { Avatar, Button, Card, Chip, ErrorNote, PageHeader, Segmented, cx } from '../components/ui';
 
 // Plain words for the stored game-type values.
@@ -446,6 +448,12 @@ export default function SettingsPage() {
           </details>
         ) : null}
       </Block>
+
+      {isNativeApp() && token ? (
+        <Block title="Phone notifications">
+          <PhoneNotifications token={token} />
+        </Block>
+      ) : null}
 
       <Block title="Account">
         <div className="flex flex-wrap gap-x-4 gap-y-2 text-[14px]">

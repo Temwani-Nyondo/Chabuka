@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Chabuka</string>
+    <string name="title_activity_main">Chabuka</string>
+    <string name="package_name">online.waitapp.chabuka</string>
+    <string name="custom_url_scheme">online.waitapp.chabuka</string>
+</resources>

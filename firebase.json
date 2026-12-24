@@ -1,7 +1,7 @@
 {
   "hosting": {
     "public": "apps/web/dist",
-    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "ignore": ["firebase.json", "**/node_modules/**"],
     "rewrites": [
       { "source": "/api/**", "run": { "serviceId": "chabuka-api", "region": "europe-west1" } },
       { "source": "/mcp", "run": { "serviceId": "chabuka-api", "region": "europe-west1" } },

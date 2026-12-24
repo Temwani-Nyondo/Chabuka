@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { actionNameSchema } from '@chabuka/shared';
 import { ActionError, runAction, toHttpError } from './actions.js';
 import { runHelperTurn } from './helper.js';
+import * as push from './push.js';
 import * as courts from './courts.js';
 import * as courtScoring from './courtScoring.js';
 import { matchCentre, topPerformers } from './matchCentre.js';
@@ -1638,6 +1639,26 @@ const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: strin
   ['/api/pool/stakes/pay-in', stakes.payIn],
 ];
 for (const [path, run] of poolPosts) {
+  app.post(path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(createServiceClient(), userId, req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, path);
+    }
+  });
+}
+
+// --- Phone app: device tokens and the push switch (push.ts) --------------------------------------------------------
+socialGet('/api/devices/state', 'push state', (u) => push.pushState(createServiceClient(), u));
+const devicePosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/devices/register', push.registerDevice],
+  ['/api/devices/unregister', push.unregisterDevice],
+  ['/api/devices/push', push.setPushEnabled],
+];
+for (const [path, run] of devicePosts) {
   app.post(path, async (req, res) => {
     const userId = await authedUserId(req, res);
     if (!userId) return;

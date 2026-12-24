@@ -1,6 +1,7 @@
 import type { RaceDiscipline, RaceSettings, ResultStatus, RoutePoi, RoutePoint } from '@chabuka/shared';
 import { API_BASE, runAction } from './api';
 import { loadGoogleMaps } from './googleMaps';
+import { saveFile } from './saveFile';
 
 // Race events: reads for the race page, the organiser, the finish line and My races, plus the browser-side
 // "follow roads" lookup for the route planner (Google Directions with the browser key; straight lines if unavailable).
@@ -188,11 +189,7 @@ export function raceBannerFallback(view: Pick<RaceView, 'discipline' | 'sportNam
   return /hik|trail/i.test(view.sportName ?? '') ? '/sports/trail.jpg' : '/sports/road-run.jpg';
 }
 
-export function downloadText(filename: string, text: string, type = 'application/gpx+xml') {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+/** Saves a text file (GPX route, CSV): to Downloads in the app, a browser download on the web. Failures show in the saved bar. */
+export function downloadText(filename: string, text: string, type = 'application/gpx+xml'): void {
+  saveFile(filename, text, type).catch(() => undefined);
 }

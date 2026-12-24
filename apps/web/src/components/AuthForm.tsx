@@ -64,7 +64,7 @@ export default function AuthForm({
   from?: string;
   onAuthenticated?: () => void;
 }) {
-  const { loading, user, needsOnboarding, signInWithPassword, signInWithOAuth } = useAuth();
+  const { loading, user, needsOnboarding, signInWithPassword, signInWithOAuth, googleReturnError } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<Mode>(initialMode);
   const [name, setName] = useState('');
@@ -77,6 +77,9 @@ export default function AuthForm({
   const [cooldown, setCooldown] = useState(0);
   const [captcha, setCaptcha] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (googleReturnError) setError(googleReturnError);
+  }, [googleReturnError]);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState<'meta' | 'google' | 'password' | null>(null);
   const captchaRef = useRef<TurnstileHandle | null>(null);

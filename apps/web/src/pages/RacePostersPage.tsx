@@ -161,7 +161,7 @@ export default function RacePostersPage() {
       const which = kind === 'start' ? 'start-times' : kind === 'pack' ? 'race-pack' : `route-${(view.distances.find((d) => d.id === distanceId)?.name ?? 'course').replace(/[^\w]+/g, '-').toLowerCase()}`;
       const name = `${view.race.name.replace(/[^\w]+/g, '-').toLowerCase()}-${which}-${size}.png`;
       const how = await sharePng(blob, name);
-      setNotice(how === 'shared' ? 'Shared.' : 'Downloaded.');
+      setNotice(how === 'shared' ? 'Shared.' : how === 'saved' ? 'Saved to Downloads.' : 'Downloaded.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not make the picture.');
     } finally {

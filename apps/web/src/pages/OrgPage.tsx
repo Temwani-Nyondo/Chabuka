@@ -4,6 +4,7 @@ import { Check, Copy, Download, Plus, Upload, UserPlus } from 'lucide-react';
 import type { Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { fetchSports } from '../lib/matches';
+import { saveFile } from '../lib/saveFile';
 import * as api from '../lib/orgs';
 import type { OrgTeam, OrgView, RosterRow, StaffRole } from '../lib/orgs';
 import { Badge, Button, Card, Chip, EmptyState, ErrorNote, PageHeader, Section, Segmented, Sheet } from '../components/ui';
@@ -62,9 +63,9 @@ function RosterUpload({ token, orgId, onDone }: { token: string; orgId: string; 
         Each pupil gets a link for their parent or guardian. Uploading the same file again skips pupils already on the roster.
       </p>
       <div className="flex flex-wrap gap-2">
-        <a className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-[14px]" href={`data:text/csv;charset=utf-8,${encodeURIComponent(api.ROSTER_TEMPLATE)}`} download="chabuka-roster.csv">
+        <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-[14px]" onClick={() => void saveFile('chabuka-roster.csv', api.ROSTER_TEMPLATE, 'text/csv').catch(() => undefined)}>
           <Download size={15} /> Template
-        </a>
+        </button>
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-[14px]">
           <Upload size={15} /> Choose file
           <input type="file" accept=".csv,text/csv,text/plain" hidden onChange={(e) => read(e.target.files?.[0])} />

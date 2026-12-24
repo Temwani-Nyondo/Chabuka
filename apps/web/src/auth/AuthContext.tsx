@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import { googleDirectEnabled, googleIdToken } from '../lib/googleSignIn';
+import { googleDirectEnabled, nativeGoogleIdToken, startGoogleRedirect, takeGoogleRedirectResult } from '../lib/googleSignIn';
+import { isNativeApp } from '../native/platform';
+import { unregisterPush } from '../native/push';
 import type { ReactNode } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { profileSchema } from '@chabuka/shared';
@@ -17,6 +19,8 @@ interface AuthValue {
   signInWithOAuth: (provider: 'facebook' | 'google') => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  /** Set when coming back from Google's chooser failed; the sign-in form shows it. */
+  googleReturnError: string | null;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
@@ -49,6 +53,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [sportsCount, setSportsCount] = useState(0);
+  const [googleReturnError, setGoogleReturnError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -75,9 +80,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (!cancelled) setLoading(false);
     };
-    supabase.auth.getSession().then(({ data }) => {
-      void load(data.session);
-    });
+    // Back from Google's chooser (see startGoogleRedirect): hand the ID token to Supabase to check.
+    // The loading screen stays up until the token is checked, so the sign-in form does not flash first.
+    const sb = supabase;
+    const back = takeGoogleRedirectResult();
+    if (back && 'error' in back) setGoogleReturnError(back.error);
+    const exchanged =
+      back && 'token' in back
+        ? sb.auth.signInWithIdToken({ provider: 'google', token: back.token, nonce: back.nonce }).then(({ error }) => {
+            if (error && !cancelled) setGoogleReturnError('Google sign-in could not be completed. Try again, or use your email.');
+          })
+        : Promise.resolve();
+    void exchanged
+      .then(() => sb.auth.getSession())
+      .then(({ data }) => {
+        void load(data.session);
+      });
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, s) => {
@@ -116,13 +134,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!supabase) throw new Error('Supabase is not configured.');
     // Google on Chabuka's own page first (the chooser names Chabuka's site, not Supabase's); the redirect below when
     // that isn't set up or the person closes it. See lib/googleSignIn.ts.
-    if (provider === 'google' && googleDirectEnabled()) {
-      const got = await googleIdToken();
-      if (got) {
-        const { error } = await supabase.auth.signInWithIdToken({ provider: 'google', token: got.token, nonce: got.nonce });
+    if (provider === 'google' && isNativeApp()) {
+      const idToken = await nativeGoogleIdToken();
+      if (idToken) {
+        const { error } = await supabase.auth.signInWithIdToken({ provider: 'google', token: idToken });
         if (error) throw error;
         return;
       }
+      throw new Error('Google sign-in did not finish. Try again, or use your email.');
+    }
+    // On the website: Google's account chooser by redirect, back to Chabuka's own /login (takeGoogleRedirectResult
+    // finishes it), so Google never names Supabase's address. Supabase's own redirect below only runs when the
+    // Google client is not configured in this build.
+    if (provider === 'google' && googleDirectEnabled()) {
+      await startGoogleRedirect();
+      return;
     }
     const { error } = await supabase.auth.signInWithOAuth({
       provider,
@@ -145,6 +171,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Storage blocked: the login page still works, it just remembers the last page.
     }
+    await unregisterPush(session?.access_token).catch(() => undefined);
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
   };
@@ -156,7 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ loading, session, user, profile, sportsCount, needsOnboarding, signInWithPassword, signInWithOAuth, signOut, refreshProfile }}
+      value={{ loading, session, user, profile, sportsCount, needsOnboarding, signInWithPassword, signInWithOAuth, signOut, refreshProfile, googleReturnError }}
     >
       {children}
     </AuthContext.Provider>

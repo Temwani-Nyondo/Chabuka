@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Chabuka</title>
+    <style>
+      html, body {
+        height: 100%;
+        margin: 0;
+        background: #f6f7f5;
+        color: #14211a;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        box-sizing: border-box;
+      }
+      .card {
+        text-align: center;
+        max-width: 320px;
+      }
+      .wordmark {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        margin-bottom: 28px;
+      }
+      .wordmark span { color: #0b6b3a; }
+      h1 {
+        font-size: 17px;
+        font-weight: 600;
+        margin: 0 0 8px;
+      }
+      p {
+        font-size: 14px;
+        color: #5c6b62;
+        line-height: 1.5;
+        margin: 0 0 24px;
+      }
+      button {
+        appearance: none;
+        border: none;
+        background: #0b6b3a;
+        color: #FFFFFF;
+        font-size: 14px;
+        font-weight: 600;
+        padding: 10px 20px;
+        border-radius: 10px;
+        font-family: inherit;
+      }
+      button:active { opacity: 0.85; }
+      .status {
+        margin-top: 16px;
+        font-size: 12px;
+        color: #5c6b62;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="wordmark">Chabuka</div>
+      <h1>You're offline</h1>
+      <p>Can't reach the server right now. We'll reconnect automatically once you're back online — or tap below to try now.</p>
+      <button id="retry">Try Again</button>
+      <div class="status" id="status"></div>
+    </div>
+    <script>
+      var TARGET = "https://chabuka.waitapp.online/";
+      var statusEl = document.getElementById("status");
+      var attempting = false;
+
+      function goHome() {
+        window.location.href = TARGET;
+      }
+
+      function attempt() {
+        if (attempting) return;
+        attempting = true;
+        statusEl.textContent = "Checking connection…";
+        fetch(TARGET, { method: "HEAD", mode: "no-cors", cache: "no-store" })
+          .then(function () { goHome(); })
+          .catch(function () {
+            statusEl.textContent = "Still offline";
+            attempting = false;
+          });
+      }
+
+      document.getElementById("retry").addEventListener("click", attempt);
+      window.addEventListener("online", attempt);
+      // Backup poll: the "online" event doesn't always fire reliably on every
+      // Android WebView / connection-type change (e.g. some mobile-data
+      // transitions), so keep checking regardless of whether it fired.
+      setInterval(attempt, 5000);
+    </script>
+  </body>
+</html>

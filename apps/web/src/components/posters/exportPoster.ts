@@ -2,6 +2,7 @@
 // every device and the canvas is never blocked by images from another site.
 
 import { FONT_FAMILIES } from './RacePosters';
+import { saveFile, savesToDownloads } from '../../lib/saveFile';
 
 const FONT_CSS = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(FONT_FAMILIES.display)}:ital,wght@0,700;0,800;0,900;1,900&family=${encodeURIComponent(FONT_FAMILIES.script)}&family=${encodeURIComponent(FONT_FAMILIES.body)}:wght@400;500;600;700&display=swap`;
 let fontCache: Promise<string> | null = null;
@@ -91,7 +92,9 @@ export async function posterToPng(svg: SVGSVGElement, width: number, height: num
 }
 
 /** Shares the PNG on a phone (WhatsApp, Instagram...) or downloads it. */
-export async function sharePng(blob: Blob, filename: string): Promise<'shared' | 'downloaded'> {
+export async function sharePng(blob: Blob, filename: string): Promise<'shared' | 'downloaded' | 'saved'> {
+  // In the app: straight to Downloads; the saved bar offers Share.
+  if (savesToDownloads()) return saveFile(filename, blob, 'image/png');
   const file = new File([blob], filename, { type: 'image/png' });
   const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
   if (nav.canShare?.({ files: [file] }) && nav.share) {

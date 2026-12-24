@@ -1,3 +1,4 @@
+import NativeBridge from './native/NativeBridge';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
@@ -40,6 +41,7 @@ createRoot(rootEl).render(
   <StrictMode>
     <BrowserRouter>
       <AuthProvider>
+        <NativeBridge />
         <ErrorBoundary>
           <App />
         </ErrorBoundary>

@@ -27,3 +27,5 @@ supabase
 *.png
 *.log
 test_baseten.py
+
+mobile

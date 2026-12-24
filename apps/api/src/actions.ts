@@ -1,4 +1,5 @@
 import * as vb from './venueBooking.js';
+import { sendPush } from './push.js';
 import * as races from './races.js';
 import * as social from './social.js';
 import * as records from './records.js';
@@ -1580,6 +1581,7 @@ export async function notifyUsers(
   try {
     const { error } = await createServiceClient().from('notifications').insert(rows);
     if (error) console.error('notification failed', type, error.message);
+    else await sendPush(createServiceClient(), rows);
   } catch (err) {
     console.error('notification failed', type, err instanceof Error ? err.message : 'unknown');
   }

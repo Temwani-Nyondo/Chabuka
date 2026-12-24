@@ -1,0 +1,13 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "online.waitapp.chabuka",
+      "sha256_cert_fingerprints": [
+        "6B:44:E0:6E:C3:7F:81:54:C2:A1:8B:9A:FD:B1:51:52:E7:1A:ED:B7:49:27:46:6A:F1:95:1E:1B:C7:E5:49:C6",
+        "4C:88:32:96:90:44:41:DE:F4:3E:26:0E:C2:19:92:DA:59:22:6D:E6:A1:30:7A:42:4A:7C:42:69:E6:AF:22:49"
+      ]
+    }
+  }
+]
