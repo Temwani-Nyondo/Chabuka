@@ -549,6 +549,11 @@ export async function handleWebhook(
   }
 
   switch (envelope.type) {
+    // The yearly team or school fee (fees.ts).
+    case 'fee.paid':
+      return (await import('./fees.js')).applyFeePaid(service, envelope.data);
+    case 'fee.refunded':
+      return (await import('./fees.js')).applyFeeRefunded(service, envelope.data);
     case 'ticket.issued': {
       const data = issuedSchema.parse(envelope.data);
       // A race entry paid on WaitApp: the checkout carried ref "race:<entryId>".

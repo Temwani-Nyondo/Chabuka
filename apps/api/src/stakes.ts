@@ -1,3 +1,4 @@
+import { placeOf } from './place.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError } from './actions.js';
@@ -166,7 +167,7 @@ export async function offerStake(svc: SupabaseClient, userId: string, raw: unkno
             id,
             match_id: m.id,
             amount: input.amount,
-            currency: 'ZMW',
+            currency: (await placeOf(svc, 'profiles', userId)).currency,
             rake_pct: cfg.rakePct,
             status: held ? 'held' : 'offered',
             offered_by: userId,

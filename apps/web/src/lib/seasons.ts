@@ -1,4 +1,5 @@
 import { API_BASE } from './api';
+import { myZone } from './place';
 
 // Seasons (seasons.ts on the API): associations' seasons, zones, the organiser's competition rules, progression.
 
@@ -19,6 +20,7 @@ export interface CompetitionRules {
 export interface SeasonView {
   id: string;
   name: string;
+  kind: string | null;
   status: string;
   startsOn: string | null;
   endsOn: string | null;
@@ -110,6 +112,6 @@ export function describeRules(r: CompetitionRules | null): string[] {
   if (r.grades?.length) out.push(`Grades: ${r.grades.join(', ')}`);
   if (r.maxTeamsPerPlayer) out.push(r.maxTeamsPerPlayer === 1 ? 'One team per player' : `Up to ${r.maxTeamsPerPlayer} teams per player`);
   if (r.minSquad || r.maxSquad) out.push(`Squad ${r.minSquad ?? 1}-${r.maxSquad ?? 'any'}`);
-  if (r.squadLockAt) out.push(`Squads lock ${new Date(r.squadLockAt).toLocaleDateString('en-GB', { timeZone: 'Africa/Lusaka' })}`);
+  if (r.squadLockAt) out.push(`Squads lock ${new Date(r.squadLockAt).toLocaleDateString('en-GB', { timeZone: myZone() })}`);
   return out;
 }

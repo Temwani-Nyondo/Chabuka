@@ -11,6 +11,7 @@ import { tvView } from './tv.js';
 import * as ties from './ties.js';
 import * as leagues from './leagues.js';
 import * as teamClaims from './teamClaims.js';
+import * as orgGroups from './orgGroups.js';
 import * as vb from './venueBooking.js';
 import * as handshake from './venueHandshake.js';
 import * as golf from './golf.js';
@@ -29,6 +30,7 @@ import * as invites from './invites.js';
 import * as prompts from './prompts.js';
 import * as pool from './pool.js';
 import * as seasons from './seasons.js';
+import * as activities from './activities.js';
 import * as billing from './billing.js';
 import * as stakes from './stakes.js';
 import * as races from './races.js';
@@ -321,6 +323,8 @@ const helperBodySchema = z.object({
   images: z.array(z.string().max(5_000_000)).max(3).optional(),
   // 'onboarding' runs the first-time setup agent instead of the general Gaffer.
   mode: z.enum(['general', 'onboarding']).optional(),
+  // The school, league, venue, team or competition page they have open, so "add a fixture" means that one.
+  page: z.string().regex(/^\/(orgs|leagues|venues|teams|competitions|seasons)\/[0-9a-f-]{36}(\/manage)?$/i).optional(),
 });
 
 // "Ask Gaffer" in the web nav lands here. Same auth shape as the
@@ -429,6 +433,7 @@ app.post('/api/helper', async (req, res) => {
       history: parsed.data.history,
       images: parsed.data.images,
       mode: parsed.data.mode,
+      page: parsed.data.page,
       signupName: signupNameOf(data.user),
     });
     res.json(turn);
@@ -493,6 +498,7 @@ app.post('/api/helper/stream', async (req, res) => {
       history: parsed.data.history,
       images: parsed.data.images,
       mode: parsed.data.mode,
+      page: parsed.data.page,
       signupName: signupNameOf(data.user),
       onDelta: (text) => send('delta', { text }),
       onRetract: () => send('retract', {}),
@@ -1058,6 +1064,15 @@ app.post('/api/court/tie-game', async (req, res) => {
   }
 });
 
+app.get('/api/public/activities/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await activities.publicActivity(createServiceClient(), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'activity page');
+  }
+});
+
 app.get('/api/public/tv/:id', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
@@ -1431,12 +1446,14 @@ socialGet('/api/admin/creators', 'creator applications', (u, _p, q) =>
   social.listCreatorApplications(createServiceClient(), u, ['pending', 'approved', 'rejected', 'suspended'].includes(String(q['status'])) ? String(q['status']) : 'pending'),
 );
 socialGet('/api/follow-state/:type/:id', 'follow state', async (u, p) => {
-  const type = z.enum(['creator', 'team', 'competition', 'venue']).parse(p['type']);
+  const type = z.enum(['creator', 'team', 'competition', 'venue', 'league']).parse(p['type']);
   const id = uuidOr404(p['id']);
   const svc = createServiceClient();
-  const { data: mine } = await svc.from('user_follows').select('user_id').eq('user_id', u).eq('subject_type', type).eq('subject_id', id).maybeSingle();
+  const { data: mine } = await svc.from('user_follows').select('*').eq('user_id', u).eq('subject_type', type).eq('subject_id', id).maybeSingle();
   const { data: all } = await svc.from('user_follows').select('user_id').eq('subject_type', type).eq('subject_id', id);
-  return { following: !!mine, followers: ((all ?? []) as unknown[]).length };
+  const a = mine as { alert_kickoff?: boolean; alert_final?: boolean; alert_weekly?: boolean } | null;
+  const alerts = a ? { kickoff: a.alert_kickoff ?? false, final: a.alert_final ?? true, weekly: a.alert_weekly ?? true } : null;
+  return { following: !!mine, followers: ((all ?? []) as unknown[]).length, alerts };
 });
 
 // --- Phase 6: records, ratings (bands only), matchmaking, Free tonight ---------------------------
@@ -1624,12 +1641,38 @@ app.get('/api/pass/:token/calendar.ics', async (req, res) => {
 });
 
 // --- Organisations (orgs.ts): schools, clubs, academies -----------------------------------------------------------
+socialGet('/api/orgs-find', 'find organisations', (u, _p, q) => orgGroups.findOrgs(createServiceClient(), u, String(q['search'] ?? '')));
+socialGet('/api/orgs/:id/home', 'organisation home', (u, p) => orgGroups.orgHome(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/groups', 'organisation groups', (u, p) => orgGroups.groupsView(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/activities', 'organisation activities', (u, p) => activities.orgActivities(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/activities/:id', 'activity', (u, p) => activities.activityView(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/orgs/mine', 'my organisations', (u) => orgs.myOrgs(createServiceClient(), u));
 socialGet('/api/orgs/:id/standing', 'your place in this organisation', (u, p) => orgs.myOrgStanding(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/orgs/:id', 'organisation', (u, p) => orgs.orgView(createServiceClient(), u, uuidOr404(p['id'])));
 const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
   ['/api/orgs', orgs.createOrg],
   ['/api/orgs/update', orgs.updateOrg],
+  ['/api/activities', activities.createActivity],
+  ['/api/activities/update', activities.updateActivity],
+  ['/api/activities/events', activities.addEvent],
+  ['/api/activities/events/remove', activities.removeEvent],
+  ['/api/activities/events/places', activities.recordPlaces],
+  ['/api/activities/shared', activities.addShared],
+  ['/api/activities/shared/match', activities.matchShared],
+  ['/api/activities/shared/confirm', activities.confirmShared],
+  ['/api/activities/shared/remove', activities.removeShared],
+  ['/api/activities/shared/copy', activities.copyShared],
+  ['/api/activities/shared/team', activities.createSharedTeam],
+  ['/api/orgs/sports', orgGroups.setOrgSports],
+  ['/api/orgs/my-title', orgGroups.setMyTitle],
+  ['/api/orgs/group-sets', orgGroups.createGroupSet],
+  ['/api/orgs/group-sets/remove', orgGroups.removeGroupSet],
+  ['/api/orgs/groups', orgGroups.saveGroup],
+  ['/api/orgs/groups/remove', orgGroups.removeGroup],
+  ['/api/orgs/groups/assign', orgGroups.assignPupils],
+  ['/api/orgs/groups/move-up', orgGroups.moveUp],
+  ['/api/orgs/staff/ask', orgGroups.askToHelpRun],
+  ['/api/orgs/staff/ask/decide', orgGroups.decideStaffRequest],
   ['/api/orgs/staff/invite', orgs.inviteStaff],
   ['/api/orgs/staff/claim', orgs.claimStaffInvite],
   ['/api/orgs/staff/remove', orgs.removeStaff],
@@ -1698,6 +1741,10 @@ socialGet('/api/leagues/invite/:code', 'league invite', (_u, p) => leagues.leagu
 socialGet('/api/leagues/:id/desk', 'league desk', (u, p, q) => leagues.leagueDesk(createServiceClient(), u, uuidOr404(p['id']), q['season'] ?? null));
 socialGet('/api/leagues/:id/next-season', 'next season', (u, p, q) => leagues.nextSeasonPlan(createServiceClient(), u, uuidOr404(p['id']), uuidOr404(q['from']), Number(q['move'] ?? 1)));
 socialGet('/api/teams/:id/claim', 'team claim', (u, p) => teamClaims.teamClaimState(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/teams-find', 'find teams', (u, _p, q) => teamClaims.findTeams(createServiceClient(), u, String(q['search'] ?? '')));
+// The yearly fee: where each of these stands, for the people who can pay it.
+socialGet('/api/fees', 'yearly fee', (u, _p, q) => import('./fees.js').then((f) => f.feeStatus(createServiceClient(), u, { teamIds: String(q['teamIds'] ?? '').split(',').filter(Boolean), orgId: q['orgId'] || undefined })));
+socialGet('/api/admin/fees', 'fee report', (u) => import('./fees.js').then((f) => f.feeReport(createServiceClient(), u)));
 socialGet('/api/team-merges', 'team merges', (u) => teamClaims.pendingMerges(createServiceClient(), u));
 socialGet('/api/competitions/:id/squads/:teamId', 'squad', (u, p) => teamClaims.getSquad(createServiceClient(), u, uuidOr404(p['id']), uuidOr404(p['teamId'])));
 
@@ -1732,6 +1779,7 @@ const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: stri
   ['/api/teams/claim/reverse', teamClaims.reverseClaim],
   ['/api/teams/merge', teamClaims.requestMerge],
   ['/api/teams/merge/decide', teamClaims.decideMerge],
+  ['/api/fees/pay-link', (svc, u, body) => import('./fees.js').then((f) => f.feePayLink(svc, u, body))],
   ['/api/squads/register', teamClaims.registerPlayers],
   ['/api/squads/release', teamClaims.releasePlayer],
   ['/api/follows/alerts', social.setFollowAlerts],
@@ -1859,7 +1907,9 @@ app.post('/api/internal/races/reminders', async (req, res) => {
     const follows = await leagues.runFollowAlerts(svc).catch(() => null);
     // And it closes, asks about and finishes off games nobody has tended.
     const { tendGames } = await import('./untended.js');
-    res.json({ ...races, follows, games: await tendGames(svc) });
+    const { runFeeReminders } = await import('./fees.js');
+    const fees = await runFeeReminders(svc).catch(() => null);
+    res.json({ ...races, follows, fees, games: await tendGames(svc) });
   } catch (err) {
     sendError(res, err, 'race reminders');
   }

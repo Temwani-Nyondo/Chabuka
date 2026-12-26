@@ -1,3 +1,4 @@
+import { DEFAULT_ZONE, instantIn } from './places.js';
 import { z } from 'zod';
 import { STANDINGS_PROFILES, tiebreakOrder } from './standings.js';
 import type { TiebreakKey } from './standings.js';
@@ -351,18 +352,16 @@ export interface SeriesRule {
 }
 
 // The next `count` game times (ISO, UTC) strictly after `from`.
-export function nextSeriesDates(rule: SeriesRule, from: Date, count: number): string[] {
-  const [hh, mm] = rule.time.split(':').map(Number) as [number, number];
-  const offset = SERIES_TZ_OFFSET_MINUTES * 60_000;
+export function nextSeriesDates(rule: SeriesRule, from: Date, count: number, zone: string = DEFAULT_ZONE): string[] {
   const start = new Date(`${rule.startsOn}T00:00:00Z`);
   // First occurrence on/after startsOn with the right weekday.
   const first = new Date(start);
   while (first.getUTCDay() !== rule.weekday) first.setUTCDate(first.getUTCDate() + 1);
-  const until = rule.until ? new Date(`${rule.until}T23:59:59Z`).getTime() - offset : Infinity;
+  const until = rule.until ? instantIn(rule.until, '23:59', zone).getTime() + 59_000 : Infinity;
   const out: string[] = [];
   const cursor = new Date(first);
   for (let guard = 0; guard < 520 && out.length < count; guard += 1) {
-    const at = Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), cursor.getUTCDate(), hh, mm) - offset;
+    const at = instantIn(cursor.toISOString().slice(0, 10), rule.time, zone).getTime();
     if (at > until) break;
     if (at > from.getTime()) out.push(new Date(at).toISOString());
     cursor.setUTCDate(cursor.getUTCDate() + 7 * rule.intervalWeeks);

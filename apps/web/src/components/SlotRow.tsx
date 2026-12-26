@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { formatMoney } from '@chabuka/shared';
 import type { VenueSlot } from '../lib/venues';
 import { deleteVenueSlotAction, updateVenueSlotAction } from '../lib/api';
+import { myCurrency } from '../lib/place';
 
 const fmt = new Intl.DateTimeFormat(undefined, {
   weekday: 'short',
@@ -63,7 +64,7 @@ export default function SlotRow({ slot, confirmed, token, onChanged, onError }: 
             endsAt: new Date(end).toISOString(),
             capacity: Math.max(1, Number(capacity) || 1),
             price: trimmed ? Number(trimmed) : null,
-            ...(trimmed ? { currency: slot.currency ?? 'ZMW' } : {}),
+            ...(trimmed ? { currency: slot.currency ?? myCurrency() } : {}),
           },
           token,
         ),

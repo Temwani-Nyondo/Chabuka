@@ -6,7 +6,8 @@ import {
   buildRecord,
   distanceKm,
   eloUpdate,
-  endOfTonightLusaka,
+  endOfTonight,
+  zoneOr,
   freeTonightSchema,
   gameScore,
   headToHead,
@@ -22,6 +23,7 @@ import {
   type StatLine,
   type TeamGame,
 } from '@chabuka/shared';
+import { placeOf } from './place.js';
 import { ActionError, notifyUsers } from './actions.js';
 import { refuseIfMinor } from './guardians.js';
 import { DbError, StaleError, applyChange, change } from './lifecycle.js';
@@ -572,7 +574,7 @@ export async function setFreeTonight(svc: SupabaseClient, userId: string, raw: u
   if (lat == null || lng == null) {
     throw new ActionError(400, 'Allow your location, or pin your usual place to play under You, so nearby organisers can find you.');
   }
-  const until = endOfTonightLusaka(now);
+  const until = endOfTonight(now, (await placeOf(svc, 'profiles', userId)).zone);
   const { data: existing } = await svc.from('free_tonight').select('notified_at,until').eq('user_id', userId).maybeSingle();
   const keepNotified = existing && new Date((existing as { until: string }).until) > now ? (existing as { notified_at: string | null }).notified_at : null;
   await svc.from('free_tonight').upsert({ user_id: userId, sports: input.sports, lat, lng, radius_km: Math.round(input.radiusKm), until, notified_at: keepNotified });
@@ -618,11 +620,12 @@ async function freePlayersFor(svc: SupabaseClient, game: Awaited<ReturnType<type
 export async function freeNearby(svc: SupabaseClient, userId: string, matchId: string, deps: Deps = {}) {
   const now = deps.now ?? new Date();
   const game = await organiserGame(svc, userId, matchId);
-  const sameEvening = new Date(game.starts_at).getTime() < new Date(endOfTonightLusaka(now)).getTime() && new Date(game.starts_at) > now;
+  const zone = zoneOr((game as { time_zone?: string | null }).time_zone);
+  const sameEvening = new Date(game.starts_at).getTime() < new Date(endOfTonight(now, zone)).getTime() && new Date(game.starts_at) > now;
   if (!sameEvening) return { count: 0, eligible: false, reason: 'Free tonight is for games starting later today.' };
   if (game.lat == null) return { count: 0, eligible: false, reason: 'Set the game location to see players free nearby.' };
   const free = await freePlayersFor(svc, game, now);
-  const startOfTonight = new Date(new Date(endOfTonightLusaka(now)).getTime() - 86_400_000);
+  const startOfTonight = new Date(new Date(endOfTonight(now, zone)).getTime() - 86_400_000);
   return { count: free.length, eligible: true, alreadyTold: !!game.free_notified_at && new Date(game.free_notified_at) > startOfTonight };
 }
 
@@ -642,7 +645,7 @@ export async function freeNearbyPreview(
   const now = deps.now ?? new Date();
   if (!q.sportId || !q.startsAt) return { count: 0, eligible: false };
   const starts = new Date(q.startsAt);
-  if (Number.isNaN(starts.getTime()) || starts <= now || starts.getTime() >= new Date(endOfTonightLusaka(now)).getTime()) return { count: 0, eligible: false };
+  if (Number.isNaN(starts.getTime()) || starts <= now || starts.getTime() >= new Date(endOfTonight(now, (await placeOf(svc, 'profiles', userId)).zone)).getTime()) return { count: 0, eligible: false };
   let lat = q.lat ?? null;
   let lng = q.lng ?? null;
   if ((lat == null || lng == null) && q.venueId) {
@@ -660,7 +663,7 @@ export async function notifyFreePlayers(svc: SupabaseClient, userId: string, raw
   const now = deps.now ?? new Date();
   const game = await organiserGame(svc, userId, matchId);
   if (game.status !== 'open') throw new ActionError(409, 'This game is not open for players.');
-  const startOfTonight = new Date(new Date(endOfTonightLusaka(now)).getTime() - 86_400_000);
+  const startOfTonight = new Date(new Date(endOfTonight(now, zoneOr((game as { time_zone?: string | null }).time_zone))).getTime() - 86_400_000);
   if (game.free_notified_at && new Date(game.free_notified_at) > startOfTonight) throw new ActionError(409, 'You have already told the free players about this game tonight.');
   const free = (await freePlayersFor(svc, game, now)).filter((f) => !f.notified_at || new Date(f.notified_at) <= startOfTonight);
   const ids = free.map((f) => f.user_id);

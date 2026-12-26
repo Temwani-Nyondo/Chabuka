@@ -485,10 +485,31 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: p.corrected ? 'Result corrected' : 'Result confirmed', body: `${text(p.name)}: ${String(p.home ?? '')}–${String(p.away ?? '')}`, href: `/competitions/${text(p.competitionId)}?tab=fixtures` };
     case 'series_game_added':
       return { title: `You’re in next week: ${text(p.title)}`, body: 'As a regular you’re added to each new game.', href: text(p.matchId) ? `/games/${text(p.matchId)}` : null };
+    case 'org_staff_requested':
+      return { title: `${text(p.person) || 'Someone'} asks to help run ${text(p.name)}`, body: 'Check who they are, then add or decline.', href: `/orgs/${text(p.orgId)}?tab=home` };
+    case 'shared_house_confirm':
+      return { title: `Confirm your house for ${text(p.name)}`, body: 'It has been paired into a shared house. Only your school can say yes.', href: `/seasons/${text(p.seasonId)}` };
+    case 'org_staff_answered':
+      return p.approved === true
+        ? { title: `You're now staff at ${text(p.name)}`, body: 'It is in your workspace switcher.', href: `/orgs/${text(p.orgId)}` }
+        : { title: `Your request to help run ${text(p.name)} was declined`, body: 'Ask its director for an invite link if this looks wrong.', href: null };
     case 'follow_kickoff':
       return { title: `${text(p.home)} v ${text(p.away)}`, body: `${text(p.name)}, ${when(p.startsAt)}`, href: `/competitions/${text(p.competitionId)}?tab=fixtures` };
     case 'league_weekly':
       return { title: `${text(p.name)}: this week`, body: text(p.summary), href: `/leagues/${text(p.leagueId)}` };
+    case 'fee_due': {
+      const days = Number(p.days);
+      const what = p.free === true ? 'free period' : 'yearly fee';
+      return {
+        title: days > 0 ? `${text(p.title)}: ${what} ends in ${days} days` : `${text(p.title)}: ${what} ends today`,
+        body: p.free === true
+          ? 'Pay the yearly fee to keep managing squads, invites and challenges. Fixtures and the table carry on either way.'
+          : 'Renew to keep managing squads, invites and challenges. Fixtures and the table carry on either way.',
+        href: p.teamId ? `/teams/${text(p.teamId)}` : `/orgs/${text(p.orgId)}`,
+      };
+    }
+    case 'fee_paid':
+      return { title: `Yearly fee paid: ${text(p.title)}`, body: p.until ? `Paid until ${text(p.until)}.` : '', href: p.teamId ? `/teams/${text(p.teamId)}` : null };
     case 'league_listed_team':
       return { title: `${text(p.teamName)} is in ${text(p.name)}`, body: 'The organiser added your team. See its fixtures and table.', href: `/competitions/${text(p.competitionId)}` };
     case 'points_adjusted':

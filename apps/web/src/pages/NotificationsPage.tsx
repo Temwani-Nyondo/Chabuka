@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { usePlaces } from '../lib/places';
+import type { Place } from '../lib/places';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Bell, Building, CalendarClock, Check, CircleHelp, CircleX, Flag, Radio, Shield, Shirt as ShirtIcon, Ticket, Timer, Trophy, UserPlus } from 'lucide-react';
@@ -44,6 +46,7 @@ function ago(iso: string): string {
 }
 
 export default function NotificationsPage() {
+  const { places } = usePlaces();
   const { user, session } = useAuth();
   const token = session?.access_token;
   // What became of the things older notifications asked about.
@@ -137,6 +140,8 @@ export default function NotificationsPage() {
                         {d.count > 1 ? <span className="ml-1.5 rounded-full bg-surface-2 px-1.5 py-0.5 text-[11px] font-bold text-muted">×{d.count}</span> : null}
                       </span>
                       {d.body ? <span className="text-[13px] text-muted">{d.body}</span> : null}
+                      {/* Which school, league or venue it is about, for someone who runs more than one thing. */}
+                      {d.href ? <PlaceLabel places={places} href={d.href} /> : null}
                       {since ? (
                         <span className="mt-0.5 flex items-center gap-1 text-[13px] font-semibold">
                           {since.done ? <Check size={14} className="shrink-0 text-brand-text" aria-hidden /> : null}
@@ -174,4 +179,10 @@ export default function NotificationsPage() {
       ) : null}
     </div>
   );
+}
+
+function PlaceLabel({ places, href }: { places: Place[]; href: string }) {
+  const path = href.split('?')[0]!;
+  const at = places.find((p) => path === p.base || path.startsWith(`${p.base}/`));
+  return at ? <span className="text-[12px] font-semibold text-brand-text">{at.name}</span> : null;
 }

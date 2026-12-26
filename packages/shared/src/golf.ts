@@ -223,7 +223,7 @@ export const golfDaySettingsSchema = z.object({
   intervalMin: z.number().int().min(6).max(20).default(10),
   /** Entry fee per player; 0 = free. Paid entry goes through WaitApp tickets. */
   entryFee: z.number().min(0).max(1_000_000).default(0),
-  currency: z.string().trim().length(3).default('ZMW'),
+  currency: z.string().trim().length(3).optional(),
   fieldLimit: z.number().int().min(2).max(288).default(72),
   /** Highest handicap index accepted (54 is the maximum). */
   maxHandicap: z.number().min(0).max(54).default(54),

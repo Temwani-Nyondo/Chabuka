@@ -35,6 +35,9 @@ export const profileSchema = z.object({
   // Optional, banded in UI: exact age is never displayed anywhere.
   birth_year: z.number().int().min(1930).max(2025).nullable().optional(),
   gender: z.string().max(40).nullable().optional(),
+  /** Two-letter country and IANA time zone (plan Part B, phase 5). */
+  country_code: z.string().max(2).nullable().optional(),
+  time_zone: z.string().max(60).nullable().optional(),
 });
 export type Profile = z.infer<typeof profileSchema>;
 
@@ -118,6 +121,8 @@ export const matchSchema = z.object({
   circle_id: z.string().uuid().nullable().optional(),
   /** A team's own session or match, made from a booking. */
   team_id: z.string().uuid().nullable().optional(),
+  /** The venue's clock: a game shows in the time where it is played. */
+  time_zone: z.string().nullable().optional(),
   home_score: z.number().int().nullable().optional(),
   away_score: z.number().int().nullable().optional(),
   series_id: z.string().uuid().nullable().optional(),
@@ -1222,6 +1227,8 @@ export const updateProfileSchema = z.object({
   photoUrl: z.string().url().max(2000).nullable().optional(),
   coverUrl: z.string().url().max(2000).nullable().optional(),
   travelKm: z.number().int().min(1).max(200).nullable().optional(),
+  countryCode: z.string().trim().regex(/^[A-Za-z]{2}$/).transform((c) => c.toUpperCase()).optional(),
+  timeZone: z.string().trim().max(60).optional(),
   termsAcceptedAt: z.iso.datetime({ offset: true }).optional(),
 });
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
@@ -1629,3 +1636,7 @@ export * from './courts.js';
 export * from './draw.js';
 export * from './notificationText.js';
 export * from './lifecycle.js';
+export * from './sheets.js';
+export * from './activities.js';
+export * from './places.js';
+export * from './fees.js';

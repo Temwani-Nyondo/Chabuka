@@ -24,6 +24,7 @@ import {
   venueStaffSchema,
   venueTime,
   venueYmd,
+  zoneOr,
   addDaysYmd,
   walkInBookingSchema,
   weeklyDates,
@@ -32,6 +33,7 @@ import {
   type WeeklyHours,
   teeSlots,
   type SlotType,
+  currencyFor,
 } from '@chabuka/shared';
 import type { TeeConfig } from '@chabuka/shared';
 import { ActionError, notifyUsers, ticketCode } from './actions.js';
@@ -55,6 +57,9 @@ import { changeMatch } from './games.js';
 type Deps = { fetch?: typeof fetch; now?: Date };
 
 export interface VenueRow {
+  /** The venue's own clock and country; anything stored before these existed is Zambia. */
+  time_zone?: string | null;
+  country_code?: string | null;
   id: string;
   name: string;
   owner_id: string | null;
@@ -131,7 +136,7 @@ const LIVE = ['requested', 'confirmed'];
 export async function loadVenueRow(svc: SupabaseClient, venueId: string): Promise<VenueRow> {
   const { data, error } = await svc
     .from('venues')
-    .select('id,name,owner_id,status,sports,opening_hours,waitapp_restaurant_id')
+    .select('id,name,owner_id,status,sports,opening_hours,waitapp_restaurant_id,time_zone,country_code')
     .eq('id', venueId)
     .maybeSingle();
   if (error) throw new ActionError(500, 'Could not load the venue.');
@@ -383,8 +388,10 @@ function toCal(b: NativeBookingRow, names: Map<string, string>, withPhone: boole
   };
 }
 
-function rangeIso(from: string, days: number): { fromIso: string; toIso: string } {
-  return { fromIso: venueInstant(from).toISOString(), toIso: venueInstant(addDaysYmd(from, days)).toISOString() };
+const zoneOf = (venue: VenueRow) => zoneOr(venue.time_zone);
+
+function rangeIso(from: string, days: number, zone: string): { fromIso: string; toIso: string } {
+  return { fromIso: venueInstant(from, '00:00', zone).toISOString(), toIso: venueInstant(addDaysYmd(from, days), '00:00', zone).toISOString() };
 }
 
 // --- Public reads (both homes) -------------------------------------------------------------
@@ -395,9 +402,9 @@ export async function listSpaces(svc: SupabaseClient, venueId: string, deps: Dep
     const data = await wa(svc, venue, '/spaces', { method: 'GET' }, deps);
     const v = (data['venue'] ?? {}) as { operatingHours?: WeeklyHours | null; bookingPage?: string | null };
     const spaces = (Array.isArray(data['spaces']) ? (data['spaces'] as WaSpace[]) : []).map((s) => fromWaSpace(s, venue));
-    return { linked: true, hours: v.operatingHours ?? {}, bookingPage: v.bookingPage ?? null, spaces };
+    return { linked: true, timeZone: zoneOf(venue), hours: v.operatingHours ?? {}, bookingPage: v.bookingPage ?? null, spaces };
   }
-  return { linked: false, hours: venue.opening_hours ?? {}, bookingPage: null, spaces: await nativeSpaces(svc, venue.id) };
+  return { linked: false, timeZone: zoneOf(venue), hours: venue.opening_hours ?? {}, bookingPage: null, spaces: await nativeSpaces(svc, venue.id) };
 }
 
 export interface AvailabilityView {
@@ -418,7 +425,7 @@ export interface AvailabilityView {
 
 async function nativeAvailability(svc: SupabaseClient, venue: VenueRow, space: SpaceView, date: string, now: Date): Promise<AvailabilityView> {
   const window = openWindowFor(date, venue.opening_hours);
-  const { fromIso, toIso } = rangeIso(date, 1);
+  const { fromIso, toIso } = rangeIso(date, 1, zoneOf(venue));
   if (isTee(space)) {
     const rows = (await nativeBookings(svc, venue.id, fromIso, toIso)).filter((b) => b.space_id === space.id && b.status === 'confirmed');
     const closures = (await nativeClosures(svc, venue.id, fromIso, toIso)).filter((c) => !c.space_id || c.space_id === space.id);
@@ -427,10 +434,11 @@ async function nativeAvailability(svc: SupabaseClient, venue: VenueRow, space: S
       closed: window === null,
       bookingMode: 'request',
       price: space.tee.pricePerPlayer ?? null,
-      currency: space.currency ?? 'ZMW',
+      currency: space.currency ?? currencyFor(venue.country_code),
       linked: false,
       tee: space.tee,
       slots: teeSlots({
+        timeZone: zoneOf(venue),
         date,
         window,
         tee: space.tee,
@@ -460,13 +468,13 @@ async function nativeAvailability(svc: SupabaseClient, venue: VenueRow, space: S
   };
   if (space.sessions.length) {
     const mine = closures.filter((c) => !c.space_id || c.space_id === space.id).map((c) => ({ startsAt: c.starts_at, endsAt: c.ends_at, reason: c.reason }));
-    const all = daySlots({ date, window, types: space.sessions, unitIds: units, bookings, closures: mine, now, minNoticeMin: space.min_notice_min, maxDaysAhead: space.max_days_ahead });
+    const all = daySlots({ date, window, types: space.sessions, unitIds: units, bookings, closures: mine, now, minNoticeMin: space.min_notice_min, maxDaysAhead: space.max_days_ahead, timeZone: zoneOf(venue) });
     return { ...view, typed: true, price: null, slots: openSlots(all) };
   }
   bookings.push(...closuresAsBookings(closures, space.id, units));
   // Too far ahead offers nothing; short notice is the same rule as "already passed", just later.
   const soonest = new Date(now.getTime() + space.min_notice_min * 60_000);
-  return { ...view, slots: beyondDaysAhead(date, space.max_days_ahead, now) ? [] : computeSpaceSlots({ date, window, unitIds: units, bookings, now: soonest }) };
+  return { ...view, slots: beyondDaysAhead(date, space.max_days_ahead, now, zoneOf(venue)) ? [] : computeSpaceSlots({ date, window, unitIds: units, bookings, now: soonest, timeZone: zoneOf(venue) }) };
 }
 
 export async function getAvailability(svc: SupabaseClient, venueId: string, spaceId: string, date: string, deps: Deps = {}): Promise<AvailabilityView> {
@@ -496,6 +504,7 @@ export async function getAvailability(svc: SupabaseClient, venueId: string, spac
 // --- Owner reads ------------------------------------------------------------------------
 
 export interface CalendarView {
+  timeZone?: string;
   linked: boolean;
   hours: WeeklyHours;
   spaces: SpaceView[];
@@ -522,6 +531,7 @@ export async function readCalendar(svc: SupabaseClient, venue: VenueRow, from: s
     const teams = await teamNames(svc, bookings.map((b) => b.teamId ?? ''));
     return {
       linked: true,
+      timeZone: zoneOf(venue),
       hours: (data['hours'] ?? {}) as WeeklyHours,
       spaces: (Array.isArray(data['spaces']) ? (data['spaces'] as WaSpace[]) : []).map((s) => fromWaSpace(s, venue)),
       closures,
@@ -529,12 +539,13 @@ export async function readCalendar(svc: SupabaseClient, venue: VenueRow, from: s
       teams: Object.fromEntries(teams),
     };
   }
-  const { fromIso, toIso } = rangeIso(from, span);
+  const { fromIso, toIso } = rangeIso(from, span, zoneOf(venue));
   const rows = await nativeBookings(svc, venue.id, fromIso, toIso);
   const names = await namesFor(svc, rows.map((r) => r.requester_id));
   const teams = await teamNames(svc, rows.map((r) => r.team_id ?? ''));
   return {
     linked: false,
+    timeZone: zoneOf(venue),
     hours: venue.opening_hours ?? {},
     spaces: await nativeSpaces(svc, venue.id, true),
     closures: await nativeClosures(svc, venue.id, fromIso, toIso),
@@ -584,7 +595,8 @@ export interface RequestCard {
 /** Waiting requests from now on, block bookings folded into one card, with clashes flagged. */
 export async function getRequests(svc: SupabaseClient, userId: string, venueId: string, deps: Deps = {}): Promise<RequestCard[]> {
   const now = deps.now ?? new Date();
-  const from = venueYmd(now);
+  const zone = zoneOf(await loadVenueRow(svc, venueId));
+  const from = venueYmd(now, zone);
   const cal = await getCalendar(svc, userId, venueId, from, 31, deps);
   // Look further ahead for long blocks: a second window covers weeks 5-9.
   const later = await getCalendar(svc, userId, venueId, addDaysYmd(from, 31), 31, deps).catch(() => null);
@@ -606,7 +618,7 @@ export async function getRequests(svc: SupabaseClient, userId: string, venueId: 
     for (const b of list) {
       const confirmed = all.filter((x) => x.status === 'confirmed' && x.spaceId === b.spaceId && overlaps(x.startsAt, x.endsAt, b.startsAt, b.endsAt)).length;
       const closed = closures.some((c) => (!c.space_id || c.space_id === b.spaceId) && overlaps(c.starts_at, c.ends_at, b.startsAt, b.endsAt));
-      if (closed || confirmed >= (unitsOf.get(b.spaceId ?? '') ?? 1)) clashes.push(venueYmd(b.startsAt));
+      if (closed || confirmed >= (unitsOf.get(b.spaceId ?? '') ?? 1)) clashes.push(venueYmd(b.startsAt, zone));
     }
     cards.push({
       key,
@@ -616,10 +628,10 @@ export async function getRequests(svc: SupabaseClient, userId: string, venueId: 
       team: first.teamId ? (cal.teams[first.teamId] ?? later?.teams[first.teamId] ?? null) : null,
       spaceId: first.spaceId,
       spaceName: spaceName.get(first.spaceId ?? '') ?? 'Space',
-      weekday: new Date(venueInstant(venueYmd(first.startsAt)).getTime() + 12 * 3_600_000).getUTCDay(),
-      start: venueTime(first.startsAt),
-      end: venueTime(first.endsAt),
-      dates: list.map((b) => venueYmd(b.startsAt)),
+      weekday: new Date(venueInstant(venueYmd(first.startsAt, zone), '00:00', zone).getTime() + 12 * 3_600_000).getUTCDay(),
+      start: venueTime(first.startsAt, zone),
+      end: venueTime(first.endsAt, zone),
+      dates: list.map((b) => venueYmd(b.startsAt, zone)),
       clashes,
       note: first.note,
       matchId: first.matchId,
@@ -633,10 +645,12 @@ export async function getRequests(svc: SupabaseClient, userId: string, venueId: 
 }
 
 export async function getToday(svc: SupabaseClient, userId: string, venueId: string, deps: Deps = {}) {
-  const today = venueYmd(deps.now ?? new Date());
+  const zone = zoneOf(await loadVenueRow(svc, venueId));
+  const today = venueYmd(deps.now ?? new Date(), zone);
   const cal = await getCalendar(svc, userId, venueId, today, 1, deps);
   return {
     date: today,
+    timeZone: zone,
     linked: cal.linked,
     spaces: cal.spaces,
     bookings: cal.bookings.filter((b) => b.status === 'confirmed').sort((a, b) => a.startsAt.localeCompare(b.startsAt)),
@@ -646,13 +660,14 @@ export async function getToday(svc: SupabaseClient, userId: string, venueId: str
 
 export async function getStats(svc: SupabaseClient, userId: string, venueId: string, deps: Deps = {}) {
   const now = deps.now ?? new Date();
-  const today = venueYmd(now);
+  const zone = zoneOf(await loadVenueRow(svc, venueId));
+  const today = venueYmd(now, zone);
   const dow = new Date(`${today}T12:00:00Z`).getUTCDay();
   const weekStart = addDaysYmd(today, -((dow + 6) % 7)); // Monday
   const cal = await getCalendar(svc, userId, venueId, addDaysYmd(weekStart, -21), 28, deps);
   const hoursOf = (b: CalBooking) => (new Date(b.endsAt).getTime() - new Date(b.startsAt).getTime()) / 3_600_000;
   const inWeek = (b: CalBooking, start: string) => {
-    const d = venueYmd(b.startsAt);
+    const d = venueYmd(b.startsAt, zone);
     return d >= start && d < addDaysYmd(start, 7);
   };
   const confirmed = cal.bookings.filter((b) => b.status === 'confirmed');
@@ -668,7 +683,7 @@ export async function getStats(svc: SupabaseClient, userId: string, venueId: str
   }
   const byHour = new Map<string, number>();
   for (const b of confirmed) {
-    const h = venueTime(b.startsAt);
+    const h = venueTime(b.startsAt, zone);
     byHour.set(h, (byHour.get(h) ?? 0) + 1);
   }
   const busiest = [...byHour.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([hour, count]) => ({ hour, count }));
@@ -731,13 +746,13 @@ export async function upsertSpace(svc: SupabaseClient, userId: string, raw: unkn
     size_note: input.sizeNote || null,
     unit_count: input.unitCount,
     hourly_price: input.hourlyPrice ?? null,
-    currency: priced ? (input.currency ?? 'ZMW') : null,
+    currency: priced ? (input.currency ?? currencyFor(venue.country_code)) : null,
     booking_mode: 'request',
     photos: input.photos,
     active: input.active,
     booking_kind: input.bookingKind,
     tee: input.bookingKind === 'tee' ? input.tee : null,
-    ...(input.bookingKind === 'tee' ? { currency: input.tee?.pricePerPlayer ? (input.currency ?? 'ZMW') : null, hourly_price: null } : {}),
+    ...(input.bookingKind === 'tee' ? { currency: input.tee?.pricePerPlayer ? (input.currency ?? currencyFor(venue.country_code)) : null, hourly_price: null } : {}),
     updated_at: new Date().toISOString(),
   };
   if (input.spaceId) {
@@ -855,8 +870,8 @@ export async function removeClosure(svc: SupabaseClient, userId: string, raw: un
 
 // --- Bookings --------------------------------------------------------------------------
 
-function windowFor(date: string, startTime: string, hours: number): { startsAt: string; endsAt: string } {
-  const startsAt = venueInstant(date, startTime).toISOString();
+function windowFor(date: string, startTime: string, hours: number, zone: string): { startsAt: string; endsAt: string } {
+  const startsAt = venueInstant(date, startTime, zone).toISOString();
   return { startsAt, endsAt: new Date(new Date(startsAt).getTime() + hours * 3_600_000).toISOString() };
 }
 
@@ -878,9 +893,9 @@ const hhmm = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '
 /** Why a single requested time can't be booked, in words a player can act on (not just "no longer free"). */
 function whyNotFree(av: AvailabilityView, venue: VenueRow, date: string, startTime: string, hours: number): string {
   if (av.closed) return 'The venue is closed that day. Pick another day.';
-  if (beyondDaysAhead(date, av.maxDaysAhead)) return `This venue takes bookings up to ${av.maxDaysAhead} days ahead.`;
+  if (beyondDaysAhead(date, av.maxDaysAhead, new Date(), zoneOf(venue))) return `This venue takes bookings up to ${av.maxDaysAhead} days ahead.`;
   const notice = av.minNoticeMin ?? 0;
-  if (notice > 0 && venueInstant(date, startTime).getTime() < Date.now() + notice * 60_000) {
+  if (notice > 0 && venueInstant(date, startTime, zoneOf(venue)).getTime() < Date.now() + notice * 60_000) {
     const need = notice >= 60 && notice % 60 === 0 ? `${notice / 60} ${notice === 60 ? 'hour' : 'hours'}` : `${notice} minutes`;
     return `This venue needs ${need} notice. Pick a later time.`;
   }
@@ -897,8 +912,8 @@ function whyNotFree(av: AvailabilityView, venue: VenueRow, date: string, startTi
 }
 
 /** A tee time is one interval long; anything else runs for its hours. */
-function teeWindow(date: string, startTime: string, tee: TeeConfig): { startsAt: string; endsAt: string } {
-  const startsAt = venueInstant(date, startTime).toISOString();
+function teeWindow(date: string, startTime: string, tee: TeeConfig, zone: string): { startsAt: string; endsAt: string } {
+  const startsAt = venueInstant(date, startTime, zone).toISOString();
   return { startsAt, endsAt: new Date(new Date(startsAt).getTime() + tee.intervalMin * 60_000).toISOString() };
 }
 
@@ -949,14 +964,14 @@ export async function walkInBooking(svc: SupabaseClient, userId: string, raw: un
     });
   if (isTee(space)) {
     const players = input.players ?? 1;
-    const { startsAt, endsAt } = teeWindow(input.date, input.startTime, space.tee);
+    const { startsAt, endsAt } = teeWindow(input.date, input.startTime, space.tee, zoneOf(venue));
     const av = await nativeAvailability(svc, venue, space, input.date, deps.now ?? new Date());
     if (!fits(av, input.startTime, 0, players)) throw new ActionError(409, 'That tee time is full, closed or not on the tee sheet.');
     const price = space.tee.pricePerPlayer ? space.tee.pricePerPlayer * players : null;
     await save({
         venue_id: venue.id, space_id: space.id, unit_no: 1, starts_at: startsAt, ends_at: endsAt, requested_starts_at: startsAt,
         requester_id: userId, status: 'confirmed', source: 'owner', guest_name: input.guestName, guest_phone: input.guestPhone || null,
-        note: input.note || null, players, pay_at_venue_amount: price, currency: price ? (space.currency ?? 'ZMW') : null,
+        note: input.note || null, players, pay_at_venue_amount: price, currency: price ? (space.currency ?? currencyFor(venue.country_code)) : null,
         decided_by: userId, decided_at: new Date().toISOString(),
       });
     return { state: 'confirmed', bookingId: id, unit: 1 };
@@ -964,7 +979,7 @@ export async function walkInBooking(svc: SupabaseClient, userId: string, raw: un
   // The venue books its own space at the time it chooses; the slot type sets the length and price.
   const type = space.sessions.length ? space.sessions.find((t) => t.id === input.sessionId) : undefined;
   if (space.sessions.length && !type) throw new ActionError(400, 'Choose what is being booked.');
-  const { startsAt, endsAt } = windowFor(input.date, input.startTime, type ? type.minutes / 60 : input.hours);
+  const { startsAt, endsAt } = windowFor(input.date, input.startTime, type ? type.minutes / 60 : input.hours, zoneOf(venue));
   const price = type ? type.price : space.hourly_price != null ? space.hourly_price * input.hours : null;
   const unit = await freeUnitNative(svc, venue, space, startsAt, endsAt);
   if (!unit) throw new ActionError(409, 'Every unit of this space is taken or closed at that time.');
@@ -1136,7 +1151,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
         );
         const facility = (data['facility'] ?? {}) as { startsAt?: string; endsAt?: string };
         const deposit = (data['deposit'] ?? null) as { dueBy?: string } | null;
-        const { startsAt, endsAt } = windowFor(d, input.startTime, input.hours);
+        const { startsAt, endsAt } = windowFor(d, input.startTime, input.hours, zoneOf(venue));
         const sessionName = typeof data['sessionName'] === 'string' ? (data['sessionName'] as string) : null;
         const status = data['status'] === 'accepted' ? 'accepted' : 'pending';
         const { data: saved } = await svc
@@ -1177,7 +1192,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
     // A free instant space is certain at once; anything else waits for the venue or the payment.
     for (const m of made) if (m.id && m.status === 'accepted') await makeBookingGames(svc, 'waitapp_bookings', m.id).catch((err) => console.error('booking game', err instanceof Error ? err.message : 'unknown'));
     if (venue.owner_id) {
-      await notifyUsers([venue.owner_id], 'booking_requested', { venueId: venue.id, title: venue.name, startsAt: windowFor(free[0]!, input.startTime, input.hours).startsAt, weeks: made.length, who: myName, groupId });
+      await notifyUsers([venue.owner_id], 'booking_requested', { venueId: venue.id, title: venue.name, startsAt: windowFor(free[0]!, input.startTime, input.hours, zoneOf(venue)).startsAt, weeks: made.length, who: myName, groupId });
     }
     return { state: 'requested', linked: true, groupId, made, failed };
   }
@@ -1192,7 +1207,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
   const hours = type ? type.minutes / 60 : input.hours;
   const price = tee ? teePrice : type ? type.price || null : space.hourly_price != null && space.hourly_price > 0 ? space.hourly_price * hours : null;
   const rows = free.map((d) => {
-    const { startsAt, endsAt } = tee ? teeWindow(d, input.startTime, tee) : windowFor(d, input.startTime, hours);
+    const { startsAt, endsAt } = tee ? teeWindow(d, input.startTime, tee, zoneOf(venue)) : windowFor(d, input.startTime, hours, zoneOf(venue));
     return {
       id: crypto.randomUUID(),
       venue_id: venue.id,
@@ -1211,7 +1226,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
       competition_id: input.competitionId ?? null,
       note: input.note || null,
       pay_at_venue_amount: price,
-      currency: price ? (space.currency ?? 'ZMW') : null,
+      currency: price ? (space.currency ?? currencyFor(venue.country_code)) : null,
       ...(type ? { session_name: type.name } : {}),
       ...(players ? { players } : {}),
     };
@@ -1669,8 +1684,8 @@ export async function copyVenueToWaitApp(svc: SupabaseClient, venue: VenueRow, d
           method: 'POST',
           body: {
             typeId: map.get(b.space_id!),
-            date: venueYmd(b.starts_at!),
-            startTime: venueTime(b.starts_at!),
+            date: venueYmd(b.starts_at!, zoneOf(venue)),
+            startTime: venueTime(b.starts_at!, zoneOf(venue)),
             hours,
             // A slot-type booking keeps its own length and price.
             ...(b.session_name

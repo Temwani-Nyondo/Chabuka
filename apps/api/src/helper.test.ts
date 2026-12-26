@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError } from './actions.js';
-import { createReactionGate, createSentenceHold, HELPER_TOOLS, localiseTimes, nowLine, resolveSportNames, routeTools, runHelperTurn, tameReaction, toLusakaIso } from './helper.js';
+import { createReactionGate, createSentenceHold, HELPER_TOOLS, localiseTimes, nowLine, resolveSportNames, routeTools, runHelperTurn, tameReaction, toLocalIso } from './helper.js';
 import type { ModelResult } from './model.js';
 
 const db = {} as SupabaseClient;
@@ -729,12 +729,12 @@ describe('tool router', () => {
 
 describe('Lusaka time in tool results', () => {
   it('rewrites UTC timestamps to Lusaka wall-clock time and leaves other values alone', () => {
-    expect(toLusakaIso('2026-11-24T16:00:00+00:00')).toBe('2026-11-24T18:00:00+02:00');
-    expect(toLusakaIso('2026-11-24T23:30:00Z')).toBe('2026-11-25T01:30:00+02:00');
-    expect(toLusakaIso('2026-11-24 16:00:00+00')).toBe('2026-11-24T18:00:00+02:00');
-    expect(toLusakaIso('2026-11-24')).toBe('2026-11-24');
-    expect(toLusakaIso('2026-11-24T18:00:00+02:00')).toBe('2026-11-24T18:00:00+02:00');
-    expect(toLusakaIso('Tuesday 5-a-side')).toBe('Tuesday 5-a-side');
+    expect(toLocalIso('2026-11-24T16:00:00+00:00')).toBe('2026-11-24T18:00:00+02:00');
+    expect(toLocalIso('2026-11-24T23:30:00Z')).toBe('2026-11-25T01:30:00+02:00');
+    expect(toLocalIso('2026-11-24 16:00:00+00')).toBe('2026-11-24T18:00:00+02:00');
+    expect(toLocalIso('2026-11-24')).toBe('2026-11-24');
+    expect(toLocalIso('2026-11-24T18:00:00+02:00')).toBe('2026-11-24T18:00:00+02:00');
+    expect(toLocalIso('Tuesday 5-a-side')).toBe('Tuesday 5-a-side');
   });
 
   it('walks nested results', () => {

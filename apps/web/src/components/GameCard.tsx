@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MapPin, Repeat } from 'lucide-react';
-import { LEVEL_LABELS } from '@chabuka/shared';
+import { LEVEL_LABELS, dayIn } from '@chabuka/shared';
 import { fetchMatchPeople, type MatchListing, type MatchPerson } from '../lib/matches';
 import { priceLabel } from '../lib/waitapp';
 import { WhatsAppInvite } from './ShareInvite';
 import { Avatar, Badge, ButtonLink, Meter, cx } from './ui';
 import { SportIcon, sportBackdrop as backdropFor } from './ui/sport';
 
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 
 // Sport names are stored lower-case ("basketball"); show them as names.
 export function sportLabel(name: string | null | undefined): string {
@@ -19,28 +17,34 @@ export function sportLabel(name: string | null | undefined): string {
 // The sport photo lives with the other sport identity pieces; re-exported here for existing imports.
 export { sportBackdrop } from './ui/sport';
 
+// Every time here is read on the clock where the game is played (`zone`); without one, on this device's.
+type Zone = string | null | undefined;
+const fmt = (at: Date, zone: Zone, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(undefined, { ...options, ...(zone ? { timeZone: zone } : {}) }).format(at);
+const dayNumber = (at: Date, zone: Zone) => {
+  if (!zone) return Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) / 86400000;
+  return Date.parse(dayIn(at, zone)) / 86400000;
+};
+const daysAway = (iso: string, zone: Zone) => dayNumber(new Date(iso), zone) - dayNumber(new Date(), zone);
+
 // "Today", "Tomorrow", or "Sat 16 Nov".
-export function dayLabel(iso: string): string {
-  const d = new Date(iso);
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const diff = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - start.getTime()) / 86400000);
+export function dayLabel(iso: string, zone?: Zone): string {
+  const diff = daysAway(iso, zone);
   if (diff === 0) return 'Today';
   if (diff === 1) return 'Tomorrow';
   if (diff === -1) return 'Yesterday';
-  return dayFmt.format(d);
+  return fmt(new Date(iso), zone, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
 // Fits a 44px date block: "Today", "Tmrw", or the weekday ("Sat").
-export function dayShort(iso: string): string {
-  const label = dayLabel(iso);
+export function dayShort(iso: string, zone?: Zone): string {
+  const label = dayLabel(iso, zone);
   if (label === 'Today' || label === 'Yesterday') return label === 'Today' ? 'Today' : 'Yday';
   if (label === 'Tomorrow') return 'Tmrw';
-  return new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(new Date(iso));
+  return fmt(new Date(iso), zone, { weekday: 'short' });
 }
 
-export function timeLabel(iso: string): string {
-  return timeFmt.format(new Date(iso));
+export function timeLabel(iso: string, zone?: Zone): string {
+  return fmt(new Date(iso), zone, { hour: '2-digit', minute: '2-digit' });
 }
 
 export function placeLabel(l: MatchListing): string {
@@ -71,13 +75,10 @@ interface Props {
   laterDates?: string[];
 }
 
-const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
-const shortDateFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
-
 /** "Every Thursday · next 24 Dec, 31 Dec" for a weekly series. */
-export function seriesLine(startsAt: string, laterDates: string[]): string {
-  const next = laterDates.slice(0, 2).map((d) => shortDateFmt.format(new Date(d)));
-  return `Every ${weekdayFmt.format(new Date(startsAt))}${next.length ? ` · next ${next.join(', ')}` : ''}`;
+export function seriesLine(startsAt: string, laterDates: string[], zone?: Zone): string {
+  const next = laterDates.slice(0, 2).map((d) => fmt(new Date(d), zone, { day: 'numeric', month: 'short' }));
+  return `Every ${fmt(new Date(startsAt), zone, { weekday: 'long' })}${next.length ? ` · next ${next.join(', ')}` : ''}`;
 }
 
 export default function GameCard({ listing, variant = 'row', onJoin, busy, laterDates }: Props) {
@@ -111,15 +112,15 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy, later
         {status ? (
           <Badge tone={status.tone}>{status.label}</Badge>
         ) : (
-          <span className={cx('text-[12px] font-bold', dayLabel(match.starts_at) === 'Today' ? 'rounded-full bg-hl px-2 py-0.5 text-hl-text' : 'text-muted')}>
-            {dayLabel(match.starts_at)}
+          <span className={cx('text-[12px] font-bold', dayLabel(match.starts_at, match.time_zone) === 'Today' ? 'rounded-full bg-hl px-2 py-0.5 text-hl-text' : 'text-muted')}>
+            {dayLabel(match.starts_at, match.time_zone)}
           </span>
         )}
       </div>
 
       <div className="flex items-baseline gap-2.5">
-        <span className="tnum text-[24px] font-extrabold leading-none tracking-[-0.03em]">{timeLabel(match.starts_at)}</span>
-        {status || dayLabel(match.starts_at) === 'Today' ? <span className="text-[13px] font-semibold text-muted">{dayLabel(match.starts_at)}</span> : null}
+        <span className="tnum text-[24px] font-extrabold leading-none tracking-[-0.03em]">{timeLabel(match.starts_at, match.time_zone)}</span>
+        {status || dayLabel(match.starts_at, match.time_zone) === 'Today' ? <span className="text-[13px] font-semibold text-muted">{dayLabel(match.starts_at, match.time_zone)}</span> : null}
       </div>
 
       <Link to={href} className="font-bold text-ink no-underline after:absolute after:inset-0 after:rounded-2xl after:content-['']">
@@ -134,7 +135,7 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy, later
       {laterDates && laterDates.length > 0 ? (
         <span className="flex items-center gap-1.5 text-[13px] font-semibold text-brand-text">
           <Repeat size={14} aria-hidden="true" />
-          <span className="truncate">{seriesLine(match.starts_at, laterDates)}</span>
+          <span className="truncate">{seriesLine(match.starts_at, laterDates, match.time_zone)}</span>
         </span>
       ) : null}
 
@@ -173,8 +174,8 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy, later
   );
 }
 
-function countdownWords(iso: string): string {
-  const days = Math.round((new Date(iso).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+function countdownWords(iso: string, zone?: Zone): string {
+  const days = daysAway(iso, zone);
   if (days <= 0) return 'Today';
   if (days === 1) return 'Tomorrow';
   return `In ${days} days`;
@@ -216,11 +217,11 @@ export function NextGameHero({ listing, laterDates = [] }: { listing: MatchListi
           {sport ? sportLabel(sport.name) : 'Game'}
           {match.format ? ` · ${match.format}` : ''}
         </span>
-        <span className="absolute right-3.5 top-3 rounded-full bg-hl px-2.5 py-1 text-[12px] font-bold text-hl-text">{status ? status.label : countdownWords(match.starts_at)}</span>
+        <span className="absolute right-3.5 top-3 rounded-full bg-hl px-2.5 py-1 text-[12px] font-bold text-hl-text">{status ? status.label : countdownWords(match.starts_at, match.time_zone)}</span>
         <span className="absolute bottom-3 left-4">
-          <span className="tnum block text-[34px] font-extrabold leading-none tracking-[-0.03em]">{timeLabel(match.starts_at)}</span>
+          <span className="tnum block text-[34px] font-extrabold leading-none tracking-[-0.03em]">{timeLabel(match.starts_at, match.time_zone)}</span>
           <span className="block text-[13px] font-semibold">
-            {new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(match.starts_at))}
+            {fmt(new Date(match.starts_at), match.time_zone, { weekday: 'long', day: 'numeric', month: 'long' })}
             {place ? ` · ${place}` : ''}
           </span>
         </span>
@@ -262,7 +263,7 @@ export function NextGameHero({ listing, laterDates = [] }: { listing: MatchListi
         {laterDates.length > 0 ? (
           <span className="flex items-center gap-1.5 text-[13px] text-muted">
             <Repeat size={14} aria-hidden="true" />
-            {seriesLine(match.starts_at, laterDates)}
+            {seriesLine(match.starts_at, laterDates, match.time_zone)}
           </span>
         ) : null}
       </div>

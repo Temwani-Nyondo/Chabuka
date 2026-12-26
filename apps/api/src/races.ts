@@ -1,3 +1,4 @@
+import { placeOf } from './place.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { RaceDiscipline } from '@chabuka/shared';
 import {
@@ -181,7 +182,7 @@ function holding(e: EntryRow, now: Date): boolean {
   return e.status === 'confirmed' || (e.status === 'pending_payment' && now.getTime() - new Date(e.created_at).getTime() < PENDING_HOLD_MS);
 }
 
-function distanceRow(raceId: string, d: RaceDistanceInput, sort: number) {
+function distanceRow(raceId: string, d: RaceDistanceInput, sort: number, currency?: string) {
   return {
     competition_id: raceId,
     name: d.name,
@@ -192,7 +193,7 @@ function distanceRow(raceId: string, d: RaceDistanceInput, sort: number) {
     min_age: d.minAge ?? null,
     field_limit: d.fieldLimit,
     price: d.price,
-    currency: d.currency,
+    ...((d.currency ?? currency) ? { currency: d.currency ?? currency } : {}),
     bib_from: d.bibFrom,
     bib_to: d.bibTo,
     sort,
@@ -233,7 +234,8 @@ export async function createRace(svc: SupabaseClient, userId: string, raw: unkno
     ...detailColumns(input),
   });
   if (error) throw new ActionError(500, 'Could not create the race.');
-  const rows = input.distances.map((d, i) => ({ ...distanceRow(id, d, i), next_bib: d.bibFrom }));
+  const { currency } = await placeOf(svc, 'profiles', userId);
+  const rows = input.distances.map((d, i) => ({ ...distanceRow(id, d, i, currency), next_bib: d.bibFrom }));
   const { data, error: dErr } = await svc.from('race_distances').insert(rows).select('id');
   if (dErr) throw new ActionError(500, 'Could not save the distances.');
   return { competitionId: id, distanceIds: ((data ?? []) as { id: string }[]).map((r) => r.id) };
@@ -323,7 +325,7 @@ export async function upsertDistance(svc: SupabaseClient, userId: string, raw: u
   }
   const { data, error } = await svc
     .from('race_distances')
-    .insert({ ...distanceRow(race.id, input.distance, all.length), next_bib: input.distance.bibFrom })
+    .insert({ ...distanceRow(race.id, input.distance, all.length, (await placeOf(svc, 'competitions', race.id)).currency), next_bib: input.distance.bibFrom })
     .select('id')
     .single();
   if (error) throw new ActionError(500, 'Could not add the distance.');

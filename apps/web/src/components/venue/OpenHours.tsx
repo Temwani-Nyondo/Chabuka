@@ -11,10 +11,10 @@ const NAMES: Record<string, string> = { mon: 'Monday', tue: 'Tuesday', wed: 'Wed
 const hm = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 
 // "Open now, closes 22:00" or "Closed, opens 08:00 tomorrow". Tap for the week and coming closures.
-export default function OpenHours({ hours, closures }: { hours: WeeklyHours; closures: PublicVenueView['closures'] }) {
+export default function OpenHours({ hours, closures, zone }: { hours: WeeklyHours; closures: PublicVenueView['closures']; zone?: string }) {
   const [open, setOpen] = useState(false);
-  const status = openStatus(hours, closures);
-  const today = venueYmd(new Date());
+  const status = openStatus(hours, closures, new Date(), zone);
+  const today = venueYmd(new Date(), zone);
   const when = (ymd: string) => (ymd === today ? 'today' : ymd === addDaysYmd(today, 1) ? 'tomorrow' : `on ${longDay(ymd).split(/[ ,]/)[0]}`);
   const line = status.open
     ? status.always
@@ -51,8 +51,8 @@ export default function OpenHours({ hours, closures }: { hours: WeeklyHours; clo
               <p className="m-0 mb-1 text-[13px] font-bold text-muted">Coming closures</p>
               {coming.map((c) => (
                 <p key={c.id} className="m-0 text-[13px]">
-                  {longDay(venueYmd(c.starts_at))}, {venueTime(c.starts_at)}
-                  {venueYmd(c.ends_at) === venueYmd(c.starts_at) ? ` to ${venueTime(c.ends_at)}` : ` to ${longDay(venueYmd(c.ends_at))}`}
+                  {longDay(venueYmd(c.starts_at, zone))}, {venueTime(c.starts_at, zone)}
+                  {venueYmd(c.ends_at, zone) === venueYmd(c.starts_at, zone) ? ` to ${venueTime(c.ends_at, zone)}` : ` to ${longDay(venueYmd(c.ends_at, zone))}`}
                   {c.reason ? `: ${c.reason}` : ''}
                 </p>
               ))}

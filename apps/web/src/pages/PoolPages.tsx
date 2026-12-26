@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import SportHeader from '../components/ui/SportHeader';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CircleDot, Plus, Trophy } from 'lucide-react';
-import { POOL_FORMAT_LABELS, POOL_FORMATS, POOL_GAME_LABELS, POOL_GAMES, formatMoney, isDrawFormat } from '@chabuka/shared';
+import { POOL_FORMAT_LABELS, POOL_FORMATS, POOL_GAME_LABELS, POOL_GAMES, formatMoney, isDrawFormat, instantIn } from '@chabuka/shared';
 import type { PoolFormat } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import ScoreInput from '../components/ScoreInput';
@@ -15,11 +15,12 @@ import DrawView from '../components/draw/DrawView';
 import DrawSetup from '../components/draw/DrawSetup';
 import DayBoard from '../components/day/DayBoard';
 import { boxesFromPool } from '../lib/draw';
+import { myZone } from '../lib/place';
 
 // Pool and billiards: a player's rating and challenges, the rankings, tournaments and their draws.
 
 const when = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' }) : '';
+  iso ? new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: myZone() }) : '';
 
 const STATUS: Record<string, string> = {
   proposed: 'Challenge sent',
@@ -275,7 +276,7 @@ export function PoolCreatePage() {
           raceTo,
           groupSize,
           advancePerGroup: advance,
-          startsAt: `${date}T${time}:00+02:00`,
+          startsAt: instantIn(date, time, myZone()).toISOString(),
           entryFee: Number(fee) || 0,
           ...(prizes ? { prizes } : {}),
           fieldLimit: field,

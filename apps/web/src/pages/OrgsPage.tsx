@@ -22,6 +22,26 @@ export default function OrgsPage() {
   const [area, setArea] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Already on Chabuka? Ask to help run it rather than making a second one.
+  const [found, setFound] = useState<Awaited<ReturnType<typeof api.findOrgs>>['orgs']>([]);
+  const [asked, setAsked] = useState<string[]>([]);
+  useEffect(() => {
+    if (!token || !creating) return;
+    const t = setTimeout(() => {
+      api.findOrgs(token, name).then((r) => setFound(r.orgs.filter((o) => !o.mine))).catch(() => setFound([]));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [token, creating, name]);
+  const askToHelp = async (orgId: string) => {
+    setError(null);
+    try {
+      await api.orgAction(token, 'staff/ask', { orgId });
+      setAsked((c) => [...c, orgId]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not send your request.');
+    }
+  };
+
   const load = useCallback(() => {
     if (!token) return;
     api.fetchMyOrgs(token).then((r) => setOrgs(r.orgs)).catch((e: Error) => setError(e.message));
@@ -33,7 +53,7 @@ export default function OrgsPage() {
     setError(null);
     try {
       const { orgId } = await api.createOrg(token, { kind, name, area: area || undefined });
-      navigate(`/orgs/${orgId}`);
+      navigate(`/orgs/${orgId}/setup`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not create it.');
     } finally {
@@ -88,6 +108,18 @@ export default function OrgsPage() {
           <Field label="Name">
             <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Kabulonga Primary School" />
           </Field>
+          {found.length ? (
+            <div className="flex flex-col gap-2 rounded-2xl border border-line bg-surface-2 p-3">
+              <strong className="text-[13px]">Already on Chabuka? Ask to help run it instead of making another.</strong>
+              {found.map((o) => (
+                <span key={o.id} className="flex items-center gap-2 text-[14px]">
+                  <span className="min-w-0 flex-1">{o.name}{o.area ? `, ${o.area}` : ''}</span>
+                  {asked.includes(o.id) ? <span className="text-[13px] font-semibold text-brand-text">Asked</span> : <Button size="sm" onClick={() => void askToHelp(o.id)}>Ask to help run it</Button>}
+                </span>
+              ))}
+              {error ? <ErrorNote>{error}</ErrorNote> : null}
+            </div>
+          ) : null}
           <Field label="Area (optional)">
             <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Kabulonga" />
           </Field>

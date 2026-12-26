@@ -1,3 +1,5 @@
+import { clockIn, dayIn, weekdayOf, zoneOr } from '@chabuka/shared';
+import { placeOf } from './place.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import {
@@ -41,6 +43,7 @@ import { change, commit, follows, versionOf } from './lifecycle.js';
 import type { Write } from './lifecycle.js';
 import { appUrl, captainClaimLink } from './invites.js';
 import { fixtureNames, followersForFixture, wanting } from './social.js';
+import { requireCanEnter } from './fees.js';
 
 // Leagues that last from season to season. A league holds seasons (their own names and dates, overlapping if they like)
 // and each division of a season is a competition, so fixtures, tables, scoring and event-day tools are the same ones
@@ -55,6 +58,7 @@ interface LeagueRow {
   name: string;
   sport_id: string;
   country_code: string;
+  time_zone?: string | null;
   area: string | null;
   description: string | null;
   logo_url: string | null;
@@ -153,6 +157,7 @@ async function enterTeams(svc: SupabaseClient, userId: string, c: { id: string; 
     if (found.length !== known.length) throw new ActionError(404, 'One of these teams is no longer on Chabuka.');
     const wrong = found.find((t) => t.sport_id !== c.sport_id);
     if (wrong) throw new ActionError(409, `${wrong.name} plays a different sport.`);
+    await requireCanEnter(svc, known, c.id, { now });
   }
   const fresh = teams.filter((t) => !t.teamId).map((t) => ({
     id: crypto.randomUUID(),
@@ -773,6 +778,7 @@ export async function leagueView(svc: SupabaseClient, userId: string | null, lea
     divisions,
     teams: [...teams.values()],
     followers: ((followers ?? []) as unknown[]).length,
+    timeZone: zoneOr(league.time_zone),
     role: userId ? await leagueRole(svc, league.id, userId) : null,
   };
 }
@@ -856,6 +862,7 @@ export async function leagueDesk(svc: SupabaseClient, userId: string, leagueId: 
   const nameById = new Map(((people ?? []) as { id: string; name: string | null }[]).map((p) => [p.id, p.name ?? 'Someone']));
   return {
     role,
+    timeZone: zoneOr((await loadLeague(svc, leagueId)).time_zone),
     seasonId: season?.id ?? null,
     divisions,
     needs: { toConfirm: toConfirm.map(label), late: late.sort(byTime).map(label), undated, claims },
@@ -985,19 +992,21 @@ export async function runFollowAlerts(svc: SupabaseClient, now: Date = new Date(
       out.failed += 1;
     }
   }
-  // The round-up goes out on Monday morning, 08:00 to 12:00 in Lusaka (UTC+2), once a week for each league.
-  const local = new Date(now.getTime() + 2 * 3600_000);
-  if (local.getUTCDay() !== 1 || local.getUTCHours() < 8 || local.getUTCHours() >= 12) return out;
+  // The round-up goes out on Monday morning, 08:00 to 12:00 where the league is, once a week for each league.
   const { data: open } = await svc.from('league_seasons').select('id,league_id').eq('status', 'open');
   const byLeague = new Map<string, string[]>();
   for (const s of (open ?? []) as { id: string; league_id: string }[]) byLeague.set(s.league_id, [...(byLeague.get(s.league_id) ?? []), s.id]);
   for (const [leagueId, seasonIds] of byLeague) {
     try {
+      const { zone } = await placeOf(svc, 'leagues', leagueId);
+      const today = dayIn(now, zone);
+      const hour = Number(clockIn(now, zone).slice(0, 2));
+      if (weekdayOf(today) !== 1 || hour < 8 || hour >= 12) continue;
       const to = await wanting(svc, 'league', leagueId, 'weekly');
       if (!to.length) continue;
       const summary = await weekSummary(svc, seasonIds, now);
       // A quiet week says nothing.
-      if (!summary || !(await firstTime(svc, `weekly:${leagueId}:${local.toISOString().slice(0, 10)}`, now))) continue;
+      if (!summary || !(await firstTime(svc, `weekly:${leagueId}:${today}`, now))) continue;
       await notifyUsers(to, 'league_weekly', { leagueId, name: (await loadLeague(svc, leagueId)).name, summary });
       out.roundups += 1;
     } catch {

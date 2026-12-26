@@ -5,7 +5,7 @@ import { CalendarDays, Radio, Shield, Ticket, Trophy } from 'lucide-react';
 import GameCard, { NextGameHero, dayLabel, dayShort, seriesLine, sportLabel, timeLabel } from '../components/GameCard';
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
 import { requestCreate } from '../components/AppShell';
-import { Button, ButtonLink, Card, EmptyState, ErrorNote, FormGuide, ListRow, Section, SectionLink, Skeleton } from '../components/ui';
+import { Button, ButtonLink, Card, Crest, EmptyState, ErrorNote, FormGuide, ListRow, Section, SectionLink, Skeleton } from '../components/ui';
 import { TeamBadge } from '../components/ui/sport';
 import { collapseSeries } from '@chabuka/shared';
 import { useSportNames } from '../lib/useSports';
@@ -18,6 +18,7 @@ import { useMatchActions } from '../lib/useMatchActions';
 import { fetchCircleUpdates, fetchTeamSummaries } from '../lib/today';
 import NeedsYouList from '../components/NeedsYouList';
 import { fetchFollowing } from '../lib/social';
+import { fetchFollowedLeagues } from '../lib/leagues';
 import type { FeedItem } from '../lib/social';
 import { FeedCard } from './CirclesPage';
 import type { CircleUpdate, TeamSummary } from '../lib/today';
@@ -177,12 +178,12 @@ export default function HomePage() {
                         to={`/games/${l.match.id}`}
                         leading={
                           <span className="flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-xl bg-surface-2 leading-none">
-                            <span className="text-[10px] font-bold uppercase text-brand-text">{dayShort(l.match.starts_at)}</span>
-                            <span className="tnum text-[13px] font-extrabold">{timeLabel(l.match.starts_at)}</span>
+                            <span className="text-[10px] font-bold uppercase text-brand-text">{dayShort(l.match.starts_at, l.match.time_zone)}</span>
+                            <span className="tnum text-[13px] font-extrabold">{timeLabel(l.match.starts_at, l.match.time_zone)}</span>
                           </span>
                         }
                         title={l.match.title}
-                        sub={[l.sport ? sportLabel(l.sport.name) : null, laterDates.length ? seriesLine(l.match.starts_at, laterDates) : dayLabel(l.match.starts_at)].filter(Boolean).join(' · ')}
+                        sub={[l.sport ? sportLabel(l.sport.name) : null, laterDates.length ? seriesLine(l.match.starts_at, laterDates, l.match.time_zone) : dayLabel(l.match.starts_at, l.match.time_zone)].filter(Boolean).join(' · ')}
                       />
                     ))}
                   </Card>
@@ -230,6 +231,7 @@ export default function HomePage() {
         </Section>
       )}
 
+      {token ? <TodayLeagues token={token} /> : null}
       {token ? <TodayFollowing token={token} /> : null}
 
       {circlesLoading ? null : (
@@ -251,8 +253,8 @@ export default function HomePage() {
                   to={`/games/${u.match.id}`}
                   leading={
                     <span className="flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-xl bg-surface-2 leading-none">
-                      <span className="text-[10px] font-bold uppercase text-brand-text">{dayShort(u.match.starts_at)}</span>
-                      <span className="tnum text-[13px] font-extrabold">{timeLabel(u.match.starts_at)}</span>
+                      <span className="text-[10px] font-bold uppercase text-brand-text">{dayShort(u.match.starts_at, u.match.time_zone)}</span>
+                      <span className="tnum text-[13px] font-extrabold">{timeLabel(u.match.starts_at, u.match.time_zone)}</span>
                     </span>
                   }
                   title={u.match.title}
@@ -291,6 +293,24 @@ export default function HomePage() {
 function resultWord(us: number | null, them: number | null): string {
   if (us == null || them == null) return '';
   return us > them ? 'Won' : us < them ? 'Lost' : 'Drew';
+}
+
+// So a fan who plays for nobody still has their leagues one tap away.
+function TodayLeagues({ token }: { token: string }) {
+  const [leagues, setLeagues] = useState<{ id: string; name: string; logo_url: string | null }[]>([]);
+  useEffect(() => {
+    fetchFollowedLeagues(token).then((r) => setLeagues(r.leagues)).catch(() => setLeagues([]));
+  }, [token]);
+  if (!leagues.length) return null;
+  return (
+    <Section title="Leagues you follow" action={<SectionLink to="/leagues">All</SectionLink>}>
+      <Card className="overflow-hidden">
+        {leagues.slice(0, 5).map((l) => (
+          <ListRow key={l.id} to={`/leagues/${l.id}`} leading={<Crest id={l.id} name={l.name} src={l.logo_url} />} title={l.name} />
+        ))}
+      </Card>
+    </Section>
+  );
 }
 
 // The latest three things from the creators, teams and events you follow. Hidden until you follow something.

@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { venueTime, venueYmd } from '@chabuka/shared';
+import { venueTime, venueYmd, zoneOr } from '@chabuka/shared';
 import { notifyUsers } from './actions.js';
 import { change, commit, follows } from './lifecycle.js';
 import type { LifecycleEvent, Write } from './lifecycle.js';
@@ -174,7 +174,9 @@ follows('matches:from_booking', [
       const circleId = e.data['circleId'] as string | null;
       if (!circleId) return;
       const dates = e.data['dates'] as string[];
-      const when = `${venueYmd(dates[0]!)} ${venueTime(dates[0]!)}${dates.length > 1 ? `, and ${dates.length - 1} more weeks` : ''}`;
+      const { data: m } = await svc.from('matches').select('time_zone').eq('id', e.entity_id).maybeSingle();
+      const zone = zoneOr((m as { time_zone?: string | null } | null)?.time_zone);
+      const when = `${venueYmd(dates[0]!, zone)} ${venueTime(dates[0]!, zone)}${dates.length > 1 ? `, and ${dates.length - 1} more weeks` : ''}`;
       await social.autoPost(svc, circleId, 'game', { type: 'match', id: e.entity_id }, `New game: ${String(e.data['title'])}, ${when}.`, e.actor_id);
     },
   },

@@ -44,7 +44,10 @@ import {
   inviteToMatchSchema,
   enterGolfDaySchema,
   logRoundSchema,
+  DEFAULT_ZONE,
+  isoIn,
 } from '@chabuka/shared';
+import { placeOf } from './place.js';
 import { chatOnce, chatStream, type ModelMessage, type ModelResult } from './model.js';
 import { DOMAIN_NAMES, DOMAIN_TOOL_DEFS, domainAction } from './gafferDomains.js';
 import { ActionError, runAction, toHttpError } from './actions.js';
@@ -803,7 +806,10 @@ const GENERAL_PROMPT = [
   'real slot and booking data, never guesses.',
   'You can run tournaments and leagues (tournaments tool), events for a cause with tickets, donations, sponsors, venue',
   'booking and impact reports (cause_events), seasons and zones (season), schools and clubs (school), a',
-  'parent with their children (family) and pool (pool): grouped tools that take {action, fields}; read first, ask for what is',
+  'parent with their children (family) and pool (pool), leagues and their tables (league), a school\u2019s houses and classes',
+  '(school_groups) and sports days with points (activities): grouped tools that take {action, fields}; read first, ask for what is',
+  'Answer table and points questions from the league or activities tool, never from memory. Yearly fees are paid on the',
+  'team or school page; you never start or handle that payment.',
   'missing, read the plan back, act after a yes, then give the link. You never moderate or move money. You have no tool',
   'for confirming or declining bookings: venue owners do that in their Venue dashboard, so point',
   'them there. Pending requests you can read through get_my_venues.',
@@ -1115,6 +1121,8 @@ const TOOL_GROUPS: { words: RegExp; tools: string[] }[] = [
   // Grouped tools (gafferDomains.ts).
   { words: /\b(child|children|kid|kids|son|daughter|family|guardian|parent|pass|consent)\w*/i, tools: ['family'] },
   { words: /\b(school|club|academy|roster|pupil|student|coach|squad|staff|association)\w*/i, tools: ['school', 'season'] },
+  { words: /\b(league|table|standings?|division|promot\w*|relegat\w*|champions?|walkover|fixtures?|points)\b/i, tools: ['league'] },
+  { words: /\b(house|houses|grade|class|classes|sports? day|inter[- ]?house|inter[- ]?school|athletics|swimming|gala|relay|shared house)\b/i, tools: ['school_groups', 'activities'] },
   { words: /\b(season|zone|term|association|qualif\w*|progress\w*|eligib\w*|registration fee)\b/i, tools: ['season'] },
   { words: /\b(pool|billiard\w*|snooker|8[- ]?ball|9[- ]?ball|blackball|frames?|cue)\b/i, tools: ['pool'] },
   { words: /\b(tournament|league|cup|fixture|competition|knockout|draw|organi[sz]e)\w*/i, tools: ['tournaments'] },
@@ -1141,6 +1149,34 @@ export function routeTools(message: string, recent: { role: string; content?: un
   }
   if (!matched && !SMALL_TALK.test(message)) return HELPER_TOOLS;
   return HELPER_TOOLS.filter((t) => t.type === 'function' && wanted.has(t.function.name));
+}
+
+// The page they have open: which tools to have to hand, and what "this league" or "our school" means.
+const PAGES: Record<string, { is: string; id: string; tools: string[] }> = {
+  orgs: { is: 'a school or organisation', id: 'orgId', tools: ['school', 'school_groups', 'activities'] },
+  leagues: { is: 'a league', id: 'leagueId', tools: ['league'] },
+  venues: { is: 'a venue', id: 'venueId', tools: ['get_my_venues'] },
+  teams: { is: 'a team', id: 'teamId', tools: ['get_my_teams', 'team_record'] },
+  competitions: { is: 'a competition', id: 'competitionId', tools: ['tournaments', 'league'] },
+  seasons: { is: 'a season or school activity', id: 'seasonId', tools: ['season', 'activities'] },
+};
+
+const pageOf = (page: string | undefined) => {
+  const [, kind, id] = page?.split('/') ?? [];
+  const found = kind ? PAGES[kind] : undefined;
+  return found && id ? { ...found, value: id } : null;
+};
+
+export function pageLine(page: string | undefined): string {
+  const p = pageOf(page);
+  return p ? `They have ${p.is} open (${p.id} ${p.value}): take "this", "our" or "add a fixture" to mean it unless they name another.` : '';
+}
+
+function withPageTools(tools: OpenAI.Chat.ChatCompletionTool[], page: string | undefined): OpenAI.Chat.ChatCompletionTool[] {
+  const extra = pageOf(page)?.tools;
+  if (!extra) return tools;
+  const have = new Set(tools.map((t) => (t.type === 'function' ? t.function.name : '')));
+  return [...tools, ...HELPER_TOOLS.filter((t) => t.type === 'function' && extra.includes(t.function.name) && !have.has(t.function.name))];
 }
 
 export interface HelperActionTaken {
@@ -1409,41 +1445,41 @@ function truncateResult(value: unknown): string {
   return `${text.slice(0, TOOL_RESULT_LIMIT)}…(truncated)`;
 }
 
-// Chabuka plays in Lusaka (UTC+2 all year, no daylight saving). The database hands out UTC times ("...T16:00:00+00:00")
-// and the model reads the digits as local time, so an 18:00 game was told as "at four". Every UTC timestamp in a tool
-// result is rewritten to Lusaka wall-clock time with its offset before the model sees it. Date-only values are left alone.
-const LUSAKA_OFFSET_MS = 2 * 60 * 60_000;
+// The database hands out UTC times ("...T16:00:00+00:00") and the model reads the digits as local time, so an 18:00
+// game was told as "at four". Every UTC timestamp in a tool result is rewritten to the person's wall-clock time with
+// its offset before the model sees it. Date-only values are left alone.
 const UTC_STAMP = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]00(?::?00)?)$/;
-export function toLusakaIso(value: string): string {
+export function toLocalIso(value: string, zone: string = DEFAULT_ZONE): string {
   if (!UTC_STAMP.test(value)) return value;
   const ms = Date.parse(value.replace(' ', 'T').replace(/([+-]00)(00)?$/, '+00:00'));
   if (!Number.isFinite(ms)) return value;
-  return `${new Date(ms + LUSAKA_OFFSET_MS).toISOString().slice(0, 19)}+02:00`;
+  return isoIn(new Date(ms), zone);
 }
-// "Mon 23 Nov, 18:00" for a Lusaka ISO time: set beside each timestamp so the model reads the weekday instead of
+// "Mon 23 Nov, 18:00" for a local ISO time: set beside each timestamp so the model reads the weekday instead of
 // working it out (working it out measured several seconds slower per reply).
-function lusakaLabel(iso: string): string {
+function localLabel(iso: string, zone: string): string {
   const d = new Date(Date.parse(iso));
-  return d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Africa/Lusaka' });
+  return d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: zone });
 }
-export function localiseTimes(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return toLusakaIso(value);
+export function localiseTimes(value: unknown, zone: string = DEFAULT_ZONE, depth = 0): unknown {
+  if (typeof value === 'string') return toLocalIso(value, zone);
   if (depth > 8 || value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((v) => localiseTimes(v, depth + 1));
+  if (Array.isArray(value)) return value.map((v) => localiseTimes(v, zone, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    const next = localiseTimes(v, depth + 1);
+    const next = localiseTimes(v, zone, depth + 1);
     out[k] = next;
-    if (typeof v === 'string' && next !== v) out[`${k}_local`] = lusakaLabel(next as string);
+    if (typeof v === 'string' && next !== v) out[`${k}_local`] = localLabel(next as string, zone);
   }
   return out;
 }
 
-/** The current moment for Gaffer: Lusaka date, weekday and time. */
-export function nowLine(now = new Date()): string {
-  const day = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lusaka' });
-  const time = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Africa/Lusaka' });
-  return `Now: ${day}, ${time} Lusaka time. Times in tool results are Lusaka local; the _local fields give their day and time.`;
+/** The current moment for Gaffer: the person's date, weekday and time. */
+export function nowLine(now = new Date(), zone: string = DEFAULT_ZONE): string {
+  const city = zone.split('/').pop()!.replace(/_/g, ' ');
+  const day = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: zone });
+  const time = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: zone });
+  return `Now: ${day}, ${time} ${city} time. Times in tool results are ${city} local; the _local fields give their day and time.`;
 }
 
 // Tool output carries text written by other users. It is wrapped as inert
@@ -1477,6 +1513,8 @@ export async function runHelperTurn(
     mode?: HelperMode;
     // The name the person gave when they signed up (from their login account), so Gaffer never asks for it again.
     signupName?: string;
+    // The page they have open (/leagues/<id> and the like).
+    page?: string;
     // Streaming: finished text is pushed here as the model writes it. A round that turns
     // out to be tool calls after text was already pushed is taken back with onRetract.
     onDelta?: (text: string) => void;
@@ -1510,13 +1548,15 @@ export async function runHelperTurn(
     }
   }
   const known = mode === 'general' ? await (deps?.known ?? loadKnown)(params.db, params.userId, signupName) : '';
+  // Their own clock: what "tonight" and "six o'clock" mean.
+  const zone = await placeOf(params.db, 'profiles', params.userId).then((p) => p.zone).catch(() => DEFAULT_ZONE);
   const systemPrompt =
     mode === 'onboarding' && cardBefore
       ? `${STYLE_PROMPT} ${ONBOARDING_PROMPT} ${cardStateBlock(cardBefore, new Date().getFullYear())}`
       : known
-        ? `${HELPER_SYSTEM_PROMPT} ${nowLine()} ${known}`
-        : `${HELPER_SYSTEM_PROMPT} ${nowLine()} Loaded context: not available this turn, so use get_my_profile and get_my_memories if you need them.`;
-  const toolset = mode === 'onboarding' ? ONBOARDING_TOOLS : routeTools(params.message, params.history ?? []);
+        ? `${HELPER_SYSTEM_PROMPT} ${nowLine(new Date(), zone)} ${pageLine(params.page)} ${known}`
+        : `${HELPER_SYSTEM_PROMPT} ${nowLine(new Date(), zone)} ${pageLine(params.page)} Loaded context: not available this turn, so use get_my_profile and get_my_memories if you need them.`;
+  const toolset = mode === 'onboarding' ? ONBOARDING_TOOLS : withPageTools(routeTools(params.message, params.history ?? []), params.page);
   const chat: ChatFn = deps?.chat ?? chatOnce;
   const execute: ExecuteFn = deps?.execute ?? ((name, body) => runAction(params.db, params.userId, name, body));
   const read: ReadToolFn =
@@ -1627,7 +1667,7 @@ export async function runHelperTurn(
           }
           const fields = (await resolveSportNames(params.db, a.fields && typeof a.fields === 'object' ? a.fields : {})) as Record<string, unknown>;
           const outcome = await (deps?.domain ?? ((tool: string, act: string, f: Record<string, unknown>) => runDomain(tool, act, f)))(call.name, action, fields);
-          toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, truncateResult(localiseTimes(outcome))) });
+          toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, truncateResult(localiseTimes(outcome, zone))) });
           if (!spec.read) actionsTaken.push({ name: `${call.name}.${action}`, ok: true });
           continue;
         }
@@ -1658,7 +1698,7 @@ export async function runHelperTurn(
         const outcome = isRead
           ? await read(call.name, (args ?? {}) as Record<string, unknown>)
           : await execute(call.name, await resolveSportNames(params.db, args));
-        payload = truncateResult(localiseTimes(outcome));
+        payload = truncateResult(localiseTimes(outcome, zone));
         if (ok) detail = actionDetail(call.name, outcome, args);
       } catch (err) {
         ok = false;

@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import ProtectedRoute from './auth/ProtectedRoute';
 import { useAuth } from './auth/AuthContext';
 import AppShell from './components/AppShell';
+import { lastWorkspace } from './lib/workspace';
 import LandingPage from './pages/LandingPage';
 import InvitePage from './pages/InvitePage';
 import LoginPage from './pages/LoginPage';
@@ -41,6 +42,7 @@ const QuickScorePage = lazy(() => import('./pages/QuickScorePage'));
 const TvPage = lazy(() => import('./pages/TvPage'));
 const PrintPage = lazy(() => import('./pages/PrintPage'));
 const PublicEventPage = lazy(() => import('./pages/PublicEventPage'));
+const ActivityPublicPage = lazy(() => import('./pages/ActivityPublicPage'));
 const PublicOrgPage = lazy(() => import('./pages/PublicOrgPage'));
 const ImpactReportPage = lazy(() => import('./pages/EventExtrasPages').then((m) => ({ default: m.ImpactReportPage })));
 const PosterPage = lazy(() => import('./pages/EventExtrasPages').then((m) => ({ default: m.PosterPage })));
@@ -66,6 +68,12 @@ const RacePostersPage = lazy(() => import('./pages/RacePostersPage'));
 const RaceEnterPage = lazy(() => import('./pages/RaceEnterPage'));
 const FinishLinePage = lazy(() => import('./pages/FinishLinePage'));
 const CompetitionRegisterPage = lazy(() => import('./pages/CompetitionRegisterPage'));
+const LeaguesPage = lazy(() => import('./pages/LeaguesPage'));
+const LeagueCreatePage = lazy(() => import('./pages/LeagueCreatePage'));
+const LeaguePage = lazy(() => import('./pages/LeaguePage'));
+const LeagueJoinPage = lazy(() => import('./pages/LeagueJoinPage'));
+const AddTeamsPage = lazy(() => import('./pages/AddTeamsPage'));
+const OrgSetupPage = lazy(() => import('./pages/OrgSetupPage'));
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage'));
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
 const CommunityPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.CommunityPage })));
@@ -83,7 +91,7 @@ function LandingGate() {
         <p className="loading">Loading…</p>
       </div>
     );
-  if (user) return <Navigate to="/today" replace />;
+  if (user) return <Navigate to={lastWorkspace()} replace />;
   return <LandingPage />;
 }
 
@@ -110,6 +118,7 @@ export default function App() {
       <Route path="/c" element={<CourtPage />} />
       <Route path="/c/:code" element={<CourtPage />} />
       <Route path="/e/:id" element={<PublicEventPage />} />
+      <Route path="/a/:id" element={<ActivityPublicPage />} />
       <Route path="/e/:id/report" element={<ImpactReportPage />} />
       <Route path="/e/:id/poster" element={<PosterPage />} />
       <Route path="/e/:id/embed" element={<EmbedPage />} />
@@ -123,6 +132,9 @@ export default function App() {
       <Route path="/booking/:token" element={<GuestBookingPage />} />
       {/* A venue's page is for anyone it is shared with; signed in, it sits inside the app below. */}
       {!loading && !user ? <Route path="/venues/:venueId" element={<VenueProfilePage />} /> : null}
+      {/* The invite opens signed out too, with sign-up on the page. A league's page is public the same way. */}
+      <Route path="/leagues/join/:code" element={<LeagueJoinPage />} />
+      {!loading && !user ? <Route path="/leagues/:id" element={<LeaguePage />} /> : null}
       <Route element={<ProtectedRoute />}>
         <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/connect/waitapp" element={<WaitAppConnectPage />} />
@@ -138,6 +150,10 @@ export default function App() {
           <Route path="teams" element={<TeamsPage />} />
           <Route path="teams/:id" element={<TeamDetailPage />} />
           <Route path="gaffer" element={<GafferPage />} />
+          <Route path="add-teams" element={<AddTeamsPage />} />
+          <Route path="leagues" element={<LeaguesPage />} />
+          <Route path="leagues/new" element={<LeagueCreatePage />} />
+          <Route path="leagues/:id" element={<LeaguePage />} />
           <Route path="board" element={<CompetitionsPage />} />
           <Route path="competitions" element={<CompetitionsPage />} />
           <Route path="competitions/new" element={<CompetitionCreatePage />} />
@@ -167,6 +183,7 @@ export default function App() {
             <Route path="pool/new" element={<PoolCreatePage />} />
             <Route path="pool/:id" element={<PoolEventPage />} />
             <Route path="orgs/:id" element={<OrgPage />} />
+            <Route path="orgs/:id/setup" element={<OrgSetupPage />} />
           <Route path="profile" element={<Navigate to="/you" replace />} />
           <Route path="venues/dashboard" element={<VenueDashboardPage />} />
           <Route path="admin/venues" element={<AdminVenuesPage />} />

@@ -20,7 +20,7 @@ interface PublicOrg {
   takesMembers?: boolean;
 }
 
-const day = (iso: string) => new Date(`${iso}T12:00:00+02:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Lusaka' });
+const day = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 export default function PublicOrgPage() {
   const { id } = useParams();

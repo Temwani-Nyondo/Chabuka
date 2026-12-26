@@ -6,6 +6,9 @@ import { commit } from './lifecycle.js';
 import { notes } from './notes.js';
 import { ageOn, childProfilesAllowed, createChildAccount, isMinor } from './guardians.js';
 import { checkSquadChange } from './seasons.js';
+import { DEFAULT_COUNTRY } from '@chabuka/shared';
+import { placeOf } from './place.js';
+import { requireActiveTeam } from './fees.js';
 
 // Organisations (youth plan, phase 2): schools, clubs, academies (and associations, used in phase 4).
 // Staff: director (everything, including staff), admin (roster and details), coach (teams and squads).
@@ -81,7 +84,7 @@ export async function createOrg(svc: SupabaseClient, userId: string, raw: unknow
   if (await isMinor(svc, userId)) throw new ActionError(403, 'An adult sets up the organisation.');
   const { data, error } = await svc
     .from('organisations')
-    .insert({ kind: input.kind, name: input.name, area: input.area ?? null, city: input.city ?? 'Lusaka', created_by: userId, review_status: 'pending', verified: false })
+    .insert({ kind: input.kind, name: input.name, area: input.area ?? null, city: input.city ?? ((await placeOf(svc, 'profiles', userId)).countryCode === DEFAULT_COUNTRY ? 'Lusaka' : null), created_by: userId, review_status: 'pending', verified: false })
     .select('id')
     .single();
   if (error || !data) throw new ActionError(500, 'Could not create it. Try again.');
@@ -481,6 +484,8 @@ export const createOrgTeamSchema = z.object({
   name: z.string().trim().min(2).max(80),
   sportId: z.string().uuid(),
   categoryLabel: z.string().trim().max(60).optional(),
+  /** A house or class team. */
+  groupId: z.string().uuid().optional(),
 });
 
 export async function createOrgTeam(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -491,6 +496,10 @@ export async function createOrgTeam(svc: SupabaseClient, userId: string, raw: un
     throw new ActionError(403, 'Under-18 teams open once Chabuka has checked your club. You can add adult teams now.');
   }
   const org = await loadOrg(svc, input.orgId);
+  if (input.groupId) {
+    const { data: g } = await svc.from('org_groups').select('id').eq('id', input.groupId).eq('org_id', input.orgId).maybeSingle();
+    if (!g) throw new ActionError(404, 'That group no longer exists.');
+  }
   const { data, error } = await svc
     .from('teams')
     .insert({
@@ -504,6 +513,7 @@ export async function createOrgTeam(svc: SupabaseClient, userId: string, raw: un
       created_by: userId,
       org_id: input.orgId,
       category_label: input.categoryLabel ?? null,
+      ...(input.groupId ? { group_id: input.groupId } : {}),
     })
     .select('id')
     .single();
@@ -536,6 +546,7 @@ export async function setSquad(svc: SupabaseClient, userId: string, raw: unknown
   const add = input.add ?? [];
   // Entered in competitions: an organiser's squad lock, and each competition's rules for the players added.
   await checkSquadChange(svc, input.teamId, add, input.remove ?? []);
+  if (add.length) await requireActiveTeam(svc, input.teamId, 'change its squad');
   if (add.length) {
     const { data } = await svc.from('org_members').select('player_id').eq('org_id', orgId).eq('status', 'active').in('player_id', add);
     const onRoster = new Set(((data ?? []) as { player_id: string }[]).map((m) => m.player_id));

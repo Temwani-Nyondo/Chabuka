@@ -164,7 +164,7 @@ export async function eventPageHtml(svc: SupabaseClient, id: string, fetcher: ty
   const html = await appIndexHtml(fetcher);
   try {
     const c = await loadPublic(svc, id);
-    const when = s(c['starts_on']) ? new Date(`${String(c['starts_on'])}T12:00:00+02:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    const when = s(c['starts_on']) ? new Date(`${String(c['starts_on'])}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
     const where = s(c['location']) ?? s(c['area']) ?? '';
     const cause = s(c['cause_name']);
     const lead = [when, where].filter(Boolean).join(' · ');

@@ -2,15 +2,21 @@ import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Building, Link2, Plus } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import GooglePlacePicker from '../components/GooglePlacePicker';
 import type { GooglePlacePick } from '../components/GooglePlacePicker';
 import { googleMapsKey } from '../lib/googleMaps';
-import { createVenueAction } from '../lib/api';
+import { createVenueAction, runAction } from '../lib/api';
 import { fetchMyVenues } from '../lib/venueBooking';
 import type { MyVenue } from '../lib/venueBooking';
-import { Badge, Button, Card, EmptyState, ErrorNote, ListRow, PageHeader, Sheet, Skeleton } from '../components/ui';
+import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Sheet, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+
+import { DAY_LABELS } from '@chabuka/shared';
+import type { DayKey } from '@chabuka/shared';
+
+const DAYS: DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
 // My venues: every venue you own or help run. Each opens its manage screen (calendar, requests, today, setup, numbers).
 export default function VenueDashboardPage() {
@@ -19,7 +25,8 @@ export default function VenueDashboardPage() {
   const [venues, setVenues] = useState<MyVenue[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [params] = useSearchParams();
+  const [adding, setAdding] = useState(() => params.get('create') === '1');
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -106,7 +113,14 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
   const [sports, setSports] = useState('Football');
   const [facilities, setFacilities] = useState('');
   const [contact, setContact] = useState('');
+  // Asked up front, with nothing filled in: a venue without hours would be offered at any time of day.
+  const [opens, setOpens] = useState('');
+  const [closes, setCloses] = useState('');
+  const [days, setDays] = useState<DayKey[]>([...DAYS]);
   const [busy, setBusy] = useState(false);
+
+  // Midnight as a closing time means the end of the day.
+  const badHours = !!opens && !!closes && closes !== '00:00' && closes <= opens;
 
   const onPlacePick = (pick: GooglePlacePick) => {
     if (pick.areaText) setArea(pick.areaText);
@@ -120,7 +134,7 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
     e.preventDefault();
     setBusy(true);
     try {
-      await createVenueAction(
+      const made = (await createVenueAction(
         {
           name: name.trim(),
           area: area.trim(),
@@ -132,12 +146,21 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
           contact: contact.trim() || undefined,
         },
         token,
-      );
+      )) as { venue?: { id?: string } };
+      const hours = Object.fromEntries(DAYS.map((d) => [d, { open: opens, close: closes, closed: !days.includes(d) }]));
+      let hoursSaved = false;
+      if (made.venue?.id) {
+        hoursSaved = await runAction('set_hours', { venueId: made.venue.id, hours }, token).then(() => true, () => false);
+      }
       setName('');
       setArea('');
       setFacilities('');
       setContact('');
-      onDone('Venue sent for approval. Open it to add your spaces and opening hours while you wait.');
+      onDone(
+        hoursSaved
+          ? 'Venue sent for approval. Open it to add your spaces while you wait.'
+          : 'Venue sent for approval, but the opening hours did not save. Open it and set them before adding spaces.',
+      );
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Could not list the venue.');
     } finally {
@@ -161,6 +184,24 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
             <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} maxLength={80} />
           </Field>
         ) : null}
+        <div className="flex flex-col gap-2 text-[13px] font-semibold">
+          Opening hours
+          <div className="flex items-center gap-2">
+            <input type="time" step={3600} className={`${fieldCls} h-10`} value={opens} onChange={(e) => setOpens(e.target.value)} aria-label="Opens" />
+            <span className="font-normal text-muted">to</span>
+            <input type="time" step={3600} className={`${fieldCls} h-10`} value={closes} onChange={(e) => setCloses(e.target.value)} aria-label="Closes" />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {DAYS.map((d) => (
+              <Chip key={d} on={days.includes(d)} onClick={() => setDays((cur) => (cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d]))}>
+                {DAY_LABELS[d].slice(0, 3)}
+              </Chip>
+            ))}
+          </div>
+          <span className="font-normal text-muted">
+            {badHours ? 'Closing time must be after opening time.' : 'Different times on some days? Change them later in Setup.'}
+          </span>
+        </div>
         <Field label="Sports" hint="Separate with commas">
           <input className={fieldCls} value={sports} onChange={(e) => setSports(e.target.value)} />
         </Field>
@@ -171,7 +212,7 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
           <input className={fieldCls} value={contact} onChange={(e) => setContact(e.target.value)} maxLength={120} />
         </Field>
         <p className="m-0 text-[13px] text-muted">Want players to pay online when they book? Once your venue is approved, you can turn it on in one step from its Setup.</p>
-        <Button type="submit" variant="primary" block disabled={busy || !name.trim() || !area.trim()}>
+        <Button type="submit" variant="primary" block disabled={busy || !name.trim() || !area.trim() || !opens || !closes || badHours || days.length === 0}>
           {busy ? 'Sending…' : 'Send for approval'}
         </Button>
       </form>

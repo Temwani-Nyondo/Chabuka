@@ -1,3 +1,4 @@
+import { placeOf } from './place.js';
 import * as vb from './venueBooking.js';
 import { sendPush } from './push.js';
 import { MoveError, StaleError, change, commit, currentEvent, versionOf } from './lifecycle.js';
@@ -172,6 +173,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from './supabase.js';
 import { guardiansFor, refuseIfMinor } from './guardians.js';
 import { z } from 'zod';
+import { feesFrom, requireActiveTeam } from './fees.js';
 
 export class ActionError extends Error {
   readonly status: number;
@@ -299,7 +301,7 @@ export async function createMatch(
   const count = await joinedCount(db, matchId);
   // A game in a circle is a post in that channel (members are told by their notification level).
   if (input.circleId) {
-    const when = new Date(match.starts_at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' });
+    const when = new Date(match.starts_at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: (await placeOf(privilegedClient(db), 'matches', match.id)).zone });
     await social.autoPost(privilegedClient(db), input.circleId, 'game', { type: 'match', id: matchId }, `New game: ${input.title}, ${when}.`, userId);
   }
   // A public game at a venue: people who follow that venue hear about it (not the organiser).
@@ -438,6 +440,7 @@ export async function postChallenge(
 ): Promise<unknown> {
   const team = await loadTeam(db, input.teamId);
   await requireCaptain(db, team.id, userId);
+  if (feesFrom()) await requireActiveTeam(privilegedClient(db), team.id, 'post a challenge');
   if (new Date(input.windowEnd).getTime() <= new Date(input.windowStart).getTime()) {
     throw new ActionError(400, 'The window must end after it starts.');
   }
@@ -516,6 +519,7 @@ export async function acceptChallenge(
       throw new ActionError(409, 'A team cannot accept its own challenge.');
     }
     await requireCaptain(svc, actingTeamId, userId);
+    await requireActiveTeam(svc, actingTeamId, 'accept a challenge');
     const [home, away] = await Promise.all([loadTeam(svc, challenge.team_id), loadTeam(svc, opponentId)]);
     if (home.sport_id !== away.sport_id) throw new ActionError(409, 'That team plays a different sport.');
     // Taken up part-way through the window: the game starts from now, not in the past.
@@ -1170,7 +1174,7 @@ export async function updateVenueSlot(
     if (input.capacity !== undefined) patch['capacity'] = input.capacity;
     if (input.price !== undefined) {
       patch['price'] = input.price;
-      patch['currency'] = input.price === null ? null : (input.currency ?? slot.currency ?? 'ZMW');
+      patch['currency'] = input.price === null ? null : (input.currency ?? slot.currency ?? (await placeOf(svc, 'venues', slot.venue_id)).currency);
     }
     // People still waiting for an answer asked for the old time: they are moved with the slot, and told.
     const waiting = timeChanged ? await waitingOn(svc, slot.id) : [];
@@ -1696,6 +1700,8 @@ export async function updateProfile(
   if (input.photoUrl !== undefined) patch.photo_url = input.photoUrl;
   if (input.coverUrl !== undefined) patch.cover_url = input.coverUrl;
   if (input.travelKm !== undefined) patch.travel_km = input.travelKm;
+  if (input.countryCode !== undefined) patch.country_code = input.countryCode;
+  if (input.timeZone !== undefined) patch.time_zone = input.timeZone;
   if (input.termsAcceptedAt !== undefined) patch.terms_accepted_at = input.termsAcceptedAt;
   if (Object.keys(patch).length === 0) throw new ActionError(400, 'Nothing to update.');
   const { data, error } = await db
@@ -1984,6 +1990,7 @@ export async function createInviteLink(
   if (input.teamId) {
     await loadTeam(db, input.teamId);
     await requireTeamMember(db, input.teamId, userId);
+    if (feesFrom()) await requireActiveTeam(privilegedClient(db), input.teamId, 'invite people');
   }
   const expires_at =
     input.expiresInHours != null

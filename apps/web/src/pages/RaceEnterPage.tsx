@@ -91,7 +91,7 @@ export default function RaceEnterPage() {
   const needsAgeOk = d?.min_age != null;
   const bands = view.settings.ageGroups ? view.settings.ageBands : [];
   // A birth year already on the profile picks the likely band; they can change it.
-  const guessBand = forMe === 'me' && d && bands.length ? ageGroupFromYear(mine?.birthYear, venueYmd(d.starts_at), bands) : null;
+  const guessBand = forMe === 'me' && d && bands.length ? ageGroupFromYear(mine?.birthYear, venueYmd(d.starts_at, view.race.time_zone ?? undefined), bands) : null;
   const chosenBand = band || guessBand || '';
   // "1:55" = 1 hour 55 minutes.
   const hm = /^(\d{1,2}):([0-5]\d)$/.exec(expected.trim());
@@ -171,7 +171,7 @@ export default function RaceEnterPage() {
         </div>
         {d ? (
           <span className="text-[13px] text-muted">
-            Starts {venueTime(d.starts_at)}
+            Starts {venueTime(d.starts_at, view.race.time_zone ?? undefined)}
             {d.cutoff_minutes ? `, cut-off ${formatDuration(d.cutoff_minutes * 60)}` : ''}
             {d.min_age ? `, ${d.min_age}+ on race day` : ''}
           </span>

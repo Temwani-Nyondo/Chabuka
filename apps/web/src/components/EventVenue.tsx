@@ -4,6 +4,7 @@ import { fetchSpaces } from '../lib/venueBooking';
 import type { SpacesResult } from '../lib/venueBooking';
 import { Badge, Button, Chip, ErrorNote, Section } from './ui';
 import { fieldCls } from './CompetitionForms';
+import { myZone } from '../lib/place';
 
 // Organiser: book the venue's pitches or courts for every day of the event in one go. Each booking follows the venue's
 // own rules (hours, closures, its approval, and WaitApp payment for a linked venue).
@@ -33,7 +34,7 @@ function daysBetween(start: string, end: string | null): string[] {
   return out;
 }
 
-const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' });
+const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: myZone() });
 
 export default function EventVenue({ token, competitionId, venueId, venueName, startsOn, endsOn }: { token: string; competitionId: string; venueId: string | null; venueName: string | null; startsOn: string; endsOn: string | null }) {
   const [spaces, setSpaces] = useState<SpacesResult | null>(null);
@@ -102,7 +103,7 @@ export default function EventVenue({ token, competitionId, venueId, venueName, s
         <div className="mb-3 flex flex-wrap gap-2">
           {daysBetween(startsOn, endsOn).map((d) => (
             <Chip key={d} on={days.includes(d)} onClick={() => setDays((l) => (l.includes(d) ? l.filter((x) => x !== d) : [...l, d]))}>
-              {new Date(`${d}T12:00:00+02:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}
+              {new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })}
             </Chip>
           ))}
         </div>

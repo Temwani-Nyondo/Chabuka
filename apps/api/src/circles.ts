@@ -1,3 +1,4 @@
+import { placeOf } from './place.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError, joinCircle, notifyUsers } from './actions.js';
@@ -219,7 +220,7 @@ export async function publishGameToCircle(svc: SupabaseClient, userId: string, r
   if (m.circle_id === circle.id) return { state: 'already' };
   if (m.circle_id) throw new ActionError(409, 'This game is already in another circle.');
   await svc.from('matches').update({ circle_id: circle.id }).eq('id', m.id);
-  const when = new Date(m.starts_at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' });
+  const when = new Date(m.starts_at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: (await placeOf(svc, 'matches', m.id)).zone });
   await autoPost(svc, circle.id, m.status === 'finished' ? 'result' : 'game', { type: 'match', id: m.id }, m.status === 'finished' ? `Result: ${m.title}.` : `New game: ${m.title}, ${when}.`, userId);
   return { state: 'published' };
 }

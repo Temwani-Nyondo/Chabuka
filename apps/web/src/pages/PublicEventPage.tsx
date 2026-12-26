@@ -8,6 +8,7 @@ import { Badge, ButtonLink, Button, Card, Crest, EmptyState, Section, Segmented,
 import { FundraisingProgress } from '../components/Fundraising';
 import { SponsorThisEvent } from '../components/Sponsorship';
 import type { FundraisingSummary } from '../components/Fundraising';
+import { myZone } from '../lib/place';
 
 // Public event page (/e/:id): anyone with the link follows a tournament or league without signing in. The organiser
 // shares this page. Team names only, never players or contacts.
@@ -44,8 +45,8 @@ const STATUS: Record<string, { label: string; tone: 'brand' | 'live' | 'muted' |
   cancelled: { label: 'Cancelled', tone: 'muted' },
 };
 
-const day = (iso: string) => new Date(iso.length <= 10 ? `${iso}T12:00:00+02:00` : iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Africa/Lusaka' });
-const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' });
+const day = (iso: string) => new Date(iso.length <= 10 ? `${iso}T12:00:00Z` : iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: iso.length <= 10 ? 'UTC' : myZone() });
+const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: myZone() });
 
 const PUBLIC_HEAD: Record<StandingsColumn, (p: StandingsProfile) => string> = {
   played: () => 'P', won: () => 'W', drawn: () => 'D', lost: () => 'L', for: (p) => p.heads.for, against: (p) => p.heads.against, diff: (p) => p.heads.diff, points: () => 'Pts',

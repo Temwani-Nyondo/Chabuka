@@ -5,6 +5,7 @@ import { unregisterPush } from '../native/push';
 import type { ReactNode } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { profileSchema } from '@chabuka/shared';
+import { setMyPlace } from '../lib/place';
 import type { Profile } from '@chabuka/shared';
 import { supabase } from '../lib/supabase';
 
@@ -41,6 +42,7 @@ async function fetchProfile(userId: string): Promise<{ profile: Profile | null; 
     const parsed = profileSchema.safeParse(data);
     if (parsed.success) profile = parsed.data;
   }
+  setMyPlace(profile?.country_code, profile?.time_zone);
   const { count } = await supabase
     .from('user_sports')
     .select('sport_id', { count: 'exact', head: true })
@@ -75,6 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setProfile(p);
         setSportsCount(n);
       } else {
+        setMyPlace();
         setProfile(null);
         setSportsCount(0);
       }

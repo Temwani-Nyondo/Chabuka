@@ -177,7 +177,7 @@ function Overview({ view }: { view: RaceView }) {
                       ? 'Waiting for payment on WaitApp'
                       : e.status === 'refunded'
                         ? 'Refunded'
-                        : [e.bib ? `Bib ${e.bib}` : null, e.wave ? `Wave ${e.wave}` : null, d ? `Start ${venueTime(d.starts_at)}` : null, e.result && d?.results_published ? `Finished ${formatDuration(secs)}` : null]
+                        : [e.bib ? `Bib ${e.bib}` : null, e.wave ? `Wave ${e.wave}` : null, d ? `Start ${venueTime(d.starts_at, view.race.time_zone ?? undefined)}` : null, e.result && d?.results_published ? `Finished ${formatDuration(secs)}` : null]
                             .filter(Boolean)
                             .join(' · ')
                   }
@@ -202,7 +202,7 @@ function Overview({ view }: { view: RaceView }) {
                   <div>
                     <p className="m-0 text-[18px] font-bold">{d.name}</p>
                     <p className="m-0 text-[13px] text-muted">
-                      {Number(d.distance_km).toFixed(d.distance_km % 1 ? 1 : 0)} km{d.laps > 1 ? `, ${d.laps} laps` : ''} · start {venueTime(d.starts_at)}
+                      {Number(d.distance_km).toFixed(d.distance_km % 1 ? 1 : 0)} km{d.laps > 1 ? `, ${d.laps} laps` : ''} · start {venueTime(d.starts_at, view.race.time_zone ?? undefined)}
                       {d.cutoff_minutes ? ` · cut-off ${formatDuration(d.cutoff_minutes * 60)}` : ''}
                     </p>
                   </div>
@@ -581,7 +581,7 @@ function RaceDay({ view, token, act }: { view: RaceView; token: string; act: Act
             {d.results_published ? <Badge tone="brand">Results published</Badge> : d.gun_started_at ? <Badge tone="live">Running</Badge> : <Badge tone="muted">Not started</Badge>}
           </div>
           <span className="text-[13px] text-muted">
-            {d.gun_started_at ? `Started ${venueYmd(d.gun_started_at)} ${new Date(d.gun_started_at).toLocaleTimeString()}` : `Planned start ${venueTime(d.starts_at)}`} · {d.entered} confirmed
+            {d.gun_started_at ? `Started ${venueYmd(d.gun_started_at, view.race.time_zone ?? undefined)} ${venueTime(d.gun_started_at, view.race.time_zone ?? undefined)}` : `Planned start ${venueTime(d.starts_at, view.race.time_zone ?? undefined)}`} · {d.entered} confirmed
           </span>
           {finishRole ? (
             <div className="flex flex-wrap gap-2">

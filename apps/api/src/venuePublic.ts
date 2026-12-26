@@ -13,6 +13,9 @@ import {
   venueInstant,
   venueTime,
   venueYmd,
+  zoneOr,
+  DEFAULT_COUNTRY,
+  DEFAULT_ZONE,
   type DayLoad,
   type DaySlot,
   type UnitBooking,
@@ -103,7 +106,7 @@ export async function publicVenue(svc: SupabaseClient, venueId: string, deps: De
   const { data: closures } = isLinked(venue)
     ? { data: null }
     : await svc.from('venue_closures').select('id,space_id,starts_at,ends_at,reason').eq('venue_id', venueId).gt('ends_at', now.toISOString()).order('starts_at').limit(20);
-  const linkedClosures = isLinked(venue) ? (await cachedCalendar(svc, venue, venueYmd(now), 31, deps).catch(() => null))?.closures : null;
+  const linkedClosures = isLinked(venue) ? (await cachedCalendar(svc, venue, venueYmd(now, zoneOr(venue.time_zone)), 31, deps).catch(() => null))?.closures : null;
   return {
     venue: {
       id: info.id,
@@ -117,6 +120,8 @@ export async function publicVenue(svc: SupabaseClient, venueId: string, deps: De
       contact: info.contact,
       photos: info.photos ?? [],
       claimed: !!info.owner_id,
+      timeZone: zoneOr(venue.time_zone),
+      countryCode: venue.country_code ?? DEFAULT_COUNTRY,
     },
     linked: isLinked(venue),
     hours: (listed?.hours ?? venue.opening_hours ?? {}) as WeeklyHours,
@@ -130,7 +135,7 @@ export async function publicVenue(svc: SupabaseClient, venueId: string, deps: De
 }
 
 /** Every slot of one space on one day, whatever way the space is sold. */
-export function spaceDay(space: SpaceView, date: string, hours: WeeklyHours, bookings: CalBooking[], closures: ClosureView[], now: Date): PublicSlot[] {
+export function spaceDay(space: SpaceView, date: string, hours: WeeklyHours, bookings: CalBooking[], closures: ClosureView[], now: Date, zone: string = DEFAULT_ZONE): PublicSlot[] {
   const window = openWindowFor(date, hours);
   if (!window) return [];
   const units = unitIdsFor(space.unit_count);
@@ -141,15 +146,15 @@ export function spaceDay(space: SpaceView, date: string, hours: WeeklyHours, boo
     const tee = space.tee;
     const out: PublicSlot[] = [];
     for (let min = window.open; min <= window.close && min < 1440; min += tee.intervalMin) {
-      const startsAt = new Date(venueInstant(date).getTime() + min * 60_000).toISOString();
+      const startsAt = new Date(venueInstant(date, '00:00', zone).getTime() + min * 60_000).toISOString();
       const endsAt = new Date(new Date(startsAt).getTime() + tee.intervalMin * 60_000).toISOString();
       const closure = mine.find((c) => overlaps(c.startsAt, c.endsAt, startsAt, endsAt));
       const taken = held.filter((b) => new Date(b.startsAt).getTime() === new Date(startsAt).getTime()).reduce((n, b) => n + (b.players ?? 1), 0);
       const left = closure ? 0 : Math.max(0, tee.playersPerSlot - taken);
       const state = new Date(startsAt).getTime() <= now.getTime() ? 'past' : closure ? 'closed' : left === 0 ? 'booked' : left === 1 ? 'last' : 'free';
       out.push({
-        key: `tee@${venueTime(startsAt)}`, sessionId: 'tee', name: 'Tee time', minutes: tee.intervalMin, price: tee.pricePerPlayer ?? null,
-        start: venueTime(startsAt), end: venueTime(endsAt), startsAt, endsAt, units: tee.playersPerSlot, unitsFree: left, state, reason: closure?.reason ?? null,
+        key: `tee@${venueTime(startsAt, zone)}`, sessionId: 'tee', name: 'Tee time', minutes: tee.intervalMin, price: tee.pricePerPlayer ?? null,
+        start: venueTime(startsAt, zone), end: venueTime(endsAt, zone), startsAt, endsAt, units: tee.playersPerSlot, unitsFree: left, state, reason: closure?.reason ?? null,
       });
     }
     return out;
@@ -167,13 +172,14 @@ export function spaceDay(space: SpaceView, date: string, hours: WeeklyHours, boo
     now,
     minNoticeMin: space.min_notice_min,
     maxDaysAhead: space.max_days_ahead,
+    timeZone: zone,
   });
   if (typed) return slots;
   // By the hour: how many hours one unit stays free from each start.
   const soonest = new Date(now.getTime() + space.min_notice_min * 60_000);
-  const runs = beyondDaysAhead(date, space.max_days_ahead, now)
+  const runs = beyondDaysAhead(date, space.max_days_ahead, now, zone)
     ? []
-    : computeSpaceSlots({ date, window, unitIds: units, bookings: [...taken, ...closuresAsBookings(closures, space.id, units)], now: soonest });
+    : computeSpaceSlots({ date, window, unitIds: units, bookings: [...taken, ...closuresAsBookings(closures, space.id, units)], now: soonest, timeZone: zone });
   const longest = new Map(runs.map((r) => [r.start, r.maxHours]));
   return slots.map((s) => ({ ...s, name: '', maxHours: longest.get(s.start) ?? 0 }));
 }
@@ -210,7 +216,7 @@ export async function publicCalendar(svc: SupabaseClient, venueId: string, space
   const out: PublicDay[] = [];
   for (let i = 0; i < span; i += 1) {
     const date = addDaysYmd(from, i);
-    const slots = spaceDay(space, date, cal.hours, cal.bookings, cal.closures, now).map((slot) => {
+    const slots = spaceDay(space, date, cal.hours, cal.bookings, cal.closures, now, zoneOr(venue.time_zone)).map((slot) => {
       const touching = here.filter((b) => overlaps(b.startsAt, b.endsAt, slot.startsAt, slot.endsAt));
       const game = touching.map((b) => (b.matchId ? games.get(b.matchId) : undefined)).find(Boolean);
       return {
@@ -221,5 +227,5 @@ export async function publicCalendar(svc: SupabaseClient, venueId: string, space
     });
     out.push({ date, closed: openWindowFor(date, cal.hours) === null, load: dayLoad(slots), slots });
   }
-  return { spaceId: space.id, today: venueYmd(now), days: out };
+  return { spaceId: space.id, today: venueYmd(now, zoneOr(venue.time_zone)), timeZone: zoneOr(venue.time_zone), days: out };
 }

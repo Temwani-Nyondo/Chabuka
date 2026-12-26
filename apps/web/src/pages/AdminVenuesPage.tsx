@@ -4,6 +4,8 @@ import { useAuth } from '../auth/AuthContext';
 import AdminCreators from '../components/AdminCreators';
 import AdminClaims from '../components/AdminClaims';
 import AdminSchools from '../components/AdminSchools';
+import AdminFees from '../components/AdminFees';
+import AdminMerges from '../components/AdminMerges';
 import AdminPeople from '../components/AdminPeople';
 import AdminPartners from '../components/AdminPartners';
 import EmptyState from '../components/EmptyState';
@@ -102,6 +104,8 @@ export default function AdminVenuesPage() {
           </button>
         ))}
       </div>
+      {view === 'claims' && token ? <AdminMerges /> : null}
+      {view === 'claims' && token ? <AdminFees /> : null}
       {view === 'schools' && token ? <AdminSchools token={token} /> : view === 'partners' && token ? <AdminPartners token={token} /> : view === 'admins' && token && isSuper ? <AdminPeople token={token} /> : view === 'creators' && token ? <AdminCreators token={token} /> : view === 'claims' || view === 'add' ? <AdminClaims token={token} view={view} /> : null}
       <div className="chips" role="tablist" aria-label="Venue status" hidden={view !== 'venues'}>
         {(['pending', 'approved', 'rejected'] as Tab[]).map((t) => (

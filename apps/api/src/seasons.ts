@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { createCompetitionV2Schema, leagueTable } from '@chabuka/shared';
+import { createCompetitionV2Schema, currencyFor, leagueTable } from '@chabuka/shared';
 import type { ScoredFixture } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
 import { adjustmentsOf, createCompetitionV2, leagueRole } from './competitions.js';
@@ -168,8 +168,9 @@ export async function updateSeason(svc: SupabaseClient, userId: string, raw: unk
 
 /** Open seasons anyone can browse (schools looking for leagues to join). */
 export async function listSeasons(svc: SupabaseClient) {
-  const { data } = await svc.from('seasons').select('id,org_id,name,starts_on,ends_on,registration_fee,member_kinds,status').eq('status', 'open').order('starts_on', { ascending: false }).limit(50);
-  const rows = (data ?? []) as { id: string; org_id: string; name: string; starts_on: string | null; ends_on: string | null; registration_fee: number | string; member_kinds: string[] }[];
+  const { data } = await svc.from('seasons').select('id,org_id,name,starts_on,ends_on,registration_fee,member_kinds,status,between_units').eq('status', 'open').order('starts_on', { ascending: false }).limit(50);
+  // One school's own house events are its business: they are not something others can register for.
+  const rows = ((data ?? []) as { id: string; org_id: string; name: string; starts_on: string | null; ends_on: string | null; registration_fee: number | string; member_kinds: string[]; between_units?: string | null }[]).filter((r) => r.between_units !== 'houses');
   const { data: orgs } = rows.length ? await svc.from('organisations').select('id,name').in('id', [...new Set(rows.map((r) => r.org_id))]) : { data: [] };
   const orgName = new Map(((orgs ?? []) as { id: string; name: string }[]).map((o) => [o.id, o.name]));
   return { seasons: rows.map((r) => ({ id: r.id, name: r.name, runBy: orgName.get(r.org_id) ?? '', startsOn: r.starts_on, endsOn: r.ends_on, fee: Number(r.registration_fee), memberKinds: r.member_kinds })) };
@@ -207,11 +208,13 @@ export async function seasonView(svc: SupabaseClient, userId: string, seasonId: 
   return {
     id: s.id,
     name: s.name,
+    // Set for a school activity (activities.ts), which has its own events and tables.
+    kind: (s as { kind?: string | null }).kind ?? null,
     status: s.status,
     startsOn: s.starts_on,
     endsOn: s.ends_on,
     fee: Number(s.registration_fee),
-    feeCurrency: (s as { fee_currency?: string | null }).fee_currency ?? 'ZMW',
+    feeCurrency: (s as { fee_currency?: string | null }).fee_currency ?? currencyFor((s as { country_code?: string | null }).country_code),
     requiresApproval: s.requires_approval,
     memberKinds: s.member_kinds,
     transfers: s.transfers,
@@ -226,7 +229,7 @@ export async function seasonView(svc: SupabaseClient, userId: string, seasonId: 
       .map((e) => ({ competitionId: e.competition_id, competition: compRows.find((c) => c.id === e.competition_id)?.name ?? '', teamId: e.team_id, team: teamName.get(e.team_id) ?? '', feeStatus: e.fee_status ?? 'none' })),
     competitions: ((comps ?? []) as { id: string; name: string; status: string; period_id: string | null; zone_id: string | null; level_label: string | null; starts_on: string; rules: CompetitionRules | null; progression: unknown; team_entry_fee?: number | string | null; waitapp_checkout_url?: string | null; fee_currency?: string | null }[]).map((c) => ({
       teamEntryFee: Number(c.team_entry_fee ?? 0),
-      feeCurrency: c.fee_currency ?? 'ZMW',
+      feeCurrency: c.fee_currency ?? currencyFor((s as { country_code?: string | null }).country_code),
       paymentsOpen: !!c.waitapp_checkout_url,
       id: c.id,
       name: c.name,

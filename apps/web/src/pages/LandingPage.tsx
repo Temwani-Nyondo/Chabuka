@@ -6,6 +6,8 @@ import { Badge, Button, ButtonLink, Meter, Sheet, Wordmark, cx } from '../compon
 import { sportBackdrop, sportLabel } from '../components/GameCard';
 import { useTheme } from '../lib/theme';
 import { API_BASE } from '../lib/api';
+import { stashIntent } from '../lib/intent';
+import type { Intent } from '../lib/intent';
 
 // Live data: upcoming open games and approved venues from the public landing
 // endpoint. A signed-out visitor sees no personal data, only game and venue
@@ -40,12 +42,12 @@ const STEPS = [
   { icon: Navigation, title: 'Show up and play', body: 'Directions, kick-off time and the live score in one place.' },
 ];
 
-const ORGANISERS = [
+const ORGANISERS: { icon: typeof Shield; title: string; body: string; start?: { intent: Intent; label: string } }[] = [
   { icon: Shield, title: 'Run your team', body: 'Squad, captains, availability for every fixture and your lineup on the pitch.' },
-  { icon: Trophy, title: 'Run a league', body: 'Add teams yourself or invite captains on WhatsApp. Fixtures, confirmed results and a live table.' },
-  { icon: GraduationCap, title: 'Clubs and schools', body: 'Your teams, coaches and players in one place. Share one link in the club WhatsApp group; schools add pupils with parent links.' },
+  { icon: Trophy, title: 'Run a league', body: 'Add teams yourself or invite captains on WhatsApp. Fixtures, confirmed results and a live table.', start: { intent: 'league', label: 'Start a league' } },
+  { icon: GraduationCap, title: 'Clubs and schools', body: 'Your teams, coaches and players in one place. Share one link in the club WhatsApp group; schools add pupils with parent links.', start: { intent: 'school', label: 'Add your school or club' } },
   { icon: Timer, title: 'Officiate', body: 'A shared match clock, score and cards that everyone can follow live.' },
-  { icon: Building, title: 'List a venue', body: 'Publish slots, take booking requests and check players in.' },
+  { icon: Building, title: 'List a venue', body: 'Publish slots, take booking requests and check players in.', start: { intent: 'venue', label: 'List your venue' } },
 ];
 
 const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
@@ -89,6 +91,12 @@ export default function LandingPage() {
     });
   }, [games, sport, query]);
 
+  // The general buttons forget an earlier "list your venue" tap, so the first screen asks.
+  const signUp = (intent: Intent | null = null) => {
+    stashIntent(intent);
+    setAuthMode('signup');
+  };
+
   const pickSport = (name: string) => {
     setSport(name);
     document.getElementById('games')?.scrollIntoView({ behavior: 'smooth' });
@@ -118,7 +126,7 @@ export default function LandingPage() {
             <ButtonLink to="/login" variant="ghost" size="sm">
               Log in
             </ButtonLink>
-            <Button variant="primary" size="sm" onClick={() => setAuthMode('signup')}>
+            <Button variant="primary" size="sm" onClick={() => signUp()}>
               Sign up
             </Button>
           </div>
@@ -228,7 +236,7 @@ export default function LandingPage() {
                       <Meter value={g.spotsTaken} max={g.capacity} />
                     </div>
                     <div className="mt-auto flex gap-2 pt-1">
-                      <Button variant="primary" size="sm" onClick={() => setAuthMode('signup')}>
+                      <Button variant="primary" size="sm" onClick={() => signUp()}>
                         Join
                       </Button>
                       {g.lat != null && g.lng != null ? (
@@ -275,6 +283,11 @@ export default function LandingPage() {
                 <o.icon size={22} className="text-brand-text" />
                 <strong className="text-[16px]">{o.title}</strong>
                 <span className="text-[14px] text-muted">{o.body}</span>
+                {o.start ? (
+                  <Button size="sm" className="mt-auto self-start" onClick={() => signUp(o.start!.intent)}>
+                    {o.start.label}
+                  </Button>
+                ) : null}
               </div>
             ))}
           </div>
@@ -308,7 +321,7 @@ export default function LandingPage() {
             <div className="relative flex flex-col items-start gap-3 p-8 text-white sm:p-12">
               <h2 className="m-0 max-w-[20ch] text-[28px] font-extrabold leading-tight tracking-[-0.02em] text-white">Your next game is already on</h2>
               <p className="m-0 text-white/85">Join a side, book a court, or ask Gaffer to sort it.</p>
-              <Button variant="primary" size="lg" onClick={() => setAuthMode('signup')}>
+              <Button variant="primary" size="lg" onClick={() => signUp()}>
                 Sign up free
               </Button>
             </div>

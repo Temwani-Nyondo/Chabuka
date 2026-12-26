@@ -86,7 +86,7 @@ export default function GuestBookingPage() {
             view.bookings.map((b) => (
               <Card key={b.id} className="flex flex-col gap-3 p-4">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-[14px] font-bold">{longDay(venueYmd(b.startsAt))}, {venueTime(b.startsAt)} to {venueTime(b.endsAt)}</span>
+                  <span className="text-[14px] font-bold">{longDay(venueYmd(b.startsAt, view.timeZone))}, {venueTime(b.startsAt, view.timeZone)} to {venueTime(b.endsAt, view.timeZone)}</span>
                   <Badge tone={STATUS[b.status]?.tone ?? 'muted'}>{STATUS[b.status]?.label ?? b.status}</Badge>
                 </div>
                 {b.payLine ? <p className="m-0 text-[13px] text-muted">{b.payLine}</p> : null}

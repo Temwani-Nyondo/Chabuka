@@ -424,3 +424,16 @@ describe('following', () => {
     expect(sent.some((s) => s.type === 'result_posted')).toBe(false);
   });
 });
+
+describe('finding your team', () => {
+  it('says which teams are waiting for a captain and which you are already in', async () => {
+    const w = world();
+    const l = await league(w);
+    claim(w, l.team('Kabwata FC'), CAPTAIN);
+    const found = async (q: string, who = CAPTAIN) => (await T.findTeams(w.client, who, q)).teams.map((x) => [x.name, x.unclaimed, x.member]);
+    expect(await found('matero')).toEqual([['Matero United', true, false]]);
+    expect((await found('kabwata'))[0]?.[2]).toBe(true);
+    expect(await found('m')).toEqual([]);
+    expect(await found('%%')).toEqual([]);
+  });
+});

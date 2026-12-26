@@ -56,19 +56,19 @@ export default function VenueCalendar({
 }) {
   const spaces = cal.spaces.filter((s) => s.active);
   const days = Array.from({ length: 7 }, (_, i) => addDaysYmd(from, i));
-  const today = venueYmd(new Date());
+  const today = venueYmd(new Date(), cal.timeZone);
 
   const perDay = useMemo(() => {
     const m = new Map<string, { booked: number; requested: number }>();
     for (const b of cal.bookings) {
-      const d = venueYmd(b.startsAt);
+      const d = venueYmd(b.startsAt, cal.timeZone);
       const cur = m.get(d) ?? { booked: 0, requested: 0 };
       if (b.status === 'confirmed') cur.booked += 1;
       if (b.status === 'requested') cur.requested += 1;
       m.set(d, cur);
     }
     return m;
-  }, [cal.bookings]);
+  }, [cal.bookings, cal.timeZone]);
 
   // One hour range for every space on the day, so rows line up.
   const window = openWindowFor(date, cal.hours);
@@ -78,6 +78,7 @@ export default function VenueCalendar({
     space: s,
     cells: hourCells({
       date,
+      timeZone: cal.timeZone,
       hours: cal.hours,
       spaceId: s.id,
       unitCount: s.unit_count,

@@ -164,7 +164,7 @@ export async function draftMatchReport(svc: SupabaseClient, userId: string, raw:
       {
         role: 'system',
         content:
-          'You write short, warm match reports for community sport in Zambia. 60 to 90 words, plain British English, no emojis, no hashtags, no headline. Use only the facts given: never invent scorers, minutes, crowd size or quotes. If there is a cause, end with one sentence that links the day to it.',
+          'You write short, warm match reports for community sport. 60 to 90 words, plain British English, no emojis, no hashtags, no headline. Use only the facts given: never invent scorers, minutes, crowd size or quotes. If there is a cause, end with one sentence that links the day to it.',
       },
       { role: 'user', content: facts },
     ],

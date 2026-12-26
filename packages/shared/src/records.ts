@@ -1,3 +1,4 @@
+import { dayIn, DEFAULT_ZONE, instantIn } from './places.js';
 import { z } from 'zod';
 
 // --- Phase 6: records, team ratings, matchmaking, Free tonight ---------------------------------
@@ -309,11 +310,10 @@ export function gameScore(input: { sportMatch: boolean; levelMatch: boolean | nu
 
 // --- Free tonight -----------------------------------------------------------------------------
 
-/** Midnight at the end of today in Lusaka (UTC+2, no daylight saving). */
-export function endOfTonightLusaka(now = new Date()): string {
-  const local = new Date(now.getTime() + 2 * 3_600_000);
-  const midnightLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + 1);
-  return new Date(midnightLocal - 2 * 3_600_000).toISOString();
+/** Midnight at the end of today where the player is. */
+export function endOfTonight(now = new Date(), zone: string = DEFAULT_ZONE): string {
+  const [y, m, d] = dayIn(now, zone).split('-').map(Number) as [number, number, number];
+  return instantIn(new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10), '00:00', zone).toISOString();
 }
 
 export const freeTonightSchema = z.object({

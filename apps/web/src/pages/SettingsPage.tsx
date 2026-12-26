@@ -25,6 +25,8 @@ import MySportsEditor from '../components/MySportsEditor';
 import PhoneNotifications from '../components/PhoneNotifications';
 import { isNativeApp } from '../native/platform';
 import { Avatar, Button, Card, Chip, ErrorNote, PageHeader, Segmented, cx } from '../components/ui';
+import PlaceFields from '../components/PlaceFields';
+import { myCountry, myZone } from '../lib/place';
 
 // Plain words for the stored game-type values.
 const GAME_TYPE_WORDS: Record<(typeof GAME_TYPES)[number], string> = {
@@ -89,6 +91,10 @@ export default function SettingsPage() {
   // Profile basics
   const [name, setName] = useState(profile?.name ?? '');
   const [area, setArea] = useState(profile?.area ?? '');
+  const [place, setPlace] = useState(() => ({ country: myCountry().code, zone: myZone() }));
+  useEffect(() => {
+    setPlace({ country: myCountry().code, zone: myZone() });
+  }, [profile?.country_code, profile?.time_zone]);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
   const [imgBusy, setImgBusy] = useState(false);
@@ -103,7 +109,7 @@ export default function SettingsPage() {
     setProfileBusy(true);
     setProfileMsg(null);
     try {
-      await runAction('update_profile', { name: name.trim(), area: area.trim() }, token);
+      await runAction('update_profile', { name: name.trim(), area: area.trim(), countryCode: place.country, timeZone: place.zone }, token);
       await refreshProfile();
       setProfileMsg('Saved');
     } catch (err) {
@@ -291,6 +297,7 @@ export default function SettingsPage() {
             Area
             <input className={fieldCls} value={area} maxLength={80} required onChange={(e) => setArea(e.target.value)} placeholder="Woodlands" />
           </label>
+          <PlaceFields className="flex flex-col gap-1.5 text-[13px] font-semibold" country={place.country} zone={place.zone} onChange={(country, zone) => setPlace({ country, zone })} />
           <div className="flex items-center gap-3">
             <Button type="submit" variant="primary" disabled={profileBusy}>
               {profileBusy ? 'Saving…' : 'Save'}

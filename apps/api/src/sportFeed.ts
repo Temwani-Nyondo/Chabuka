@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { distanceKm } from '@chabuka/shared';
+import { currencyFor, distanceKm } from '@chabuka/shared';
 
 // The public sport feed WaitApp's Discover reads (Activities tab: one card per sport, then that sport's page). Like the
 // landing page read (landing.ts): service client, trimmed here, and never a person's name or id. Only things anyone may
@@ -157,7 +157,7 @@ export async function readSportFeed(
   // --- Events: tournaments and leagues taking entries, races with entries open (events are always public). ---
   let cq = svc
     .from('competitions')
-    .select('id,name,kind,sport_id,starts_on,status,area,location,banner_url,max_entries,waitapp_checkout_url,golf_settings,pool_settings,category,fee_currency')
+    .select('id,name,kind,sport_id,starts_on,status,area,location,banner_url,max_entries,waitapp_checkout_url,golf_settings,pool_settings,category,fee_currency,country_code')
     .eq('status', 'registration')
     .lte('starts_on', until.slice(0, 10))
     .gte('starts_on', now.toISOString().slice(0, 10));
@@ -171,6 +171,7 @@ export async function readSportFeed(
     pool_settings?: { entryFee?: number; startsAt?: string; fieldLimit?: number; game?: string; play?: string; raceTo?: number; prizes?: string; adultsOnly?: boolean } | null;
     category?: string | null;
     fee_currency?: string | null;
+    country_code?: string | null;
   }[]);
   const raceIds = comps.filter((c) => c.kind === 'race').map((c) => c.id);
   const raceMeta = new Map<string, { starts: string | null; min: number | null; max: number; currency: string | null; ages: string[] }>();
@@ -254,7 +255,7 @@ export async function readSportFeed(
         lat: null,
         lng: null,
         startsAt: ps.startsAt ?? `${c.starts_on}T00:00:00.000Z`,
-        priceLabel: fee > 0 ? money(fee, c.fee_currency ?? 'ZMW') : 'Free entry',
+        priceLabel: fee > 0 ? money(fee, c.fee_currency ?? currencyFor(c.country_code)) : 'Free entry',
         spotsLeft: Math.max(0, (ps.fieldLimit ?? c.max_entries) - (poolEntered.get(c.id) ?? 0)),
         image: c.banner_url,
         chabukaUrl: `${base}/pool/${c.id}`,

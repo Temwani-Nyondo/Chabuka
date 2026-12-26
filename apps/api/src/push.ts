@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { GoogleAuth } from 'google-auth-library';
-import { describeNote, setNoteTimeZone } from '@chabuka/shared';
+import { describeNote, setNoteTimeZone, zoneOr } from '@chabuka/shared';
 import { z } from 'zod';
 import { ActionError } from './actions.js';
 
@@ -139,7 +139,7 @@ export async function sendPush(svc: SupabaseClient, rows: PushRow[], deps: PushD
     const ids = [...new Set(wanted.map((r) => r.user_id))];
     const [{ data: tokens }, { data: prefs }] = await Promise.all([
       svc.from('device_tokens').select('token,user_id').in('user_id', ids),
-      svc.from('profiles').select('id,push_enabled').in('id', ids),
+      svc.from('profiles').select('id,push_enabled,time_zone').in('id', ids),
     ]);
     const off = new Set(((prefs ?? []) as { id: string; push_enabled: boolean | null }[]).filter((p) => p.push_enabled === false).map((p) => p.id));
     const byUser = new Map<string, string[]>();
@@ -148,12 +148,14 @@ export async function sendPush(svc: SupabaseClient, rows: PushRow[], deps: PushD
       byUser.set(t.user_id, [...(byUser.get(t.user_id) ?? []), t.token]);
     }
     const send = deps.send ?? fcmSend;
-    setNoteTimeZone('Africa/Lusaka');
+    const zones = new Map(((prefs ?? []) as { id: string; time_zone?: string | null }[]).map((p) => [p.id, zoneOr(p.time_zone)]));
     let sent = 0;
     const dead: string[] = [];
     for (const r of wanted) {
       const devices = byUser.get(r.user_id);
       if (!devices?.length) continue;
+      // Times in a note read on the reader's own clock.
+      setNoteTimeZone(zones.get(r.user_id) ?? zoneOr(null));
       const d = describeNote({ id: '', type: r.type, payload: r.payload, created_at: new Date().toISOString(), read_at: null });
       for (const token of devices) {
         const out = await send(token, { title: d.title, body: d.body, link: d.href, type: r.type }).catch(() => 'failed' as const);

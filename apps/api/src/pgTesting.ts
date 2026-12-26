@@ -129,6 +129,10 @@ class PgQuery implements PromiseLike<Answer> {
     this.conds.push(`t.${ident(c)} in (select (jsonb_populate_record(null::${ident(this.table)}, jsonb_build_object(${this.p(c)}::text, x))).${ident(c)} from jsonb_array_elements(${this.p(JSON.stringify(vals))}::jsonb) x)`);
     return this;
   }
+  ilike(c: string, pattern: string): this {
+    this.conds.push(`t.${ident(c)} ilike ${this.p(pattern)}`);
+    return this;
+  }
   order(c: string, o?: { ascending?: boolean }): this {
     this.sort.push(`t.${ident(c)} ${o?.ascending === false ? 'desc' : 'asc'}`);
     return this;
@@ -205,7 +209,7 @@ export function pgClient(db: PGlite) {
       try {
         const { rows } = await db.query<Json>(
           `select ${name === 'claim_event' ? 'to_jsonb(f)' : 'f'} r from ${ident(name)}(${keys.map((k, i) => `${ident(k)} => $${i + 1}`).join(', ')}) f`,
-          keys.map((k) => (typeof args[k] === 'object' ? JSON.stringify(args[k]) : args[k])),
+          keys.map((k) => (typeof args[k] === 'object' && args[k] !== null ? JSON.stringify(args[k]) : args[k])),
         );
         const out = rows.map((r) => r['r']);
         return { data: name === 'claim_event' ? out : out[0], count: null, error: null };

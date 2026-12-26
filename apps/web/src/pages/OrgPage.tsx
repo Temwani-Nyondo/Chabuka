@@ -1,4 +1,6 @@
 import { useDataChanged } from '../lib/dataChanged';
+import OrgHome from '../components/org/OrgHome';
+import OrgGroups from '../components/org/OrgGroups';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Check, Copy, Download, Plus, Upload, UserPlus } from 'lucide-react';
@@ -8,16 +10,19 @@ import { fetchSports } from '../lib/matches';
 import { saveFile } from '../lib/saveFile';
 import * as api from '../lib/orgs';
 import type { OrgTeam, OrgView, RosterRow, StaffRole } from '../lib/orgs';
-import { Badge, Button, Card, Chip, EmptyState, ErrorNote, PageHeader, Section, Segmented, Sheet } from '../components/ui';
+import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 import OrgEventsPanel from '../components/OrgEventsPanel';
+import OrgActivities from '../components/activity/OrgActivities';
 import LinkShare from '../components/LinkShare';
 import { groupInviteLinkAction } from '../lib/api';
+import FeeCard from '../components/FeeCard';
 
 // One organisation (school, club or academy), for its staff: the roster (upload, parent links), teams and squads,
 // and staff. Categories on teams are whatever the organisation calls them.
 
-type Tab = 'events' | 'players' | 'teams' | 'staff';
+type Tab = 'home' | 'events' | 'teams' | 'more' | 'players' | 'groups' | 'staff';
+const TABS: Tab[] = ['home', 'events', 'teams', 'more', 'players', 'groups', 'staff'];
 
 function copy(text: string, done: () => void) {
   void navigator.clipboard?.writeText(text).then(done);
@@ -158,8 +163,13 @@ export default function OrgPage() {
   const { session } = useAuth();
   const token = session?.access_token ?? '';
   const [view, setView] = useState<OrgView | null>(null);
-  const [params] = useSearchParams();
-  const [tab, setTab] = useState<Tab>(() => (['events', 'players', 'teams', 'staff'].includes(params.get('tab') ?? '') ? (params.get('tab') as Tab) : 'events'));
+  const [params, setParams] = useSearchParams();
+  // Kept in the address, so the workspace's bottom bar and this page always agree.
+  const tab: Tab = TABS.includes(params.get('tab') as Tab) ? (params.get('tab') as Tab) : 'home';
+  const setTab = (t: Tab) => {
+    params.set('tab', t);
+    setParams(params, { replace: true });
+  };
   const [circleSport, setCircleSport] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [sports, setSports] = useState<Sport[]>([]);
@@ -174,10 +184,13 @@ export default function OrgPage() {
   const [inviteRole, setInviteRole] = useState<StaffRole>('coach');
   const [busy, setBusy] = useState(false);
   const [joinTeam, setJoinTeam] = useState('');
+  const [groups, setGroups] = useState<api.GroupsView | null>(null);
+  const [teamGroup, setTeamGroup] = useState('');
 
   const load = useCallback(() => {
     if (!token) return;
     api.fetchOrg(token, id).then(setView).catch((e: Error) => setError(e.message));
+    api.fetchGroups(token, id).then(setGroups).catch(() => setGroups(null));
   }, [token, id]);
   useEffect(load, [load]);
   useDataChanged(load);
@@ -220,9 +233,13 @@ export default function OrgPage() {
   const steps = [
     { done: view.teams.length > 0, title: 'Add your teams', body: isClub ? 'One for each side you run: Men, Ladies, Veterans…' : 'One for each sport and age group you enter, for example U14 Girls Netball.', go: () => { setTab('teams'); if (canTeams && canStart) setNewTeam(true); } },
     { done: view.staff.length > 1, title: 'Invite your coaches', body: 'They run teams, line-ups and results.', go: () => setTab('staff') },
-    isClub
-      ? { done: view.players.length > 0, title: 'Get your players in', body: "Share your club's join link in the players' WhatsApp group. Adults join straight in.", go: () => setTab('players') }
-      : { done: view.players.length > 0, title: 'Add your pupils', body: 'Upload your roster from a spreadsheet. Each pupil gets a link for their parent.', go: () => { setTab('players'); if (canRoster && approved) setUploading(true); } },
+    ...(isClub
+      ? [{ done: view.players.length > 0, title: 'Get your players in', body: "Share your club's join link in the players' WhatsApp group. Adults join straight in.", go: () => setTab('players') }]
+      : [
+          { done: (groups?.sets.length ?? 0) > 0, title: 'Add your houses or classes', body: 'So teams and points can be for one of them.', go: () => setTab('groups') },
+          // Pupil names are only asked for where Chabuka may hold them.
+          ...(groups?.childrenAllowed ? [{ done: view.players.length > 0, title: 'Add your pupils', body: 'Upload your roster from a spreadsheet. Each pupil gets a link for their parent.', go: () => { setTab('players'); if (canRoster && approved) setUploading(true); } }] : []),
+        ]),
     { done: approved, title: 'Chabuka checks your organisation', body: isClub ? 'Usually within a day. Then under-18 teams, pupil rosters and parent links open.' : 'Usually within a day. Then rosters, parent links and teams open.', go: undefined },
   ];
   const showSteps = (view.role === 'director' || view.role === 'admin') && view.org.review_status !== 'rejected' && steps.some((st) => !st.done);
@@ -241,7 +258,7 @@ export default function OrgPage() {
           </p>
         </Card>
       ) : null}
-      {showSteps ? (
+      {showSteps && tab === 'home' ? (
         <Card className="flex flex-col gap-1 p-4">
           <strong className="text-[16px]">Getting started</strong>
           <ol className="m-0 flex list-none flex-col gap-2 p-0">
@@ -263,18 +280,36 @@ export default function OrgPage() {
           <p className="text-[14px]"><strong>Chabuka did not approve this organisation.</strong> {view.org.review_note ?? ''}</p>
         </Card>
       ) : null}
-      <Segmented
+      <Segmented<Tab>
+        className="hidden lg:flex"
         label="Sections"
         options={[
-          { value: 'events', label: `Events (${view.events.length})` },
-          { value: 'players', label: `Players (${view.players.length})` },
+          { value: 'home', label: 'Home' },
+          { value: 'events', label: 'Activities' },
           { value: 'teams', label: `Teams (${view.teams.length})` },
-          { value: 'staff', label: `Staff (${view.staff.length})` },
+          { value: 'more', label: 'More' },
         ]}
-        value={tab}
+        value={tab === 'players' || tab === 'groups' || tab === 'staff' ? 'more' : tab}
         onChange={setTab}
       />
 
+      {(tab === 'home' || tab === 'more') && token && view.org.kind === 'school' ? <FeeCard token={token} orgId={view.org.id} /> : null}
+      {tab === 'home' && token ? <OrgHome token={token} orgId={view.org.id} /> : null}
+      {tab === 'players' || tab === 'groups' || tab === 'staff' ? (
+        <Button variant="ghost" size="sm" className="self-start" onClick={() => setTab('more')}>Back to More</Button>
+      ) : null}
+      {tab === 'more' ? (
+        <Card>
+          {isClub || groups?.childrenAllowed || view.players.length ? <ListRow onClick={() => setTab('players')} title={isClub ? 'Players' : 'Pupils'} sub={`${view.players.length} on the roster`} chevron /> : null}
+          <ListRow onClick={() => setTab('groups')} title={isClub ? 'Groups' : 'Houses and classes'} sub={groups?.sets.map((g) => g.name).join(', ') || 'None yet'} chevron />
+          <ListRow onClick={() => setTab('staff')} title="Staff" sub={`${view.staff.length}`} chevron />
+          <ListRow to={`/o/${view.org.id}`} title="Public page" sub="What others see" />
+          {canRoster ? <ListRow to={`/orgs/${view.org.id}/setup`} title="Set-up" sub="Your role, sports, groups and staff" /> : null}
+        </Card>
+      ) : null}
+      {tab === 'groups' && token && groups ? <OrgGroups token={token} orgId={view.org.id} view={groups} players={view.players.filter((p) => p.status !== 'left')} onChanged={load} /> : null}
+
+      {tab === 'events' && token ? <OrgActivities token={token} orgId={view.org.id} canManage={view.role === 'director' || view.role === 'admin'} /> : null}
       {tab === 'events' && token ? <OrgEventsPanel token={token} view={view} onChanged={load} /> : null}
 
       {tab === 'players' && view.joinRequests?.length ? (
@@ -494,12 +529,27 @@ export default function OrgPage() {
           <Field label="Category (optional)" hint={approved ? 'Whatever you call it: U14 Girls, Under-16 Boys, First XI…' : 'Adult teams only until Chabuka has checked your club: Men, Ladies, First XI, Veterans…'}>
             <input className={fieldCls} value={teamCategory} onChange={(e) => setTeamCategory(e.target.value)} maxLength={60} />
           </Field>
+          {groups?.sets.length ? (
+            <Field label="For one house or class (optional)">
+              <select className={fieldCls} value={teamGroup} onChange={(e) => setTeamGroup(e.target.value)}>
+                <option value="">The whole {isClub ? 'club' : 'school'}</option>
+                {groups.sets.map((set) => (
+                  <optgroup key={set.id} label={set.name}>
+                    {set.groups.map((g) => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </Field>
+          ) : null}
           <Button
             variant="primary"
             disabled={busy || teamName.trim().length < 2 || !teamSport}
             onClick={() =>
               void run(async () => {
-                await api.createOrgTeam(token, { orgId: view.org.id, name: teamName, sportId: teamSport, categoryLabel: teamCategory || undefined });
+                await api.createOrgTeam(token, { orgId: view.org.id, name: teamName, sportId: teamSport, categoryLabel: teamCategory || undefined, groupId: teamGroup || undefined });
+                setTeamGroup('');
                 setNewTeam(false);
                 setTeamName('');
                 setTeamCategory('');

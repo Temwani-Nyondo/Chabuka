@@ -10,6 +10,8 @@ import type { GolfDayView } from '../lib/golf';
 import PublishToCircle from '../components/PublishToCircle';
 import { Badge, Button, Card, EmptyState, ErrorNote, PageHeader, Section, Segmented, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+import { formatMoney } from '@chabuka/shared';
+import { myCurrency } from '../lib/place';
 
 // A golf day: the course and format, entering with a handicap, the field and flights, the live leaderboard (refreshed
 // every 20 seconds while play is on), the scorecard for whoever keeps their flight's card, and the organiser's tools.
@@ -107,7 +109,7 @@ function Overview({ view, token, defaultName, act }: { view: GolfDayView; token:
   const [hcp, setHcp] = useState('');
   const [phone, setPhone] = useState('');
   const open = view.golfDay.status === 'registration';
-  const fee = s.entryFee > 0 ? `K${s.entryFee}` : 'Free';
+  const fee = s.entryFee > 0 ? formatMoney(s.entryFee, s.currency ?? myCurrency()) : 'Free';
 
   async function enter() {
     const r = await golfPost<{ state: string; checkoutUrl: string | null }>(token, '/enter', { competitionId: view.golfDay.id, playerName: name.trim(), handicapIndex: Number(hcp), phone: phone.trim() }, 'Could not enter.');

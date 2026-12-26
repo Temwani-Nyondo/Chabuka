@@ -2,16 +2,18 @@ import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CalendarRange, Plus } from 'lucide-react';
-import { COMPETITION_FORMATS, FORMAT_LABELS, formatMoney } from '@chabuka/shared';
+import { COMPETITION_FORMATS, FORMAT_LABELS, formatMoney, instantIn, isoIn } from '@chabuka/shared';
 import type { CompetitionFormat, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { fetchSports } from '../lib/matches';
 import { fetchMyOrgs } from '../lib/orgs';
 import type { MyOrg } from '../lib/orgs';
 import * as api from '../lib/seasons';
+import ActivityPanel from '../components/activity/ActivityPanel';
 import type { CompetitionRules, SeasonView } from '../lib/seasons';
 import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Section, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+import { myZone } from '../lib/place';
 
 // Seasons run by associations (or any organisation): periods and zones the organiser defines, the schools and clubs
 // taking part, competitions with the organiser's own rules, and qualifiers moving up a level. Nothing is fixed here.
@@ -69,7 +71,7 @@ export function RulesForm({ value, onChange }: { value: CompetitionRules; onChan
           className={fieldCls}
           type="datetime-local"
           value={value.squadLockAt ? value.squadLockAt.slice(0, 16) : ''}
-          onChange={(e) => set({ squadLockAt: e.target.value ? `${e.target.value}:00+02:00` : undefined })}
+          onChange={(e) => set({ squadLockAt: e.target.value ? isoIn(instantIn(e.target.value.slice(0, 10), e.target.value.slice(11, 16), myZone()), myZone()) : undefined })}
         />
       </Field>
     </div>
@@ -223,11 +225,15 @@ export function SeasonPage() {
   const zoneName = new Map(v.zones.map((z) => [z.id, z.name]));
   const periodName = new Map(v.periods.map((p) => [p.id, p.name]));
   const zoneLabel = (z: SeasonView['zones'][number]) => (z.parent_id ? `${z.name} (in ${zoneName.get(z.parent_id) ?? ''})` : z.name);
+  // A school activity between its own houses has no other schools to register; its points come first.
+  const otherSchools = !v.kind || v.kind !== 'inter_house';
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 pb-24 pt-4">
-      <PageHeader title={v.name} sub={`${v.runBy?.name ?? ''}${v.startsOn ? ` · ${nice(v.startsOn)}` : ''}${v.endsOn ? ` to ${nice(v.endsOn)}` : ''}`} back="/seasons" />
+      <PageHeader title={v.name} sub={`${v.runBy?.name ?? ''}${v.startsOn ? ` · ${nice(v.startsOn)}` : ''}${v.endsOn ? ` to ${nice(v.endsOn)}` : ''}`} back={v.kind && staff && v.runBy ? `/orgs/${v.runBy.id}?tab=events` : '/seasons'} />
       {error ? <ErrorNote>{error}</ErrorNote> : null}
+      {v.kind && token ? <ActivityPanel token={token} seasonId={v.id} version={v} /> : null}
+      {!v.kind ? (
       <Card>
         <div className="flex flex-wrap gap-2">
           <Badge tone={v.status === 'open' ? 'brand' : 'muted'}>{v.status === 'open' ? 'Taking registrations' : v.status}</Badge>
@@ -245,6 +251,7 @@ export function SeasonPage() {
         ) : null}
         {staff && v.paymentsOpen ? <p className="mt-2 text-[13px] text-muted">Payments are open on WaitApp. {v.members.filter((m) => m.feeStatus === 'paid').length} paid.</p> : null}
       </Card>
+      ) : null}
 
       {v.myTeamEntries.length ? (
         <Section title="Your teams' entries">
@@ -269,7 +276,7 @@ export function SeasonPage() {
         </Section>
       ) : null}
 
-      {v.myOrgs.length ? (
+      {otherSchools && v.myOrgs.length ? (
         <Section title="Take part">
           <ul className="flex flex-col gap-2">
             {v.myOrgs.map((o) => (
@@ -307,6 +314,7 @@ export function SeasonPage() {
         </Section>
       ) : null}
 
+      {otherSchools ? (
       <Section title={`Schools and clubs (${v.members.filter((m) => m.status === 'approved').length})`}>
         {v.members.length === 0 ? <p className="text-[14px] text-muted">None yet.</p> : null}
         <ul className="flex flex-col divide-y divide-line">
@@ -331,6 +339,7 @@ export function SeasonPage() {
           ))}
         </ul>
       </Section>
+      ) : null}
 
       <Section title="Competitions" action={staff ? <Button size="sm" icon={<Plus size={15} />} onClick={() => setNewComp(true)}>New</Button> : undefined}>
         {v.competitions.length === 0 ? <p className="text-[14px] text-muted">None yet.</p> : null}

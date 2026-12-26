@@ -28,6 +28,8 @@ import {
 import { answerJoinRequest, askToJoinTeam, fetchTeamAdmin, handOverTeam, saveTeamSettings, setShirt } from '../lib/teamAdmin';
 import type { TeamAdminView } from '../lib/teamAdmin';
 import { AvailabilityCard } from '../components/MatchDay';
+import TeamClaim from '../components/league/TeamClaim';
+import MergeTeams from '../components/league/MergeTeams';
 import { dayLabel, dayShort, timeLabel } from '../components/GameCard';
 import {
   Avatar,
@@ -49,6 +51,7 @@ import {
   kitColour,
 } from '../components/ui';
 import type { Result } from '../components/ui';
+import FeeCard from '../components/FeeCard';
 
 type Tab = 'overview' | 'fixtures' | 'squad' | 'admin';
 
@@ -280,6 +283,9 @@ export default function TeamDetailPage() {
         </div>
         {notice ? <p className="m-0 text-[14px] font-semibold text-brand-text" role="status">{notice}</p> : null}
         <ErrorNote>{error}</ErrorNote>
+
+        {tab === 'overview' && token && myRole ? <FeeCard token={token} teamId={team.id} /> : null}
+        {tab === 'overview' && token ? <TeamClaim key={team.id} token={token} team={team} member={myRole !== null} onChanged={() => void reload()} /> : null}
 
         {tab === 'overview' ? (
           <>
@@ -514,6 +520,8 @@ export default function TeamDetailPage() {
                 <ListRow to={`/rules/team/${team.id}`} title="Team rules" sub="Kit, subs, fines, whatever your side agrees" />
               </Card>
             </Section>
+
+            {token ? <MergeTeams token={token} team={team} /> : null}
 
             {isOwner ? (
               <Section title="Danger zone">

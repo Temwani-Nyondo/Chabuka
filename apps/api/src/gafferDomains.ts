@@ -1,5 +1,6 @@
 import type OpenAI from 'openai';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ACTIVITY_TYPES, BETWEEN } from '@chabuka/shared';
 import { ActionError } from './actions.js';
 import * as billing from './billing.js';
 import * as guardians from './guardians.js';
@@ -7,7 +8,10 @@ import * as orgs from './orgs.js';
 import * as pool from './pool.js';
 import * as seasons from './seasons.js';
 import * as donations from './donations.js';
+import * as activities from './activities.js';
 import * as eventVenue from './eventVenue.js';
+import * as leagues from './leagues.js';
+import * as orgGroups from './orgGroups.js';
 import * as impact from './impact.js';
 import * as publicEvents from './publicEvents.js';
 import * as spectators from './spectators.js';
@@ -90,6 +94,47 @@ export const DOMAINS: Record<string, Domain> = {
       open_payments: { fields: '{seasonId}', run: (c, f) => billing.openSeasonPayments(c.svc, c.userId, f) },
     },
   },
+  league: {
+    description:
+      "Leagues that carry on season after season: tables, fixtures, teams, points changes. Each division of a season is a competition (competitionId). Look at mine or find to get ids. Before adding teams use match_teams, so an existing team is not copied. Pages: /leagues/<leagueId>.",
+    actions: {
+      mine: { read: true, fields: '{}', run: (c) => leagues.myLeagues(c.svc, c.userId) },
+      find: { read: true, fields: '{search?, sportId?}', run: (c, f) => leagues.browseLeagues(c.svc, c.userId, f) },
+      view: { read: true, fields: '{leagueId, seasonId?}: tables, fixtures, teams, past champions', run: (c, f) => leagues.leagueView(c.svc, c.userId, str(f, 'leagueId'), typeof f['seasonId'] === 'string' ? f['seasonId'] : null) },
+      all_time: { read: true, fields: '{leagueId}', run: (c, f) => leagues.allTimeTable(c.svc, c.userId, str(f, 'leagueId')) },
+      organiser_view: { read: true, fields: '{leagueId, seasonId?}: what needs the organiser (scores to confirm, games without a date, unclaimed teams)', run: (c, f) => leagues.leagueDesk(c.svc, c.userId, str(f, 'leagueId'), typeof f['seasonId'] === 'string' ? f['seasonId'] : null) },
+      match_teams: { read: true, fields: '{sportId, names: string[]}', run: (c, f) => leagues.matchTeams(c.svc, c.userId, f) },
+      create: { fields: '{name, sportId, area?, description?, orgId?, visibility? public|private, season: {label, startsOn YYYY-MM-DD, endsOn?}, legs? 1|2, pointsWin?, pointsDraw?, pointsLoss?, divisions: [{name? (needed if more than one), teams: [{name, teamId?}]}]}', run: (c, f) => leagues.createLeague(c.svc, c.userId, f) },
+      update: { fields: '{leagueId, name?, area?, description?, visibility?}', run: (c, f) => leagues.updateLeague(c.svc, c.userId, f) },
+      add_team: { fields: '{competitionId, name, teamId?, makeFixtures? true|false}', run: (c, f) => leagues.addLeagueTeam(c.svc, c.userId, f) },
+      make_fixtures: { fields: '{competitionId}: the games not yet arranged', run: (c, f) => leagues.fillFixtures(c.svc, c.userId, f) },
+      add_games: { fields: '{competitionId, games: [{homeTeamId, awayTeamId, homeScore?, awayScore?, startsAt? ISO with offset, round?}]}: fixtures, or results already played', run: (c, f) => leagues.addGames(c.svc, c.userId, f) },
+      remove_team: { fields: '{competitionId, teamId, mode void (cancel its results)|walkover, walkoverScore?}', run: (c, f) => leagues.leaveLeague(c.svc, c.userId, f) },
+      adjust_points: { fields: '{competitionId, teamId, points (+ or -), reason}', run: (c, f) => leagues.adjustPoints(c.svc, c.userId, f) },
+      award_result: { fields: '{fixtureId, kind walkover|abandoned|awarded, homeScore, awayScore, note?}', run: (c, f) => leagues.awardResult(c.svc, c.userId, f) },
+    },
+  },
+  school_groups: {
+    description: "A school or organisation's houses, grades and classes, and its home view. Head counts only; never ask for or record pupils' names here.",
+    actions: {
+      home: { read: true, fields: '{orgId}', run: (c, f) => orgGroups.orgHome(c.svc, c.userId, str(f, 'orgId')) },
+      view: { read: true, fields: '{orgId}', run: (c, f) => orgGroups.groupsView(c.svc, c.userId, str(f, 'orgId')) },
+      set_sports: { fields: '{orgId, sportIds: []} (replaces the list)', run: (c, f) => orgGroups.setOrgSports(c.svc, c.userId, f) },
+      create_grouping: { fields: '{orgId, name, kind houses|grades|classes|other, groups: [{name, headCount?, colour? #rrggbb}]}', run: (c, f) => orgGroups.createGroupSet(c.svc, c.userId, f) },
+      save_group: { fields: '{orgId, setId, groupId? (omit to add), name, headCount?, colour?}', run: (c, f) => orgGroups.saveGroup(c.svc, c.userId, f) },
+    },
+  },
+  activities: {
+    description: "School activities with a points table: inter-house days, athletics or swimming days, inter-school tournaments, term leagues, shared-house cups. Placed events are scored by house or school, with bib or lane numbers only, never pupils' names. Page: /seasons/<seasonId>.",
+    actions: {
+      list: { read: true, fields: '{orgId}', run: (c, f) => activities.orgActivities(c.svc, c.userId, str(f, 'orgId')) },
+      view: { read: true, fields: '{seasonId}: events, units (with unitId), and the School, House and Shared-house tables, which are never added together', run: (c, f) => activities.activityView(c.svc, c.userId, str(f, 'seasonId')) },
+      create: { fields: `{orgId, type ${ACTIVITY_TYPES.join('|')}, between ${BETWEEN.join('|')}, name, date YYYY-MM-DD, setId? (the grouping)}`, run: (c, f) => activities.createActivity(c.svc, c.userId, f) },
+      publish: { fields: '{seasonId, publish true, isPublic?}', run: (c, f) => activities.updateActivity(c.svc, c.userId, f) },
+      add_event: { fields: '{seasonId, name, relay?, bornFrom? year, bornTo? year, sex? male|female|mixed}', run: (c, f) => activities.addEvent(c.svc, c.userId, f) },
+      record_places: { fields: '{eventId, places: [{place, unitId, bib? digits}]} (replaces the places for that event)', run: (c, f) => activities.recordPlaces(c.svc, c.userId, f) },
+    },
+  },
   pool: {
     description: 'Pool, snooker and billiards: the person\'s rating and challenges, rankings, tournaments, frame results.',
     actions: {
@@ -97,7 +142,7 @@ export const DOMAINS: Record<string, Domain> = {
       rankings: { read: true, fields: '{}', run: (c) => pool.poolLeaderboard(c.svc) },
       view: { read: true, fields: '{competitionId}', run: (c, f) => pool.poolView(c.svc, c.userId, str(f, 'competitionId')) },
       create_tournament: {
-        fields: '{name, area, location?, settings: {game 8-ball|9-ball|10-ball|blackball|snooker|billiards, play singles|doubles, format knockout|double_elimination|second_chance|round_robin|groups_knockout, raceTo, startsAt ISO with +02:00, entryFee?, prizes?, fieldLimit?, adultsOnly?}}',
+        fields: '{name, area, location?, settings: {game 8-ball|9-ball|10-ball|blackball|snooker|billiards, play singles|doubles, format knockout|double_elimination|second_chance|round_robin|groups_knockout, raceTo, startsAt ISO with offset, entryFee?, prizes?, fieldLimit?, adultsOnly?}}',
         run: (c, f) => pool.createPoolEvent(c.svc, c.userId, f),
       },
       enter: { fields: '{competitionId, playerName, partnerName? (doubles)}', run: (c, f) => pool.enterPool(c.svc, c.userId, f) },
@@ -151,7 +196,7 @@ export const DOMAINS: Record<string, Domain> = {
       close_registration: { fields: '{competitionId}', run: (c, f) => c.execute('close_registration', f) },
       generate_fixtures: { fields: '{competitionId}', run: (c, f) => c.execute('generate_fixtures', f) },
       start_knockout: { fields: '{competitionId}', run: (c, f) => c.execute('start_knockout', f) },
-      schedule_fixture: { fields: '{fixtureId, startsAt ISO with +02:00, venueName?}', run: (c, f) => c.execute('schedule_fixture', f) },
+      schedule_fixture: { fields: '{fixtureId, startsAt ISO with offset, venueName?}', run: (c, f) => c.execute('schedule_fixture', f) },
       cancel: { fields: '{competitionId}', run: (c, f) => c.execute('cancel_competition', f) },
       post_update: { fields: "{competitionId, text, type update|report}", run: (c, f) => c.execute('post_announcement', { type: 'update', ...f }) },
       set_team_fee: { fields: '{competitionId, fee}', run: (c, f) => billing.setTeamEntryFee(c.svc, c.userId, f) },

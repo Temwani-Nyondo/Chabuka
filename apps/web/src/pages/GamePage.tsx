@@ -23,6 +23,8 @@ import {
   availableActions,
   formatEventLocation,
   googleCalendarUrl,
+  instantIn,
+  isoIn,
   scoreboardSportFor,
 } from '@chabuka/shared';
 import type { Level } from '@chabuka/shared';
@@ -61,7 +63,6 @@ import {
   kitColour,
 } from '../components/ui';
 
-const fullDate = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 
 function countdown(iso: string, now: number): string {
   const ms = new Date(iso).getTime() - now;
@@ -75,7 +76,9 @@ function countdown(iso: string, now: number): string {
 }
 
 // <input type="datetime-local"> wants local time without a zone.
-function toLocalInput(iso: string): string {
+// The date and time picker reads and writes the clock where the game is played.
+function toLocalInput(iso: string, zone?: string | null): string {
+  if (zone) return isoIn(new Date(iso), zone).slice(0, 16);
   const d = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -254,8 +257,8 @@ export default function GamePage() {
             ) : (
               <>
                 <span className="text-[11px] font-extrabold tracking-[0.12em] text-muted">VS</span>
-                <span className="tnum text-[22px] font-extrabold tracking-[-0.02em]">{timeLabel(match.starts_at)}</span>
-                <span className="text-[11px] font-bold">{dayLabel(match.starts_at)}</span>
+                <span className="tnum text-[22px] font-extrabold tracking-[-0.02em]">{timeLabel(match.starts_at, match.time_zone)}</span>
+                <span className="text-[11px] font-bold">{dayLabel(match.starts_at, match.time_zone)}</span>
               </>
             )}
           </div>
@@ -278,8 +281,8 @@ export default function GamePage() {
           </div>
           <h1 className="mb-1 mt-2.5">{match.title}</h1>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span className="tnum text-[30px] font-extrabold leading-none tracking-[-0.03em]">{timeLabel(match.starts_at)}</span>
-            <span className="text-[15px] font-semibold">{fullDate.format(new Date(match.starts_at))}</span>
+            <span className="tnum text-[30px] font-extrabold leading-none tracking-[-0.03em]">{timeLabel(match.starts_at, match.time_zone)}</span>
+            <span className="text-[15px] font-semibold">{new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', ...(match.time_zone ? { timeZone: match.time_zone } : {}) }).format(new Date(match.starts_at))}</span>
           </div>
           {!cancelled && !over ? <p className="mt-1.5 text-[13px] font-semibold text-brand-text">{started ? (status?.label ?? 'Under way') : countdown(match.starts_at, now)}</p> : null}
           {hasScore ? (
@@ -371,7 +374,7 @@ export default function GamePage() {
             </span>
             <span className="min-w-0 flex-1">
               <strong>
-                {dayLabel(match.starts_at)}, {timeLabel(match.starts_at)}
+                {dayLabel(match.starts_at, match.time_zone)}, {timeLabel(match.starts_at, match.time_zone)}
               </strong>
               <br />
               <span className="text-[13px] text-muted">Add it to your calendar</span>
@@ -545,7 +548,7 @@ export default function GamePage() {
                           : 'Game is full'}
             </strong>
             <span className="truncate text-[13px] text-muted">
-              {dayLabel(match.starts_at)} {timeLabel(match.starts_at)} · {placeLabel(listing)}
+              {dayLabel(match.starts_at, match.time_zone)} {timeLabel(match.starts_at, match.time_zone)} · {placeLabel(listing)}
             </span>
           </span>
           {actions.includes('join') && ticketing ? (
@@ -579,6 +582,7 @@ export default function GamePage() {
       <Sheet open={sheet === 'edit'} onClose={() => setSheet(null)} title="Edit game">
         <EditForm
           key={match.id + match.starts_at}
+          zone={match.time_zone}
           initial={{ title: match.title, startsAt: match.starts_at, capacity: match.capacity, level: match.level ?? null, notes: match.notes ?? '' }}
           minCapacity={Math.max(2, joinedCount)}
           busy={busy}
@@ -690,8 +694,10 @@ function EditForm({
   busy,
   error,
   teamGame,
+  zone,
   onSubmit,
 }: {
+  zone?: string | null;
   initial: { title: string; startsAt: string; capacity: number; level: Level | null; notes: string };
   minCapacity: number;
   busy: boolean;
@@ -700,15 +706,16 @@ function EditForm({
   onSubmit: (v: { title: string; startsAt: string; capacity: number; level: Level | null; notes: string }) => void;
 }) {
   const [title, setTitle] = useState(initial.title);
-  const [when, setWhen] = useState(toLocalInput(initial.startsAt));
+  const [when, setWhen] = useState(toLocalInput(initial.startsAt, zone));
   const [capacity, setCapacity] = useState(initial.capacity);
   const [level, setLevel] = useState<Level | null>(initial.level);
   const [notes, setNotes] = useState(initial.notes);
-  const minWhen = useMemo(() => toLocalInput(new Date(Date.now() + 5 * 60000).toISOString()), []);
+  const minWhen = useMemo(() => toLocalInput(new Date(Date.now() + 5 * 60000).toISOString(), zone), [zone]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const iso = new Date(when).toISOString();
-    const changedTime = toLocalInput(initial.startsAt) !== when;
+    const [day = '', time = ''] = when.split('T');
+    const iso = (zone ? instantIn(day, time, zone) : new Date(when)).toISOString();
+    const changedTime = toLocalInput(initial.startsAt, zone) !== when;
     onSubmit({ title: title.trim(), startsAt: changedTime ? iso : initial.startsAt, capacity, level, notes: notes.trim() });
   };
   return (

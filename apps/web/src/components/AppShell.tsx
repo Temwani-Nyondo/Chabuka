@@ -32,6 +32,10 @@ import { useAuth } from '../auth/AuthContext';
 import { claimTickets } from '../lib/waitapp';
 import { useIsAdmin } from '../lib/admin';
 import { IconButton, Sheet, Wordmark, cx } from './ui';
+import WorkspaceSwitcher from './WorkspaceSwitcher';
+import { usePlaces } from '../lib/places';
+import { workspaceActions, workspaceTabs } from '../lib/workspaceTabs';
+import { rememberWorkspace } from '../lib/workspace';
 
 type CreateMode = 'menu' | 'match' | 'team' | 'opponent';
 
@@ -44,7 +48,7 @@ export function requestCreate(mode: CreateMode = 'menu'): void {
 
 const TABS = [
   { to: '/today', label: 'Today', icon: CalendarDays, match: ['/today'] },
-  { to: '/explore', label: 'Explore', icon: Compass, match: ['/explore', '/board', '/competitions', '/venues/', '/games/'] },
+  { to: '/explore', label: 'Explore', icon: Compass, match: ['/explore', '/board', '/competitions', '/leagues', '/venues/', '/games/'] },
   { to: '/circles', label: 'Circles', icon: Radio, match: ['/circles'] },
   { to: '/you', label: 'You', icon: CircleUserRound, match: ['/you', '/teams', '/profile'] },
 ] as const;
@@ -74,7 +78,13 @@ export default function AppShell() {
   const [mode, setMode] = useState<CreateMode>('menu');
   const [gafferOpen, setGafferOpen] = useState(false);
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const { places, here } = usePlaces();
+  // Where to come back to: the place being looked at, or nothing once they are back on their own Today.
+  useEffect(() => {
+    if (here) rememberWorkspace(here.path);
+    else if (pathname === '/today') rememberWorkspace(null);
+  }, [here, pathname]);
   const unread = useUnreadCount();
   const { session, signOut } = useAuth();
   const isAdmin = useIsAdmin();
@@ -123,6 +133,16 @@ export default function AppShell() {
     navigate(to);
   };
 
+  // Inside a school, league or venue the bottom bar is that place's own.
+  const asked = new URLSearchParams(search).get('tab');
+  // A school's inner screens live under More.
+  const current = here?.type === 'org' && (asked === 'players' || asked === 'groups' || asked === 'staff') ? 'more' : asked;
+  const bar = here
+    ? workspaceTabs(here).map((t, i) => ({ to: t.to, label: t.label, icon: t.icon, on: pathname === here.path && (current ? current === t.tab : i === 0) }))
+    : TABS.map((t) => ({ to: t.to as string, label: t.label as string, icon: t.icon, on: isOn(pathname, t.match) }));
+  // A venue's page opens on its calendar, which is the bar's second tab.
+  if (here?.type === 'venue' && !current) bar.forEach((t, i) => (t.on = pathname === here.path && i === 1));
+
   const createTitle =
     mode === 'match' ? 'Host a game' : mode === 'team' ? 'Start a team' : mode === 'opponent' ? 'Challenge a team' : 'Create';
 
@@ -133,6 +153,7 @@ export default function AppShell() {
         <Link to="/today" className="mb-5 px-2 no-underline" aria-label="Chabuka home">
           <Wordmark />
         </Link>
+        <WorkspaceSwitcher places={places} here={here} className="mb-3 w-full" />
         <button
           type="button"
           onClick={openCreate}
@@ -154,6 +175,9 @@ export default function AppShell() {
         <nav aria-label="Manage" className="flex flex-col gap-0.5">
           <SideLink to="/teams" icon={<Shield size={20} />} on={pathname.startsWith('/teams')}>
             My teams
+          </SideLink>
+          <SideLink to="/leagues" icon={<CalendarRange size={20} />} on={pathname.startsWith('/leagues')}>
+            Leagues
           </SideLink>
           <SideLink to="/competitions" icon={<Trophy size={20} />} on={pathname.startsWith('/board') || pathname.startsWith('/competitions')}>
             Competitions
@@ -194,7 +218,8 @@ export default function AppShell() {
           <Link to="/today" aria-label="Chabuka home" className="no-underline">
             <Wordmark size={26} />
           </Link>
-          <div className="flex items-center">
+          <div className="flex min-w-0 items-center">
+            <WorkspaceSwitcher places={places} here={here} className="mr-1 max-w-[150px]" />
             <IconButton label="Ask Gaffer" onClick={() => setGafferOpen(true)}>
               <MessageSquareText size={22} />
             </IconButton>
@@ -219,8 +244,8 @@ export default function AppShell() {
           aria-label="Primary"
           className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 items-center border-t border-line bg-surface pb-[max(10px,env(safe-area-inset-bottom))] pt-1.5 lg:hidden"
         >
-          {TABS.slice(0, 2).map((t) => (
-            <TabLink key={t.to} to={t.to} label={t.label} on={isOn(pathname, t.match)} icon={<t.icon size={22} />} />
+          {bar.slice(0, 2).map((t) => (
+            <TabLink key={t.to} to={t.to} label={t.label} on={t.on} icon={<t.icon size={22} />} />
           ))}
           <span className="flex justify-center">
             <button
@@ -232,8 +257,8 @@ export default function AppShell() {
               <Plus size={24} strokeWidth={2.4} />
             </button>
           </span>
-          {TABS.slice(2).map((t) => (
-            <TabLink key={t.to} to={t.to} label={t.label} on={isOn(pathname, t.match)} icon={<t.icon size={22} />} />
+          {bar.slice(2).map((t) => (
+            <TabLink key={t.to} to={t.to} label={t.label} on={t.on} icon={<t.icon size={22} />} />
           ))}
         </nav>
       ) : null}
@@ -241,13 +266,21 @@ export default function AppShell() {
       <Sheet open={createOpen} onClose={closeCreate} title={createTitle} wide={mode !== 'menu'}>
         {mode === 'menu' ? (
           <div className="flex flex-col gap-5">
+            {here ? (
+              <CreateGroup label={here.name}>
+                {workspaceActions(here).map((a) => (
+                  <CreateItem key={a.to} icon={<a.icon size={20} />} title={a.title} sub="" onClick={() => go(a.to)} />
+                ))}
+              </CreateGroup>
+            ) : null}
             <CreateGroup label="Play">
               <CreateItem icon={<Volleyball size={20} />} title="Host a game" sub="An open game anyone nearby can join" onClick={() => setMode('match')} />
               <CreateItem icon={<Swords size={20} />} title="Challenge a team" sub="Find an opponent for your side" onClick={() => setMode('opponent')} />
             </CreateGroup>
             <CreateGroup label="Organise">
               <CreateItem icon={<Shield size={20} />} title="Start a team" sub="Squad, captains and fixtures" onClick={() => setMode('team')} />
-              <CreateItem icon={<Trophy size={20} />} title="Run a league or tournament" sub="Entries, fixtures and a live table" onClick={() => go('/competitions/new')} />
+              <CreateItem icon={<Trophy size={20} />} title="Run a league" sub="Season after season: teams, fixtures and a live table" onClick={() => go('/leagues/new')} />
+              <CreateItem icon={<Trophy size={20} />} title="Run a tournament or cup" sub="A one-off: entries, draw and results" onClick={() => go('/competitions/new')} />
               <CreateItem icon={<RouteIcon size={20} />} title="Organise a race or ride" sub="Runs, rides and fun runs: a mapped course and results" onClick={() => go('/races/new')} />
               <CreateItem icon={<CircleDot size={20} />} title="Pool and billiards" sub="Challenge a player or run a tournament, with rankings" onClick={() => go('/pool')} />
           <CreateItem icon={<Flag size={20} />} title="Organise a golf day" sub="Flights, tee times, live Stableford or stroke play scores" onClick={() => go('/golf/new')} />
@@ -339,7 +372,7 @@ function CreateItem({ icon, title, sub, onClick }: { icon: ReactNode; title: str
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">{icon}</span>
       <span className="flex min-w-0 flex-1 flex-col">
         <strong>{title}</strong>
-        <span className="text-[13px] text-muted">{sub}</span>
+        {sub ? <span className="text-[13px] text-muted">{sub}</span> : null}
       </span>
       <ChevronRight size={18} className="text-muted" aria-hidden="true" />
     </button>

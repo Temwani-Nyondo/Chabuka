@@ -1,3 +1,4 @@
+import { placeOf } from './place.js';
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
@@ -127,6 +128,7 @@ export async function createGolfDay(svc: SupabaseClient, userId: string, raw: un
   const parsed = createGolfDaySchema.safeParse(raw);
   if (!parsed.success) throw new ActionError(400, parsed.error.issues[0]?.message ?? 'Check the golf day.');
   const input = parsed.data;
+  input.settings.currency ??= (await placeOf(svc, 'profiles', userId)).currency;
   const course = await usableCourse(svc, userId, input.settings.courseId);
   const { data: sport } = await svc.from('sports').select('id').eq('name', 'golf').maybeSingle();
   if (!sport) throw new ActionError(503, 'Golf is not set up yet.');

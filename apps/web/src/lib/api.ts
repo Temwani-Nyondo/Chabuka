@@ -199,11 +199,12 @@ export async function askGafferStream(
 ): Promise<GafferTurn> {
   const timeout = AbortSignal.timeout(GAFFER_TIMEOUT_MS);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const page = /^\/(orgs|leagues|venues|teams|competitions|seasons)\/[0-9a-f-]{36}(\/manage)?$/i.test(window.location.pathname) ? window.location.pathname : null;
   const send = (base: string) =>
     fetch(`${base}/api/helper/stream`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify({ message, history, images, ...(opts.mode ? { mode: opts.mode } : {}) }),
+      body: JSON.stringify({ message, history, images, ...(opts.mode ? { mode: opts.mode } : {}), ...(page ? { page } : {}) }),
       signal: combined,
     });
   let res: Response;

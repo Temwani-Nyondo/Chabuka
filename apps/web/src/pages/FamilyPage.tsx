@@ -6,12 +6,13 @@ import * as fam from '../lib/family';
 import type { Child, ChildDashboard } from '../lib/family';
 import { Avatar, Badge, Button, Card, Chip, EmptyState, ErrorNote, PageHeader, Section, Segmented, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+import { myZone } from '../lib/place';
 
 // Family: a parent or guardian manages their children. A child has no login under 16; the guardian gives them a pass
 // for their phone (view-only, optional PIN) and a calendar feed instead. From 16 the child can have their own login.
 
 const when = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' }) : 'Time to be set';
+  iso ? new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: myZone() }) : 'Time to be set';
 
 const STATUS: Record<string, string> = { cancelled: 'Cancelled', postponed: 'Postponed', finished: 'Played', full: 'Full', game_on: 'Game on', open: 'On', scheduled: 'On' };
 

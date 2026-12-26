@@ -40,6 +40,8 @@ export interface PublicVenueView {
     contact: string | null;
     photos: string[];
     claimed: boolean;
+    timeZone?: string;
+    countryCode?: string;
   };
   linked: boolean;
   hours: WeeklyHours;
@@ -78,6 +80,7 @@ export interface GuestBookingView {
   venueId: string;
   venueName: string;
   spaceName: string;
+  timeZone?: string;
   date: string;
   startTime: string;
   name: string;

@@ -172,7 +172,7 @@ export default function VenueProfilePage() {
         ) : null}
       </div>
 
-      {hasHours ? <OpenHours hours={view.hours} closures={view.closures} /> : null}
+      {hasHours ? <OpenHours hours={view.hours} closures={view.closures} zone={view.venue.timeZone} /> : null}
       {notice ? <p className="m-0 rounded-xl bg-brand-soft px-3 py-2 text-[14px] font-semibold text-brand-text">{notice}</p> : null}
       {error ? <ErrorNote>{error}</ErrorNote> : null}
 
@@ -225,7 +225,7 @@ export default function VenueProfilePage() {
                 to={`/games/${g.id}`}
                 leading={<Users size={18} />}
                 title={g.title}
-                sub={`${longDay(venueYmd(g.startsAt))}, ${venueTime(g.startsAt)}`}
+                sub={`${longDay(venueYmd(g.startsAt, venue.timeZone))}, ${venueTime(g.startsAt, venue.timeZone)}`}
                 trailing={<Badge tone={g.placesLeft > 0 ? 'brand' : 'muted'}>{g.placesLeft > 0 ? `${g.placesLeft} left` : 'Full'}</Badge>}
               />
             ))}

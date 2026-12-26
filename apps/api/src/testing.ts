@@ -5,6 +5,7 @@ export type Row = Record<string, unknown>;
 
 export class FakeQuery implements PromiseLike<{ data: unknown; count: number | null; error: null }> {
   private filters: { col: string; val: unknown }[] = [];
+  private likes: { col: string; re: RegExp }[] = [];
   private inFilters: { col: string; vals: unknown[] }[] = [];
   private notFilters: { col: string; val: unknown }[] = [];
   private nullFilters: string[] = [];
@@ -39,6 +40,13 @@ export class FakeQuery implements PromiseLike<{ data: unknown; count: number | n
 
   lt(col: string, val: string): this {
     this.ranges.push({ col, op: 'lt', val });
+    return this;
+  }
+
+  /** Case-insensitive match with % as the wildcard. */
+  ilike(col: string, pattern: string): this {
+    const re = new RegExp(`^${pattern.split('%').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i');
+    this.likes.push({ col, re });
     return this;
   }
 
@@ -122,6 +130,7 @@ export class FakeQuery implements PromiseLike<{ data: unknown; count: number | n
 
   private matches(row: Row): boolean {
     return (
+      this.likes.every((l) => l.re.test(String(row[l.col] ?? ''))) &&
       this.filters.every((f) => row[f.col] === f.val) &&
       this.inFilters.every((f) => f.vals.includes(row[f.col])) &&
       this.notFilters.every((f) => row[f.col] !== f.val) &&

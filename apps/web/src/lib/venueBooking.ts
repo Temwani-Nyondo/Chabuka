@@ -80,6 +80,8 @@ export interface AvailabilityView {
 
 export interface CalendarView {
   linked: boolean;
+  /** The venue's clock; everything about its times is shown in it. */
+  timeZone?: string;
   hours: WeeklyHours;
   spaces: SpaceView[];
   closures: ClosureView[];
@@ -179,7 +181,7 @@ export const fetchRequests = (token: string, venueId: string) =>
   get<{ requests: RequestCard[] }>(`/api/venues/${venueId}/booking/requests`, token, 'Could not load requests.').then((r) => r.requests);
 
 export const fetchToday = (token: string, venueId: string) =>
-  get<{ date: string; linked: boolean; spaces: SpaceView[]; bookings: CalBooking[]; teams: Record<string, string> }>(
+  get<{ date: string; timeZone?: string; linked: boolean; spaces: SpaceView[]; bookings: CalBooking[]; teams: Record<string, string> }>(
     `/api/venues/${venueId}/booking/today`,
     token,
     "Could not load today's bookings.",

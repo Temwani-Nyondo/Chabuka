@@ -1,3 +1,4 @@
+import { clockIn, dayIn, DEFAULT_ZONE, instantIn } from './places.js';
 import { z } from 'zod';
 
 // --- Venue spaces (Phase 4): one booking model shared with WaitApp ----------------------
@@ -9,8 +10,7 @@ import { z } from 'zod';
 // same test cases, so a Chabuka-only venue and a WaitApp-linked venue offer players exactly the same times.
 // Closures are applied by turning them into bookings on every unit they cover, so the slot rule itself never changes.
 
-/** Chabuka venues are in Zambia for now: Africa/Lusaka, UTC+2, no daylight saving. */
-export const VENUE_TZ_OFFSET_MINUTES = 120;
+// A venue's clock is its own: every function here takes the venue's time zone, and means Zambia without one.
 
 export const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 export type DayKey = (typeof DAY_KEYS)[number];
@@ -38,24 +38,18 @@ function toMinutes(v: string | undefined): number | null {
 }
 
 /** The instant of a venue-local date and time. */
-export function venueInstant(ymd: string, time = '00:00'): Date {
-  const [y, mo, d] = ymd.split('-').map(Number) as [number, number, number];
-  const [h, mi] = time.split(':').map(Number) as [number, number];
-  return new Date(Date.UTC(y, mo - 1, d, h, mi) - VENUE_TZ_OFFSET_MINUTES * 60_000);
+export function venueInstant(ymd: string, time = '00:00', zone: string = DEFAULT_ZONE): Date {
+  return instantIn(ymd, time, zone);
 }
 
 /** The venue-local date (YYYY-MM-DD) of an instant. */
-export function venueYmd(at: Date | string): string {
-  const t = new Date(typeof at === 'string' ? at : at.getTime());
-  const local = new Date(t.getTime() + VENUE_TZ_OFFSET_MINUTES * 60_000);
-  return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}`;
+export function venueYmd(at: Date | string, zone: string = DEFAULT_ZONE): string {
+  return dayIn(at, zone);
 }
 
 /** The venue-local time (HH:MM) of an instant. */
-export function venueTime(at: Date | string): string {
-  const t = new Date(typeof at === 'string' ? at : at.getTime());
-  const local = new Date(t.getTime() + VENUE_TZ_OFFSET_MINUTES * 60_000);
-  return `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}`;
+export function venueTime(at: Date | string, zone: string = DEFAULT_ZONE): string {
+  return clockIn(at, zone);
 }
 
 export function addDaysYmd(ymd: string, days: number): string {
@@ -111,6 +105,7 @@ export interface SpaceSlotInput {
   stepMinutes?: number;
   maxHoursCap?: number;
   now?: Date;
+  timeZone?: string;
 }
 
 export interface TeeSlotInput {
@@ -121,6 +116,7 @@ export interface TeeSlotInput {
   bookings: { startsAt: string; players: number }[];
   closures: { startsAt: string; endsAt: string }[];
   now?: Date;
+  timeZone?: string;
 }
 
 /**
@@ -132,7 +128,7 @@ export function teeSlots(input: TeeSlotInput): SpaceSlot[] {
   const { date, window, tee } = input;
   if (!window) return [];
   const now = (input.now ?? new Date()).getTime();
-  const dayStart = venueInstant(date).getTime();
+  const dayStart = venueInstant(date, '00:00', input.timeZone).getTime();
   const out: SpaceSlot[] = [];
   for (let min = window.open; min <= window.close; min += tee.intervalMin) {
     const startMs = dayStart + min * 60_000;
@@ -154,7 +150,7 @@ export function computeSpaceSlots(input: SpaceSlotInput): SpaceSlot[] {
   const step = Math.max(15, input.stepMinutes ?? 60);
   const cap = Math.max(1, input.maxHoursCap ?? 8);
   const now = (input.now ?? new Date()).getTime();
-  const dayStart = venueInstant(date).getTime();
+  const dayStart = venueInstant(date, '00:00', input.timeZone).getTime();
   const slots: SpaceSlot[] = [];
   for (let min = window.open; min + 60 <= window.close; min += step) {
     const startMs = dayStart + min * 60_000;
@@ -252,6 +248,7 @@ export function hourCells(input: {
   fromHour?: number;
   toHour?: number;
   now?: Date;
+  timeZone?: string;
 }): HourCell[] {
   const window = openWindowFor(input.date, input.hours);
   const units = Math.max(1, input.unitCount);
@@ -260,7 +257,7 @@ export function hourCells(input: {
   const to = input.toHour ?? (window ? Math.ceil(window.close / 60) : 22);
   const out: HourCell[] = [];
   for (let h = from; h < to; h += 1) {
-    const startsAt = venueInstant(input.date, `${pad(h)}:00`).toISOString();
+    const startsAt = venueInstant(input.date, `${pad(h)}:00`, input.timeZone).toISOString();
     const endsAt = new Date(new Date(startsAt).getTime() + HOUR).toISOString();
     const inHours = !!window && h * 60 >= window.open && (h + 1) * 60 <= window.close;
     const closed = input.closures.some(
@@ -349,11 +346,12 @@ export interface DaySlotsInput {
   now?: Date;
   minNoticeMin?: number;
   maxDaysAhead?: number | null;
+  timeZone?: string;
 }
 
 /** True when `date` is further ahead than the venue takes bookings. */
-export function beyondDaysAhead(date: string, maxDaysAhead: number | null | undefined, now: Date = new Date()): boolean {
-  return maxDaysAhead != null && date > addDaysYmd(venueYmd(now), maxDaysAhead);
+export function beyondDaysAhead(date: string, maxDaysAhead: number | null | undefined, now: Date = new Date(), zone: string = DEFAULT_ZONE): boolean {
+  return maxDaysAhead != null && date > addDaysYmd(venueYmd(now, zone), maxDaysAhead);
 }
 
 /** Every slot the space sells on a day, with its state. Slots that can't be booked are kept so a busy day looks busy. */
@@ -362,8 +360,8 @@ export function daySlots(input: DaySlotsInput): DaySlot[] {
   if (!window || unitIds.length === 0) return [];
   const now = (input.now ?? new Date()).getTime();
   const notice = Math.max(0, input.minNoticeMin ?? 0) * 60_000;
-  const far = beyondDaysAhead(date, input.maxDaysAhead, input.now ?? new Date());
-  const dayStart = venueInstant(date).getTime();
+  const far = beyondDaysAhead(date, input.maxDaysAhead, input.now ?? new Date(), input.timeZone);
+  const dayStart = venueInstant(date, '00:00', input.timeZone).getTime();
   const day = DAY_KEYS[weekdayOf(date)]!;
   const out: DaySlot[] = [];
   for (const t of input.types) {
@@ -443,16 +441,16 @@ export interface OpenStatus {
 }
 
 /** "Open now, closes 22:00" or "Closed, opens 08:00 tomorrow", from the weekly hours and venue-wide closures. */
-export function openStatus(hours: WeeklyHours | null | undefined, closures: ClosureLike[] = [], now: Date = new Date()): OpenStatus {
+export function openStatus(hours: WeeklyHours | null | undefined, closures: ClosureLike[] = [], now: Date = new Date(), zone: string = DEFAULT_ZONE): OpenStatus {
   const whole = closures.filter((c) => !c.space_id);
   const closedAt = (ms: number) => whole.find((c) => new Date(c.starts_at).getTime() <= ms && new Date(c.ends_at).getTime() > ms);
-  const today = venueYmd(now);
+  const today = venueYmd(now, zone);
   const nowMs = now.getTime();
   for (let i = 0; i <= 7; i += 1) {
     const ymd = addDaysYmd(today, i);
     const w = openWindowFor(ymd, hours);
     if (!w) continue;
-    const start = venueInstant(ymd).getTime();
+    const start = venueInstant(ymd, '00:00', zone).getTime();
     const opens = start + w.open * 60_000;
     const shuts = start + w.close * 60_000;
     if (shuts <= nowMs) continue;
@@ -460,7 +458,7 @@ export function openStatus(hours: WeeklyHours | null | undefined, closures: Clos
     const closure = closedAt(at);
     if (closure) {
       const reopens = new Date(closure.ends_at).getTime();
-      if (reopens < shuts) return { open: false, always: false, closesAt: null, next: { ymd: venueYmd(new Date(reopens)), time: venueTime(new Date(reopens)) } };
+      if (reopens < shuts) return { open: false, always: false, closesAt: null, next: { ymd: venueYmd(new Date(reopens), zone), time: venueTime(new Date(reopens), zone) } };
       continue;
     }
     if (opens <= nowMs) {

@@ -3,7 +3,7 @@ import {
   activityGrid,
   buildRecord,
   eloUpdate,
-  endOfTonightLusaka,
+  endOfTonight,
   gameScore,
   headToHead,
   opponentScore,
@@ -96,7 +96,7 @@ describe('matchmaking', () => {
     expect(slotLabel('3-evening')).toBe('Wednesday evenings');
   });
   it('Free tonight ends at midnight in Lusaka', () => {
-    expect(endOfTonightLusaka(new Date('2026-11-20T15:00:00Z'))).toBe('2026-11-20T22:00:00.000Z');
-    expect(endOfTonightLusaka(new Date('2026-11-20T22:30:00Z'))).toBe('2026-11-21T22:00:00.000Z');
+    expect(endOfTonight(new Date('2026-11-20T15:00:00Z'))).toBe('2026-11-20T22:00:00.000Z');
+    expect(endOfTonight(new Date('2026-11-20T22:30:00Z'))).toBe('2026-11-21T22:00:00.000Z');
   });
 });

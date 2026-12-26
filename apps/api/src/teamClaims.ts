@@ -18,6 +18,7 @@ import { notes } from './notes.js';
 import type { Told } from './notes.js';
 import { ruleProblems, type CompetitionRules } from './seasons.js';
 import { isPlatformAdmin, requireAdmin } from './venues.js';
+import { requireActiveTeam } from './fees.js';
 
 // Teams an organiser listed before their captain came: claiming one, taking a wrong claim back, joining two records of
 // the same team, and who is registered to play for a team in a competition. Every function takes the service client
@@ -241,6 +242,21 @@ export async function teamClaimState(svc: SupabaseClient, userId: string, teamId
   };
 }
 
+/** Teams by name, for someone adding theirs: whether it is waiting for its captain, and how people join it. No player names. */
+export async function findTeams(svc: SupabaseClient, userId: string, search: string) {
+  // Wildcard characters are dropped before the length check, so they can't be used to list every team.
+  const wanted = search.replace(/[%_\\]/g, '').trim().toLowerCase();
+  if (wanted.length < 2) return { teams: [] };
+  const { data } = await svc.from('teams').select('id,name,area,logo_url,sport_id,listed_at,claimed_at,join_policy').ilike('name', `%${wanted}%`).limit(25);
+  const rows = (data ?? []) as { id: string; name: string; area: string | null; logo_url: string | null; sport_id: string; listed_at: string | null; claimed_at: string | null; join_policy: string | null }[];
+  if (!rows.length) return { teams: [] };
+  const { data: mine } = await svc.from('team_members').select('team_id').eq('user_id', userId);
+  const inAlready = new Set(((mine ?? []) as { team_id: string }[]).map((m) => m.team_id));
+  return {
+    teams: rows.map((t) => ({ id: t.id, name: t.name, area: t.area, logoUrl: t.logo_url ?? null, sportId: t.sport_id, unclaimed: !!t.listed_at && !t.claimed_at, joinPolicy: t.join_policy ?? 'invite', member: inAlready.has(t.id) })),
+  };
+}
+
 // --- Two records of one team ---------------------------------------------------------------------------------------------
 
 export async function requestMerge(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -364,6 +380,7 @@ export async function registerPlayers(svc: SupabaseClient, userId: string, raw: 
   const { c, claimed, captain, organiser } = await squadAccess(svc, input.competitionId, input.teamId, userId);
   if (!captain && !(organiser && !claimed)) throw new ActionError(403, claimed ? 'The team’s captain registers its players.' : 'Only the organiser can add players to this team.');
   const rules = (c.rules ?? {}) as CompetitionRules;
+  if (captain) await requireActiveTeam(svc, input.teamId, 'change its squad', deps);
   if (captain && !squadsOpen(rules, now)) throw new ActionError(409, 'Squads are locked for this league. Ask the organiser about the next transfer window.');
   if (input.names.length) {
     if (claimed) throw new ActionError(409, 'Invite players to the team instead of typing their names.');

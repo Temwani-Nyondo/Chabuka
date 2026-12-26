@@ -11,6 +11,7 @@ import { fetchCalendar, fetchRequests, fetchStats, fetchToday, longDay } from '.
 import type { CalBooking, CalendarView, RequestCard, VenueStats } from '../lib/venueBooking';
 import VenueCalendar, { CalendarLegend } from '../components/VenueCalendar';
 import { ClosuresCard, HoursCard, SpacesCard, StaffCard, WaitAppCard } from '../components/VenueSetup';
+import { myCurrency, myZone } from '../lib/place';
 import { slotLength } from '../components/venue/SlotTypesEditor';
 import VenueEditor from '../components/VenueEditor';
 import { GolfCoursesCard } from '../components/golf/CourseEditor';
@@ -32,7 +33,8 @@ export default function VenueManagePage() {
   const tab = (params.get('tab') as Tab) || 'calendar';
   const { session, user } = useAuth();
   const token = session?.access_token ?? '';
-  const today = venueYmd(new Date());
+  // The venue's own day once its calendar is in; until then this device's guess (see myZone).
+  const today = venueYmd(new Date(), myZone());
   const [venue, setVenue] = useState<Venue | null>(null);
   const [from, setFrom] = useState(mondayOf(today));
   const [date, setDate] = useState(today);
@@ -198,9 +200,9 @@ function CalendarTab({
 
 const PURPOSE = { team: 'team booking', open: 'open game', private: 'private' } as const;
 
-function bookingLine(b: CalBooking, teams: Record<string, string>): string {
+function bookingLine(b: CalBooking, teams: Record<string, string>, zone?: string): string {
   return [
-    `${venueTime(b.startsAt)} to ${venueTime(b.endsAt)}`,
+    `${venueTime(b.startsAt, zone)} to ${venueTime(b.endsAt, zone)}`,
     b.sessionName || null,
     b.purpose ? PURPOSE[b.purpose] : null,
     b.unitNo ? `unit ${b.unitNo}` : null,
@@ -265,7 +267,7 @@ function CellSheet({
                   <strong className="flex-1">{b.who}</strong>
                   <Badge tone={b.status === 'confirmed' ? 'brand' : 'hl'}>{b.status === 'confirmed' ? 'Booked' : 'Requested'}</Badge>
                 </div>
-                <span className="text-[13px] text-muted">{bookingLine(b, cal.teams)}</span>
+                <span className="text-[13px] text-muted">{bookingLine(b, cal.teams, cal.timeZone)}</span>
                 {b.phone ? <a href={`tel:${b.phone}`} className="text-[13px] font-semibold text-brand-text">{b.phone}</a> : null}
                 {b.note ? <span className="text-[13px]">"{b.note}"</span> : null}
                 {b.code ? <span className="text-[13px] text-muted">Code {b.code}</span> : null}
@@ -280,7 +282,7 @@ function CellSheet({
                       </Button>
                     </>
                   ) : null}
-                  {b.status === 'confirmed' && !cal.linked && !b.checkedIn && venueYmd(b.startsAt) === venueYmd(new Date()) ? (
+                  {b.status === 'confirmed' && !cal.linked && !b.checkedIn && venueYmd(b.startsAt, cal.timeZone) === venueYmd(new Date(), cal.timeZone) ? (
                     <Button size="sm" onClick={() => void run(() => runAction('check_in_space_booking', { venueId, bookingId: b.id }, token), 'Checked in.')}>
                       Check in
                     </Button>
@@ -335,7 +337,7 @@ function CellSheet({
                   <select className={fieldCls} value={sessionId} onChange={(e) => setSessionId(e.target.value)}>
                     {space.sessions.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name} ({slotLength(t.minutes)}{t.price ? `, ${formatMoney(t.price, space.currency ?? 'ZMW')}` : ''})
+                        {t.name} ({slotLength(t.minutes)}{t.price ? `, ${formatMoney(t.price, space.currency ?? myCurrency())}` : ''})
                       </option>
                     ))}
                   </select>
@@ -472,8 +474,8 @@ function TodayTab({ venueId, token, act }: { venueId: string; token: string; act
         {data.bookings.map((b) => (
           <ListRow
             key={b.id}
-            title={`${venueTime(b.startsAt)} ${b.who}`}
-            sub={[spaceName.get(b.spaceId ?? '') ?? 'Space', bookingLine(b, data.teams), b.code ? `code ${b.code}` : null].filter(Boolean).join(' · ')}
+            title={`${venueTime(b.startsAt, data.timeZone)} ${b.who}`}
+            sub={[spaceName.get(b.spaceId ?? '') ?? 'Space', bookingLine(b, data.teams, data.timeZone), b.code ? `code ${b.code}` : null].filter(Boolean).join(' · ')}
             trailing={
               b.checkedIn ? (
                 <Badge tone="brand">In</Badge>

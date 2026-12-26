@@ -23,7 +23,7 @@ export default function VenueBooker({ view, fixed, narrow, onBooked }: { view: P
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const venueId = view.venue.id;
-  const today = venueYmd(new Date());
+  const today = venueYmd(new Date(), view.venue.timeZone);
 
   const wantedDate = params.get('date') ?? fixed?.date ?? '';
   const [spaceId, setSpaceId] = useState(() => view.spaces.find((s) => s.id === params.get('space'))?.id ?? view.spaces[0]?.id ?? '');

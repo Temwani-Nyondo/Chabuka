@@ -1,3 +1,5 @@
+import { currencyFor } from '@chabuka/shared';
+import { requireOnlinePayments } from './billing.js';
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -195,6 +197,7 @@ export async function openPoolEntries(svc: SupabaseClient, userId: string, raw: 
   const s = g.pool_settings;
   if (s.entryFee <= 0) return { state: 'free', checkoutUrl: null };
   if (g.waitapp_event_id) return { state: 'open', checkoutUrl: g.waitapp_checkout_url };
+  await requireOnlinePayments(svc, userId);
   const { status, data } = await waitappCall(
     svc,
     userId,
@@ -340,7 +343,7 @@ export async function poolEntryForm(svc: SupabaseClient, id: string, now: Date) 
     open: g.status === 'registration' && !(g.registration_closes_at && new Date(g.registration_closes_at) < now),
     closesAt: g.registration_closes_at,
     entryFee: s.entryFee,
-    currency: (g['fee_currency'] as string | null) ?? 'ZMW',
+    currency: (g['fee_currency'] as string | null) ?? currencyFor(g['country_code'] as string | null),
     spotsLeft: Math.max(0, s.fieldLimit - taken),
   };
 }
@@ -993,7 +996,7 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
     description: g.description,
     bannerUrl: g.banner_url,
     settings: s,
-    currency: (g['fee_currency'] as string | null) ?? 'ZMW',
+    currency: (g['fee_currency'] as string | null) ?? currencyFor(g['country_code'] as string | null),
     organiser: g.organiser_id === userId,
     checkoutOpen: !!g.waitapp_checkout_url || s.entryFee <= 0,
     spotsLeft: Math.max(0, s.fieldLimit - entries.filter((e) => holding(e, now)).length),

@@ -8,6 +8,7 @@ import type { CalendarView, ClosureView, SpaceView, StaffView, WaitAppVenueInfo 
 import { Badge, Button, ButtonLink, Card, ErrorNote, ListRow, Section, Segmented, Sheet } from './ui';
 import { Field, ImageField, fieldCls } from './CompetitionForms';
 import SlotTypesEditor, { slotTypesProblem } from './venue/SlotTypesEditor';
+import { myCurrency } from '../lib/place';
 
 // Venue setup: spaces, opening hours, closures, staff and the WaitApp link. Every change goes through the API, which
 // writes to Chabuka for a Chabuka-only venue and to WaitApp for a linked one, so both apps always agree.
@@ -44,7 +45,7 @@ const blankSpace = (sports: string[]): SpaceForm => ({
   sizeNote: '',
   unitCount: 1,
   price: '',
-  currency: 'ZMW',
+  currency: myCurrency(),
   bookingMode: 'request',
   photo: null,
   active: true,
@@ -72,7 +73,7 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
             sizeNote: s.size_note ?? '',
             unitCount: s.unit_count,
             price: s.hourly_price != null ? String(s.hourly_price) : '',
-            currency: s.currency ?? 'ZMW',
+            currency: s.currency ?? myCurrency(),
             bookingMode: s.booking_mode,
             photo: s.photos[0] ?? null,
             active: s.active,
@@ -103,7 +104,7 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
             ...(form.sizeNote.trim() ? { sizeNote: form.sizeNote.trim() } : {}),
             unitCount: form.unitCount,
             hourlyPrice: price != null && !Number.isNaN(price) ? price : null,
-            ...(price || form.sessions.some((t) => t.price) ? { currency: form.currency.trim().toUpperCase() || 'ZMW' } : {}),
+            ...(price || form.sessions.some((t) => t.price) ? { currency: form.currency.trim().toUpperCase() || myCurrency() } : {}),
             sessions: form.kind === 'tee' ? [] : form.sessions.map((t) => ({ ...t, name: t.name.trim() })),
             minNoticeMin: form.notice,
             maxDaysAhead: form.daysAhead.trim() ? Math.max(1, Math.min(365, Math.round(Number(form.daysAhead) || 1))) : null,
@@ -203,7 +204,7 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
             </Field>
           </div>
           {form.kind === 'tee' ? null : (
-            <SlotTypesEditor value={form.sessions} onChange={(sessions) => setForm((f) => ({ ...f, sessions }))} hours={cal.hours} currency={form.currency || 'ZMW'} />
+            <SlotTypesEditor value={form.sessions} onChange={(sessions) => setForm((f) => ({ ...f, sessions }))} hours={cal.hours} currency={form.currency || myCurrency()} />
           )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Notice needed">
@@ -305,7 +306,8 @@ export function HoursCard({ venueId, hours, token, act }: { venueId: string; hou
 
 export function ClosuresCard({ venueId, cal, token, act }: { venueId: string; cal: CalendarView; token: string; act: Act }) {
   const [open, setOpen] = useState(false);
-  const today = venueYmd(new Date());
+  const zone = cal.timeZone;
+  const today = venueYmd(new Date(), zone);
   const [spaceId, setSpaceId] = useState('');
   const [fromDate, setFromDate] = useState(today);
   const [fromTime, setFromTime] = useState('06:00');
@@ -320,8 +322,8 @@ export function ClosuresCard({ venueId, cal, token, act }: { venueId: string; ca
     const body = {
       venueId,
       ...(spaceId ? { spaceId } : {}),
-      startsAt: venueInstant(fromDate, fromTime).toISOString(),
-      endsAt: venueInstant(toDate, toTime).toISOString(),
+      startsAt: venueInstant(fromDate, fromTime, zone).toISOString(),
+      endsAt: venueInstant(toDate, toTime, zone).toISOString(),
       reason: reason.trim(),
       cancelBookings,
     };
@@ -342,7 +344,7 @@ export function ClosuresCard({ venueId, cal, token, act }: { venueId: string; ca
   };
 
   const label = (c: ClosureView) =>
-    `${venueYmd(c.starts_at)} ${venueTime(c.starts_at)} to ${venueYmd(c.ends_at) === venueYmd(c.starts_at) ? '' : `${venueYmd(c.ends_at)} `}${venueTime(c.ends_at)}`;
+    `${venueYmd(c.starts_at, zone)} ${venueTime(c.starts_at, zone)} to ${venueYmd(c.ends_at, zone) === venueYmd(c.starts_at, zone) ? '' : `${venueYmd(c.ends_at, zone)} `}${venueTime(c.ends_at, zone)}`;
 
   return (
     <Section title="Closures" action={<Button size="sm" icon={<Plus size={16} />} onClick={() => setOpen(true)}>Add a closure</Button>}>

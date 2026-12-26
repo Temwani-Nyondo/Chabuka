@@ -1,3 +1,5 @@
+import { canPayOnline, countryOf, DEFAULT_ZONE, instantIn, isoIn } from '@chabuka/shared';
+import { placeOf } from './place.js';
 import { leagueRole } from './competitions.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -18,15 +20,21 @@ export const seasonRef = (seasonId: string, orgId: string) => `season:${seasonId
 export const teamRef = (competitionId: string, teamId: string) => `team:${competitionId}${teamId}`;
 
 /** WaitApp wants an event date in the future: the season start if it's ahead, otherwise tomorrow. */
-export function saleDate(startsOn: string | null, now: Date): string {
+export function saleDate(startsOn: string | null, now: Date, zone: string = DEFAULT_ZONE): string {
   const tomorrow = new Date(now.getTime() + 24 * 3600 * 1000).toISOString().slice(0, 10);
   const day = startsOn && startsOn > tomorrow ? startsOn : tomorrow;
-  return `${day}T08:00:00+02:00`;
+  return isoIn(instantIn(day, '08:00', zone), zone);
 }
 
 function withRef(checkoutUrl: string, ref: string): string {
   const sep = checkoutUrl.includes('?') ? '&' : '?';
   return `${checkoutUrl}${sep}cref=${encodeURIComponent(ref)}&qty=1`;
+}
+
+/** WaitApp takes mobile money only, so money can only be collected for someone where it does. */
+export async function requireOnlinePayments(svc: SupabaseClient, userId: string): Promise<void> {
+  const { countryCode } = await placeOf(svc, 'profiles', userId);
+  if (!canPayOnline(countryCode)) throw new ActionError(409, `Online payment is not available in ${countryOf(countryCode).name} yet. You can still collect the money yourself.`);
 }
 
 export async function putOnSale(
@@ -53,6 +61,7 @@ export async function putOnSale(
   },
   deps: Deps,
 ): Promise<{ eventId: string; checkoutUrl: string; currency: string | null; status: string | null; tiers?: { id: string; name: string }[] }> {
+  await requireOnlinePayments(svc, userId);
   const tiers = body.tiers ?? [{ name: body.tier ?? 'Ticket', price: body.price ?? 0, capacity: 2000 }];
   const { status, data } = await waitappCall(
     svc,
@@ -98,7 +107,7 @@ export async function openSeasonPayments(svc: SupabaseClient, userId: string, ra
   const fee = Number(s.registration_fee);
   if (fee <= 0) throw new ActionError(409, 'This season is free to take part in. Set a registration fee first.');
   if (!s.waitapp_event_id) {
-    const sale = await putOnSale(svc, userId, { id: s.id, kind: 'season', title: `${s.name}: season registration`, date: saleDate(s.starts_on, deps.now ?? new Date()), tier: 'Season registration', price: fee }, deps);
+    const sale = await putOnSale(svc, userId, { id: s.id, kind: 'season', title: `${s.name}: season registration`, date: saleDate(s.starts_on, deps.now ?? new Date(), (await placeOf(svc, 'organisations', s.org_id)).zone), tier: 'Season registration', price: fee }, deps);
     await svc.from('seasons').update({ waitapp_event_id: sale.eventId, waitapp_checkout_url: sale.checkoutUrl, fee_currency: sale.currency }).eq('id', s.id);
   }
   // Everyone already registered now owes the fee.
@@ -166,7 +175,7 @@ export async function openTeamEntryPayments(svc: SupabaseClient, userId: string,
   const fee = Number(c.team_entry_fee);
   if (fee <= 0) throw new ActionError(409, 'Set a team entry fee first.');
   if (!c.waitapp_event_id) {
-    const sale = await putOnSale(svc, userId, { id: c.id, kind: 'team_entry', title: `${c.name}: team entry`, date: saleDate(c.starts_on, deps.now ?? new Date()), tier: 'Team entry', price: fee, city: c.area }, deps);
+    const sale = await putOnSale(svc, userId, { id: c.id, kind: 'team_entry', title: `${c.name}: team entry`, date: saleDate(c.starts_on, deps.now ?? new Date(), (await placeOf(svc, 'competitions', c.id)).zone), tier: 'Team entry', price: fee, city: c.area }, deps);
     await svc.from('competitions').update({ waitapp_event_id: sale.eventId, waitapp_checkout_url: sale.checkoutUrl, fee_currency: sale.currency }).eq('id', c.id);
   }
   await svc.from('competition_entries').update({ fee_status: 'due' }).eq('competition_id', c.id).eq('fee_status', 'none').in('status', ['pending', 'approved']);

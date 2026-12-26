@@ -140,7 +140,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
     setBusy(true);
     try {
       if (repeat) {
-        // startsAt is the local "YYYY-MM-DDTHH:MM" from the picker: Lusaka time.
+        // startsAt is the local "YYYY-MM-DDTHH:MM" from the picker: the time where the game is played.
         const [datePart = '', timePart = ''] = startsAt.split('T');
         const [y, m, d] = datePart.split('-').map(Number) as [number, number, number];
         const res = await runAction<{ seriesId: string; matchIds: string[] }>(

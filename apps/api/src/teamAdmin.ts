@@ -24,6 +24,7 @@ import type {
 import { ActionError, notifyUsers } from './actions.js';
 import { change, commit, follows, versionOf } from './lifecycle.js';
 import { notes } from './notes.js';
+import { requireActiveTeam } from './fees.js';
 
 // Team administration, availability, lineups and rule books. The tables have
 // no client policies: every read and write goes through here, after the
@@ -409,6 +410,7 @@ export async function saveLineup(service: SupabaseClient, userId: string, input:
   }
   let eligible: Set<string>;
   if (side.teamId) {
+    await requireActiveTeam(service, side.teamId, 'set line-ups');
     eligible = new Set((await membersOf(service, side.teamId)).map((m) => m.user_id));
   } else {
     // Pickup: a player can only be on one side.

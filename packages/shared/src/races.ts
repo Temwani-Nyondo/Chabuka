@@ -1,3 +1,4 @@
+import { DEFAULT_ZONE, instantIn, zoneOr } from './places.js';
 import { z } from 'zod';
 import { competitionDetails } from './competitions.js';
 import { COMPETITION_CATEGORIES } from './competitions.js';
@@ -630,7 +631,7 @@ export const raceDistanceInputSchema = z
     minAge: z.number().int().min(0).max(100).nullable().optional(),
     fieldLimit: z.number().int().min(1).max(50_000),
     price: z.number().min(0).max(1_000_000).default(0),
-    currency: z.string().trim().length(3).default('ZMW'),
+    currency: z.string().trim().length(3).optional(),
     bibFrom: z.number().int().min(1).max(999_999),
     bibTo: z.number().int().min(1).max(999_999),
   })
@@ -678,9 +679,9 @@ export const raceSettingsSchema = z.object({
 export type RaceSettings = z.infer<typeof raceSettingsSchema>;
 
 /** One line for the pack collection: structured if set, else the old free text. */
-export function packLine(s: Pick<RaceSettings, 'pack' | 'packCollection'>): string | null {
+export function packLine(s: Pick<RaceSettings, 'pack' | 'packCollection'>, zone: string = DEFAULT_ZONE): string | null {
   if (s.pack) {
-    const d = new Date(`${s.pack.date}T12:00:00+02:00`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Lusaka' });
+    const d = instantIn(s.pack.date, '12:00', zone).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: zoneOr(zone) });
     return `${d}, ${s.pack.from} to ${s.pack.to}, ${s.pack.place}${s.pack.note ? `. ${s.pack.note}` : ''}`;
   }
   return s.packCollection ? s.packCollection : null;

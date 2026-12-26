@@ -101,7 +101,7 @@ export const createOrgCircle = (token: string, body: { orgId: string; sportId: s
 export const askToJoinOrg = (token: string, orgId: string) => post<{ state: 'requested' | 'member' }>('/api/orgs/join-request', token, { orgId }, 'Could not send your request.');
 export const decideOrgJoin = (token: string, body: { orgId: string; userId: string; approve: boolean }) => post<{ state: string }>('/api/orgs/join-request/decide', token, body, 'Could not answer the request.');
 export const fetchOrgStanding = (token: string, orgId: string) => call<{ member: boolean; requested: boolean; staff: StaffRole | null }>(`/api/orgs/${orgId}/standing`, token, {}, 'Could not load.');
-export const createOrgTeam = (token: string, body: { orgId: string; name: string; sportId: string; categoryLabel?: string }) => post<{ teamId: string }>('/api/orgs/teams', token, body, 'Could not create the team.');
+export const createOrgTeam = (token: string, body: { orgId: string; name: string; sportId: string; categoryLabel?: string; groupId?: string }) => post<{ teamId: string }>('/api/orgs/teams', token, body, 'Could not create the team.');
 export const setSquad = (token: string, teamId: string, add: string[], remove: string[]) => post('/api/orgs/teams/squad', token, { teamId, add, remove }, 'Could not update the squad.');
 export const addTeamCoach = (token: string, teamId: string, staffUserId: string) => post('/api/orgs/teams/coach', token, { teamId, staffUserId }, 'Could not add the coach.');
 export const staffInvitePreview = (code: string) =>
@@ -205,3 +205,30 @@ export function parseRoster(text: string): { rows: RosterRow[]; problems: string
   });
   return { rows, problems };
 }
+
+// --- groups, school home, and asking to help run one (orgGroups.ts on the API) --------------------------------------
+export type GroupKind = 'houses' | 'grades' | 'classes' | 'other';
+export interface OrgGroup { id: string; name: string; colour: string | null; headCount: number | null; playerIds: string[]; teams: number }
+export interface GroupsView {
+  role: StaffRole;
+  title: string | null;
+  childrenAllowed: boolean;
+  sportIds: string[];
+  sets: { id: string; name: string; kind: GroupKind; groups: OrgGroup[] }[];
+}
+export interface HomeGame { id: string; home: string; away: string; homeScore: number | null; awayScore: number | null; status: string; startsAt: string | null }
+export interface OrgHomeView {
+  role: StaffRole;
+  teams: number;
+  joinRequests: number;
+  staffRequests: { userId: string; name: string; message: string | null }[];
+  today: HomeGame[];
+  coming: HomeGame[];
+  results: HomeGame[];
+}
+export const fetchGroups = (token: string, orgId: string) => call<GroupsView>(`/api/orgs/${orgId}/groups`, token, {}, 'Could not load the groups.');
+export const fetchOrgHome = (token: string, orgId: string) => call<OrgHomeView>(`/api/orgs/${orgId}/home`, token, {}, 'Could not load.');
+/** Every groups and set-up write: /api/orgs/<path>. */
+export const orgAction = <T = unknown>(token: string, path: string, body: unknown) => post<T>(`/api/orgs/${path}`, token, body, 'Could not save.');
+export const findOrgs = (token: string, search: string) =>
+  call<{ orgs: { id: string; name: string; kind: OrgKind; area: string | null; mine: boolean }[] }>(`/api/orgs-find?search=${encodeURIComponent(search)}`, token);

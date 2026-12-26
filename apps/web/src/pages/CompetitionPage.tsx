@@ -1,4 +1,5 @@
 import { useDataChanged } from '../lib/dataChanged';
+import SquadSheet from '../components/league/SquadSheet';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -85,6 +86,7 @@ export default function CompetitionPage() {
   const [busy, setBusy] = useState(false);
   const [resultFor, setResultFor] = useState<Fixture | null>(null);
   const [scheduleFor, setScheduleFor] = useState<Fixture | null>(null);
+  const [squadFor, setSquadFor] = useState<{ id: string; name: string } | null>(null);
   // Court, table and pitch names, to show on the draw and the fixtures.
   const [courtNames, setCourtNames] = useState<Map<string, string>>(new Map());
   useEffect(() => {
@@ -335,14 +337,18 @@ export default function CompetitionPage() {
             <div className="grid gap-2 sm:grid-cols-2">
               {approved.map((e) => {
                 const team = view.teams.get(e.team_id);
+                const squads = !!token && c.kind === 'league' && (view.isOrganiser || view.myTeams.some((m) => m.team.id === e.team_id));
                 return (
-                  <Link key={e.team_id} to={`/teams/${e.team_id}`} className="flex items-center gap-3 rounded-2xl border border-line bg-surface p-3 text-ink no-underline hover:border-line-strong">
+                  <div key={e.team_id} className="flex flex-col gap-1.5">
+                  <Link to={`/teams/${e.team_id}`} className="flex items-center gap-3 rounded-2xl border border-line bg-surface p-3 text-ink no-underline hover:border-line-strong">
                     <Crest id={e.team_id} name={team?.name ?? 'Team'} src={team?.logo_url} size={40} />
                     <span className="min-w-0 flex-1">
                       <strong className="block truncate">{team?.name ?? 'Team'}</strong>
                       <span className="text-[13px] text-muted">{[team?.area, e.group_label ? `Group ${e.group_label}` : null].filter(Boolean).join(' · ')}</span>
                     </span>
                   </Link>
+                  {squads ? <Button size="sm" onClick={() => setSquadFor({ id: e.team_id, name: team?.name ?? 'Team' })}>Squad</Button> : null}
+                  </div>
                 );
               })}
             </div>
@@ -351,6 +357,7 @@ export default function CompetitionPage() {
 
         {tab === 'news' ? <News view={view} busy={busy} onPost={(text) => act((t) => runAction('post_announcement', { competitionId: c.id, text, type: 'update' }, t), 'Posted.')} /> : null}
 
+        {token ? <SquadSheet token={token} competitionId={c.id} team={squadFor} onClose={() => setSquadFor(null)} /> : null}
         {tab === 'manage' && view.isOrganiser ? <Manage view={view} busy={busy} act={act} onSettle={openResult} onSchedule={(f) => setScheduleFor(f)} reload={reload} /> : null}
       </div>
 

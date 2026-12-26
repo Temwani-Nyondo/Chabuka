@@ -2,6 +2,7 @@ import type { RaceDiscipline, RaceSettings, ResultStatus, RoutePoi, RoutePoint }
 import { API_BASE, runAction } from './api';
 import { loadGoogleMaps } from './googleMaps';
 import { saveFile } from './saveFile';
+import { myCountry } from './place';
 
 // Race events: reads for the race page, the organiser, the finish line and My races, plus the browser-side
 // "follow roads" lookup for the route planner (Google Directions with the browser key; straight lines if unavailable).
@@ -67,6 +68,9 @@ export interface RaceView {
     organiser_id: string;
     organiser_name: string | null;
     status: string;
+    /** The clock the race runs on. */
+    time_zone?: string | null;
+    country_code?: string | null;
     category: string;
     starts_on: string;
     area: string | null;
@@ -176,7 +180,7 @@ export async function geocodeArea(area: string): Promise<{ lat: number; lng: num
   const g = await loadGoogleMaps();
   if (!g?.maps?.Geocoder || !area.trim()) return null;
   return new Promise((resolve) => {
-    new g.maps.Geocoder().geocode({ address: area, componentRestrictions: { country: 'ZM' } }, (res, status) => {
+    new g.maps.Geocoder().geocode({ address: area, ...(myCountry().zones.length ? { componentRestrictions: { country: myCountry().code } } : {}) }, (res, status) => {
       const loc = status === 'OK' ? res?.[0]?.geometry?.location : null;
       resolve(loc ? { lat: Math.round(loc.lat() * 1e6) / 1e6, lng: Math.round(loc.lng() * 1e6) / 1e6 } : null);
     });

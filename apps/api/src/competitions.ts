@@ -1,10 +1,11 @@
+import { dayIn } from '@chabuka/shared';
+import { placeOf } from './place.js';
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   competitionSchema,
   fixtureSchema,
   groupDraw,
-  SERIES_TZ_OFFSET_MINUTES,
   isDrawFormat,
   leagueRounds,
   leagueTable,
@@ -36,6 +37,7 @@ import type { Write } from './lifecycle.js';
 import { checkCompetitionRules } from './seasons.js';
 import { planRows } from './drawStore.js';
 import type { DrawConfig } from './drawStore.js';
+import { requireCanEnter } from './fees.js';
 
 // Competitions v2 and recurring game series. Every function takes the service
 // client and does its own permission checks first, like teamAdmin.ts.
@@ -396,6 +398,7 @@ export async function enterTeam(
     const existing = entries.find((e) => e.team_id === team.id);
     if (existing && (existing.status === 'pending' || existing.status === 'approved')) return { status: existing.status };
 
+    await requireCanEnter(service, [team.id], c.id);
     // The organiser's own rules (age bracket, sex, season membership, zone, grades, teams per player, transfers), if any.
     await checkCompetitionRules(service, c.id, team.id);
     for (const q of c.registration_questions.filter((x) => x.required)) {
@@ -865,16 +868,17 @@ async function loadSeries(service: SupabaseClient, id: string): Promise<SeriesRo
 }
 
 const UPCOMING = 4;
-/** The day a game falls on in Lusaka: which week of its series it is, even if it is later played on another day. */
-const seriesDay = (iso: string) => new Date(new Date(iso).getTime() + SERIES_TZ_OFFSET_MINUTES * 60_000).toISOString().slice(0, 10);
-
 // Keep the next four games in place. Each week belongs to its own date, so a skipped week is never made again and a
 // game moved to another day never brings a second one.
 export async function topUpSeries(service: SupabaseClient, seriesId: string, now: Date = new Date()): Promise<string[]> {
   const created: string[] = [];
   const s = await loadSeries(service, seriesId);
   if (s.status !== 'active') return created;
-  const dates = nextSeriesDates({ weekday: s.weekday, time: s.local_time, intervalWeeks: s.interval_weeks, startsOn: s.starts_on, until: s.until }, now, UPCOMING);
+  // The series keeps the clock of its venue, or else of whoever runs it.
+  const { zone } = s.venue_id ? await placeOf(service, 'venues', s.venue_id) : await placeOf(service, 'profiles', s.organiser_id);
+  // The day a game falls on there: which week of its series it is, even if it is later played on another day.
+  const seriesDay = (iso: string) => dayIn(iso, zone);
+  const dates = nextSeriesDates({ weekday: s.weekday, time: s.local_time, intervalWeeks: s.interval_weeks, startsOn: s.starts_on, until: s.until }, now, UPCOMING, zone);
   const { data, error } = await service.from('matches').select('id,starts_at,series_date').eq('series_id', s.id);
   if (error) throw new ActionError(500, 'Could not load the series.');
   const used = new Set(((data ?? []) as { starts_at: string; series_date?: string | null }[]).map((m) => m.series_date ?? seriesDay(m.starts_at)));

@@ -271,7 +271,7 @@ export default function ProfilePage() {
                         sportLabel(l.sport?.name),
                         l.isOrganiser ? 'You host' : null,
                         statusBadge(l)?.label,
-                        laterDates.length ? seriesLine(l.match.starts_at, laterDates) : null,
+                        laterDates.length ? seriesLine(l.match.starts_at, laterDates, l.match.time_zone) : null,
                       ]
                         .filter(Boolean)
                         .join(' · ')}

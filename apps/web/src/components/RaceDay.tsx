@@ -59,7 +59,7 @@ export function RaceDayPanel({ view }: { view: RaceView }) {
           {distances.map((d) => (
             <li key={d.id} className="flex items-center justify-between gap-3 rounded-xl bg-surface-2 px-3 py-2 text-[15px]">
               <strong>{d.name}</strong>
-              <span className="flex items-center gap-1.5 font-semibold"><Clock size={15} className="text-muted" /> {venueTime(d.starts_at)}</span>
+              <span className="flex items-center gap-1.5 font-semibold"><Clock size={15} className="text-muted" /> {venueTime(d.starts_at, view.race.time_zone ?? undefined)}</span>
             </li>
           ))}
         </ul>

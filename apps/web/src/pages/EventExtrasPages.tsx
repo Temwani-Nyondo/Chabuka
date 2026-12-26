@@ -22,7 +22,7 @@ interface Impact {
   };
 }
 
-const day = (iso: string) => new Date(`${iso}T12:00:00+02:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lusaka' });
+const day = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 function useJson<T>(path: string | null): { data: T | null; error: string | null } {
   const [data, setData] = useState<T | null>(null);

@@ -138,7 +138,7 @@ export const fetchMyCreator = (token: string) =>
   get<{ creator: { handle: string; displayName: string; status: string; reviewNote: string | null } | null }>('/api/me/creator', token, 'Could not load.').then((r) => r.creator);
 export const fetchFollowing = (token: string) => get<{ items: FeedItem[]; follows: number }>('/api/following', token, 'Could not load your feed.');
 export const fetchPlayer = (token: string, id: string) => get<PlayerView>(`/api/players/${id}`, token, 'Player not found.');
-export const fetchFollowState = (token: string, type: string, id: string) => get<{ following: boolean; followers: number }>(`/api/follow-state/${type}/${id}`, token, 'Could not load.');
+export const fetchFollowState = (token: string, type: string, id: string) => get<{ following: boolean; followers: number; alerts: { kickoff: boolean; final: boolean; weekly: boolean } | null }>(`/api/follow-state/${type}/${id}`, token, 'Could not load.');
 export const fetchCreatorApplications = (token: string, status: string) =>
   get<{ user_id: string; handle: string; display_name: string; bio: string; pitch: string | null; links: string[]; sports: string[]; status: string; review_note: string | null; account_name: string | null; created_at: string }[]>(
     `/api/admin/creators?status=${status}`,

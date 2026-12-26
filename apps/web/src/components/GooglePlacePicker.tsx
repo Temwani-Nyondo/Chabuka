@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_MAP_CENTER } from '@chabuka/shared';
 import { googleMapsKey, loadGoogleMaps } from '../lib/googleMaps';
+import { myCountry } from '../lib/place';
 
 export interface GooglePlacePick {
   placeId?: string;
@@ -109,7 +110,7 @@ export default function GooglePlacePicker({ onPick }: Props) {
           const { suggestions: found } =
             await g.maps.places.AutocompleteSuggestion.fetchAutocompleteSuggestions({
               input: text,
-              includedRegionCodes: ['ZM'],
+              ...(myCountry().zones.length ? { includedRegionCodes: [myCountry().code] } : {}),
               sessionToken: sessionRef.current,
             });
           setSuggestions(
@@ -169,7 +170,7 @@ export default function GooglePlacePicker({ onPick }: Props) {
       <input
         ref={inputRef}
         className="input"
-        placeholder="Search a place in Zambia — e.g. Showgrounds, Lusaka"
+        placeholder={myCountry().zones.length ? `Search a place in ${myCountry().name}` : 'Search a place'}
         aria-label="Search a place"
         disabled={status === 'unavailable'}
         onChange={(e) => search(e.target.value)}

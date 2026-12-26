@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { guestBookingSchema, venueInstant, venueTime, venueYmd } from '@chabuka/shared';
+import { guestBookingSchema, venueInstant, venueTime, venueYmd, zoneOr } from '@chabuka/shared';
 import { ActionError } from './actions.js';
 import { sendGuestMail, type SendGuestMail } from './guestEmail.js';
 import { cancelSpaceBooking, getAvailability, listSpaces, loadVenueRow, myBookings, requestSpace } from './venueBooking.js';
@@ -179,6 +179,7 @@ export async function guestView(svc: SupabaseClient, token: string, deps: GuestD
     status,
     venueId: venue.id,
     venueName: venue.name,
+    timeZone: zoneOr(venue.time_zone),
     spaceName: space?.name ?? bookings[0]?.spaceName ?? 'Space',
     date: row.input.date,
     startTime: row.input.startTime,
@@ -226,7 +227,7 @@ export async function emailGuests(
       details: [
         ['Venue', view.venueName],
         ['Space', view.spaceName],
-        ...(startsAt ? ([['When', `${longDay(venueYmd(startsAt))}, ${venueTime(startsAt)}`]] as [string, string][]) : [['When', `${longDay(view.date)}, ${venueTime(venueInstant(view.date, view.startTime))}`] as [string, string]]),
+        ...(startsAt ? ([['When', `${longDay(venueYmd(startsAt, view.timeZone))}, ${venueTime(startsAt, view.timeZone)}`]] as [string, string][]) : [['When', `${longDay(view.date)}, ${venueTime(venueInstant(view.date, view.startTime, view.timeZone), view.timeZone)}`] as [string, string]]),
       ],
       button: pay ? { label: 'Pay now', url: pay.checkoutUrl! } : { label: 'View my booking', url: guestLink(row.id) },
       codes: view.bookings.filter((b) => b.status === 'confirmed' && !b.checkoutUrl && b.code).map((b) => b.code!),

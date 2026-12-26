@@ -94,11 +94,11 @@ export default function RacePostersPage() {
       .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
       .map((d) => {
         const e = rowEdits[d.id];
-        return { label: e?.label ?? d.name, time: e?.time ?? `${venueTime(d.starts_at)}` };
+        return { label: e?.label ?? d.name, time: e?.time ?? `${venueTime(d.starts_at, view.race.time_zone ?? undefined)}` };
       });
     const yearMatch = /\b(20\d\d)\b/.exec(view.race.name);
     const raceName = yearMatch ? view.race.name.replace(yearMatch[0], '').trim() : view.race.name;
-    const pd = s.pack ? new Date(`${s.pack.date}T12:00:00+02:00`) : null;
+    const pd = s.pack ? new Date(`${s.pack.date}T12:00:00Z`) : null;
     return {
       raceName,
       year: yearMatch?.[1] ?? view.race.starts_on.slice(0, 4),
@@ -112,9 +112,9 @@ export default function RacePostersPage() {
       pack:
         s.pack && pd
           ? {
-              weekday: pd.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'Africa/Lusaka' }),
-              day: pd.toLocaleDateString('en-GB', { day: '2-digit', timeZone: 'Africa/Lusaka' }),
-              month: pd.toLocaleDateString('en-GB', { month: 'long', timeZone: 'Africa/Lusaka' }),
+              weekday: pd.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' }),
+              day: pd.toLocaleDateString('en-GB', { day: '2-digit', timeZone: 'UTC' }),
+              month: pd.toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' }),
               from: s.pack.from,
               to: s.pack.to,
               place: edits.place || s.pack.place,
@@ -130,7 +130,7 @@ export default function RacePostersPage() {
         // The title usually is the distance ("6 km"); only repeat the length when the name doesn't already say it.
         const kmText = `${km % 1 ? km.toFixed(1) : km} km`;
         const title = edits.block || d.name;
-        return { title, subtitle: /\d/.test(title) ? `Start ${venueTime(d.starts_at)}` : `${kmText} · start ${venueTime(d.starts_at)}`, map: routeMap, ownImage: ownData };
+        return { title, subtitle: /\d/.test(title) ? `Start ${venueTime(d.starts_at, view.race.time_zone ?? undefined)}` : `${kmText} · start ${venueTime(d.starts_at, view.race.time_zone ?? undefined)}`, map: routeMap, ownImage: ownData };
       })(),
       footer: edits.footer || null,
     };
@@ -273,8 +273,8 @@ export default function RacePostersPage() {
               <>
                 {[...view.distances].sort((a, b) => a.starts_at.localeCompare(b.starts_at)).map((d) => (
                   <div key={d.id} className="grid grid-cols-[1fr_90px] gap-2">
-                    <input className={fieldCls} aria-label="Distance" value={rowEdits[d.id]?.label ?? d.name} maxLength={24} onChange={(e) => setRowEdits({ ...rowEdits, [d.id]: { label: e.target.value, time: rowEdits[d.id]?.time ?? venueTime(d.starts_at) } })} />
-                    <input className={fieldCls} aria-label="Start time" value={rowEdits[d.id]?.time ?? venueTime(d.starts_at)} maxLength={10} onChange={(e) => setRowEdits({ ...rowEdits, [d.id]: { label: rowEdits[d.id]?.label ?? d.name, time: e.target.value } })} />
+                    <input className={fieldCls} aria-label="Distance" value={rowEdits[d.id]?.label ?? d.name} maxLength={24} onChange={(e) => setRowEdits({ ...rowEdits, [d.id]: { label: e.target.value, time: rowEdits[d.id]?.time ?? venueTime(d.starts_at, view.race.time_zone ?? undefined) } })} />
+                    <input className={fieldCls} aria-label="Start time" value={rowEdits[d.id]?.time ?? venueTime(d.starts_at, view.race.time_zone ?? undefined)} maxLength={10} onChange={(e) => setRowEdits({ ...rowEdits, [d.id]: { label: rowEdits[d.id]?.label ?? d.name, time: e.target.value } })} />
                   </div>
                 ))}
                 <Field label="Gates line"><input className={fieldCls} value={edits.gates} placeholder={s.gatesOpenAt ?? '03:50'} onChange={(e) => setEdits({ ...edits, gates: e.target.value })} /></Field>

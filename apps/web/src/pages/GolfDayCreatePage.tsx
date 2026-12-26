@@ -9,6 +9,7 @@ import type { CourseView } from '../lib/golf';
 import { CourseCardForm } from '../components/golf/CourseEditor';
 import { Button, Card, ErrorNote, Section, Segmented, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+import { myCurrency, myZone } from '../lib/place';
 
 // Organise a golf day: the course (one on Chabuka, or enter the card for one that isn't), the format, the start and
 // the entry fee. Players enter with their handicap index; the organiser groups them into flights later.
@@ -53,7 +54,7 @@ export default function GolfDayCreatePage() {
     try {
       if (!courseId) throw new Error('Pick the course.');
       if (!date) throw new Error('Pick the date.');
-      const firstTeeAt = venueInstant(date, time).toISOString();
+      const firstTeeAt = venueInstant(date, time, myZone()).toISOString();
       const sideContests = [
         ...(longestDrive ? [{ type: 'longest_drive', hole: Number(longestDrive) }] : []),
         ...(nearestPin ? [{ type: 'nearest_pin', hole: Number(nearestPin) }] : []),
@@ -74,7 +75,7 @@ export default function GolfDayCreatePage() {
             firstTeeAt,
             intervalMin: interval,
             entryFee: fee.trim() ? Number(fee) : 0,
-            currency: 'ZMW',
+            currency: myCurrency(),
             fieldLimit: field,
             maxHandicap: maxHcp,
             sideContests,

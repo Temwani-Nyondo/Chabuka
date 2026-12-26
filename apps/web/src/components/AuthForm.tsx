@@ -6,6 +6,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import Turnstile, { TURNSTILE_SITE_KEY } from './Turnstile';
 import type { TurnstileHandle } from './Turnstile';
 import { pendingForSignUp, pendingQuery } from '../lib/pendingInvite';
+import { intentForSignUp } from '../lib/intent';
 
 type Mode = 'signin' | 'signup' | 'forgot';
 
@@ -176,7 +177,7 @@ export default function AuthForm({
         options: {
           // The invite (or page) that brought them here rides on the account, so it survives the confirmation
           // email being opened in another browser.
-          data: { name: name.trim(), ...pendingForSignUp() },
+          data: { name: name.trim(), ...pendingForSignUp(), ...intentForSignUp() },
           captchaToken: captcha ?? undefined,
           // The confirmation email bounces back to OUR url; Supabase
           // verifies the link and hands the session to the app there.

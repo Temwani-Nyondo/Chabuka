@@ -12,9 +12,10 @@
 //
 // Writes use the service client: invite rows belong to their creator under RLS, so a claimer can't update them.
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { groupLinkSchema, inviteCodeSchema, inviteToMatchSchema, shareLinkSchema, type InvitePreview } from '@chabuka/shared';
+import { currencyFor, groupLinkSchema, inviteCodeSchema, inviteToMatchSchema, shareLinkSchema, type InvitePreview } from '@chabuka/shared';
 import { ActionError, joinCircle, joinMatch, notifyUsers } from './actions.js';
 import { isMinor } from './guardians.js';
+import { requireActiveTeam } from './fees.js';
 
 type Deps = { now?: Date };
 
@@ -244,7 +245,7 @@ export async function invitePreview(svc: SupabaseClient, code: string, deps: Dep
         endsOn: comp.ends_on,
         area: comp.area,
         entryFee: fee > 0 ? fee : null,
-        feeCurrency: fee > 0 ? comp.fee_currency ?? 'ZMW' : null,
+        feeCurrency: fee > 0 ? comp.fee_currency ?? currencyFor((comp as { country_code?: string | null }).country_code) : null,
         spotsLeft: Math.max(0, comp.max_entries - taken),
         maxEntries: comp.max_entries,
       };
@@ -438,6 +439,7 @@ export async function groupInviteLink(svc: SupabaseClient, userId: string, raw: 
     if (!team) throw new ActionError(404, 'Team not found.');
     const { data: m } = await svc.from('team_members').select('role').eq('team_id', team.id).eq('user_id', userId).maybeSingle();
     if (!m) throw new ActionError(403, 'Join the team to invite people.');
+    await requireActiveTeam(svc, team.id, 'invite people');
     target = { team_id: team.id };
     text = (url) => `Join ${team.name} on Chabuka. ${url}`;
   } else if (input.orgId) {

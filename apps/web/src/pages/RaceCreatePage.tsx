@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import SportHeader from '../components/ui/SportHeader';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
-import { CATEGORY_LABELS, COMPETITION_CATEGORIES, DEFAULT_AGE_BANDS, DEFAULT_RIDE_WAIVER, RACE_PRESETS, RIDE_PRESETS, createRaceSchema, formatMoney, raceWords } from '@chabuka/shared';
+import { CATEGORY_LABELS, COMPETITION_CATEGORIES, DEFAULT_AGE_BANDS, DEFAULT_RIDE_WAIVER, RACE_PRESETS, RIDE_PRESETS, createRaceSchema, formatMoney, raceWords, instantIn } from '@chabuka/shared';
 import type { CompetitionCategory, RaceDiscipline, Sport, Wave } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
@@ -10,6 +10,7 @@ import { fetchSports } from '../lib/matches';
 import { Badge, Button, Card, Chip, ErrorNote, cx } from '../components/ui';
 import { EventDetailsFields, Field, detailsToInput, emptyDetails, fieldCls } from '../components/CompetitionForms';
 import type { EventDetails } from '../components/CompetitionForms';
+import { myCurrency, myZone } from '../lib/place';
 
 // Organise a race or a ride (cycling): what kind, the distances (fee, field size, start time, bibs), the event details (banner, host,
 // cause, sponsors later), and registration (waiver, waves, closing date). The course for each distance is drawn on
@@ -95,7 +96,7 @@ export default function RaceCreatePage() {
   };
 
   const build = () => {
-    const iso = (t: string) => (date ? new Date(`${date}T${t || '06:00'}:00+02:00`).toISOString() : '');
+    const iso = (t: string) => (date ? instantIn(date, t || '06:00', myZone()).toISOString() : '');
     return {
       name: name.trim(),
       sportId,
@@ -111,7 +112,7 @@ export default function RaceCreatePage() {
         minAge: d.minAge ? Number(d.minAge) : null,
         fieldLimit: Number(d.limit) || 0,
         price: d.price ? Number(d.price) : 0,
-        currency: 'ZMW',
+        currency: myCurrency(),
         bibFrom: Number(d.bibFrom) || 0,
         bibTo: Number(d.bibTo) || 0,
       })),
@@ -239,7 +240,7 @@ export default function RaceCreatePage() {
                 <Field label="Field limit">
                   <input className={fieldCls} inputMode="numeric" value={d.limit} onChange={(e) => setD(i, { limit: e.target.value })} />
                 </Field>
-                <Field label="Entry fee (ZMW)" hint="Empty = free">
+                <Field label={`Entry fee (${myCurrency()})`} hint="Empty = free">
                   <input className={fieldCls} inputMode="decimal" value={d.price} onChange={(e) => setD(i, { price: e.target.value })} placeholder="0" />
                 </Field>
                 <Field label="Cut-off (min)">
@@ -332,7 +333,7 @@ export default function RaceCreatePage() {
               <span className="font-semibold">
                 {d.name} <span className="font-normal text-muted">{d.km} km, {d.time}</span>
               </span>
-              <Badge tone={Number(d.price) > 0 ? 'neutral' : 'brand'}>{Number(d.price) > 0 ? formatMoney(d.price, 'ZMW') : 'Free'}</Badge>
+              <Badge tone={Number(d.price) > 0 ? 'neutral' : 'brand'}>{Number(d.price) > 0 ? formatMoney(d.price, myCurrency()) : 'Free'}</Badge>
             </div>
           ))}
           <p className="m-0 pt-2 text-[13px] text-muted">Next you draw each course on the map{anyPaid ? ' and put paid entries on sale through WaitApp' : ''}.</p>
