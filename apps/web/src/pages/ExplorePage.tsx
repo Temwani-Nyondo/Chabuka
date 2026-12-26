@@ -19,6 +19,7 @@ import { fetchOpenChallenges } from '../lib/teams';
 import type { ChallengeListing } from '../lib/teams';
 import { fetchVenues } from '../lib/venues';
 import { fetchCompetitions } from '../lib/competitions';
+import { sportBackdrop } from '../lib/sportArt';
 import { fetchCircles } from '../lib/circles';
 import type { CircleListing } from '../lib/circles';
 import { useMatchActions } from '../lib/useMatchActions';
@@ -385,9 +386,7 @@ export default function ExplorePage() {
                 {v.photos[0] ? (
                   <img src={v.photos[0]} alt="" className="h-32 w-full object-cover" />
                 ) : (
-                  <span className="flex h-32 items-center justify-center bg-surface-2 text-muted">
-                    <Building size={28} />
-                  </span>
+                  <img src={sportBackdrop(v.sports[0])} alt="" className="h-32 w-full object-cover" />
                 )}
                 <span className="flex flex-col gap-1 p-3">
                   <strong>{v.name}</strong>

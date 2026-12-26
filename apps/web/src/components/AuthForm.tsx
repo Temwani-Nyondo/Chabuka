@@ -392,7 +392,7 @@ export default function AuthForm({
           <div className="field">
             <div className="field-row">
               <label htmlFor="auth-password">Password</label>
-              <button type="button" className="link-btn" onClick={() => switchMode('forgot')}>
+              <button type="button" className="link-btn -my-3 min-h-11" onClick={() => switchMode('forgot')}>
                 Forgot password?
               </button>
             </div>

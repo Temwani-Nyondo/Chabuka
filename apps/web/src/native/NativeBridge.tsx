@@ -38,7 +38,7 @@ export default function NativeBridge() {
       ]);
       if (stopped) return;
       const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      StatusBar.setBackgroundColor({ color: dark ? '#0d0f0e' : '#f6f7f5' }).catch(() => undefined);
+      StatusBar.setBackgroundColor({ color: dark ? '#141414' : '#ffffff' }).catch(() => undefined);
       StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light }).catch(() => undefined);
 
       // Web Share is missing in Android web views; give the site the same call, backed by the phone's share sheet.

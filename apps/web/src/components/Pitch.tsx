@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { cx } from './ui';
+import { Bib, cx } from './ui';
 
 type Surface = 'football' | 'basketball' | 'netball';
 
@@ -76,8 +76,8 @@ function Markings({ surface, variant }: { surface: Surface; variant: 'half' | 'f
 
 const SURFACE_BG: Record<Surface, string> = {
   football: 'var(--pitch)',
-  basketball: '#9a5b2e',
-  netball: '#24577a',
+  basketball: '#AD431C',
+  netball: '#5B2BB0',
 };
 
 // A playing surface in portrait. Children are absolutely positioned tokens.
@@ -109,29 +109,9 @@ export function PitchSurface({
   );
 }
 
-// A shirt (football) or a vest (court sports) in the team's colour.
-export function Shirt({ colour, number, size = 34, vest, light }: { colour: string; number?: number | string | null; size?: number; vest?: boolean; light?: boolean }) {
-  const ink = light ? '#0e1411' : '#ffffff';
-  return (
-    <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
-      <path
-        d={
-          vest
-            ? 'M12 3 L15 3 Q20 9 25 3 L28 3 L31 12 L31 37 L9 37 L9 12 Z'
-            : 'M13 4 L7 6.5 L1.5 12.5 L6.5 18.5 L10 16.5 L10 36 L30 36 L30 16.5 L33.5 18.5 L38.5 12.5 L33 6.5 L27 4 Q20 9.5 13 4 Z'
-        }
-        fill={colour}
-        stroke="rgba(255,255,255,0.9)"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      {number != null && number !== '' ? (
-        <text x="20" y="28.5" textAnchor="middle" fontFamily="Inter, sans-serif" fontSize="12" fontWeight="800" fill={ink}>
-          {number}
-        </text>
-      ) : null}
-    </svg>
-  );
+// A player's bib in the team's colour.
+export function Shirt({ colour, number, size = 34, light }: { colour: string; number?: number | string | null; size?: number; light?: boolean }) {
+  return <Bib size={size} fill={colour} ink={light ? '#141414' : '#ffffff'} text={number} />;
 }
 
 function isLight(hex: string): boolean {
@@ -149,7 +129,6 @@ export function PlayerToken({
   number,
   name,
   role,
-  sport,
   selected,
   empty,
   onClick,
@@ -167,7 +146,6 @@ export function PlayerToken({
   onClick?: () => void;
   size?: number;
 }) {
-  const vest = surfaceFor(sport) !== 'football';
   const content = empty ? (
     <>
       <span
@@ -184,7 +162,7 @@ export function PlayerToken({
   ) : (
     <>
       <span className={cx('rounded-full', selected && 'outline outline-2 outline-offset-2 outline-white')}>
-        <Shirt colour={colour} number={number ?? (role && !name ? role : null)} size={size} vest={vest} light={isLight(colour)} />
+        <Shirt colour={colour} number={number ?? (role && !name ? role : null)} size={size} light={isLight(colour)} />
       </span>
       <span className="max-w-[78px] truncate rounded-md bg-black/55 px-1.5 text-[11px] font-bold text-white">{name ?? role}</span>
     </>

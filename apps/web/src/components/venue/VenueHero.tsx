@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Images, MapPin } from 'lucide-react';
 import { sportBackdrop } from '../ui/sport';
 
-// The venue's picture with its name on it. Without photos it shows the sport's own picture, never a blank banner.
+// The venue's picture with its name on it. Without photos it shows the sport's court or bib, never a blank banner.
 export default function VenueHero({ name, area, sports, photos }: { name: string; area: string | null; sports: string[]; photos: string[] }) {
   const list = (photos ?? []).filter(Boolean);
   const [open, setOpen] = useState<number | null>(null);
@@ -10,7 +10,7 @@ export default function VenueHero({ name, area, sports, photos }: { name: string
     <>
       <div className="relative h-52 overflow-hidden rounded-3xl sm:h-72">
         <img src={list[0] ?? sportBackdrop(sports[0])} alt="" className="h-full w-full object-cover" />
-        <div className="absolute inset-0 bg-black/40" aria-hidden="true" />
+        <div className={list[0] ? 'absolute inset-0 bg-black/40' : 'absolute inset-0 bg-black/20'} aria-hidden="true" />
         <div className="absolute inset-x-0 bottom-0 p-4 text-white sm:p-6">
           <h1 className="m-0 text-[26px] font-extrabold leading-tight tracking-[-0.02em] sm:text-[34px]">{name}</h1>
           <p className="m-0 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] font-semibold">

@@ -12,6 +12,7 @@ import type { CalBooking, CalendarView, RequestCard, VenueStats } from '../lib/v
 import VenueCalendar, { CalendarLegend, dayCells } from '../components/VenueCalendar';
 import { ClosuresCard, HoursCard, SpacesCard, StaffCard, WaitAppCard } from '../components/VenueSetup';
 import { myCurrency, myZone } from '../lib/place';
+import { sportBackdrop } from '../lib/sportArt';
 import { slotLength } from '../components/venue/SlotTypesEditor';
 import VenueEditor from '../components/VenueEditor';
 import { GolfCoursesCard } from '../components/golf/CourseEditor';
@@ -554,8 +555,34 @@ function TodayTab({ venueId, token, act }: { venueId: string; token: string; act
   if (error) return <ErrorNote>{error}</ErrorNote>;
   if (!data) return <Skeleton className="h-40" />;
   const spaceName = new Map(data.spaces.map((s) => [s.id, s.name]));
-  if (data.bookings.length === 0) return <EmptyState icon={<Sun size={22} />} title="Nothing booked today" body={longDay(data.date)} />;
+  const now = Date.now();
+  const courts = (
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label="Courts right now">
+      {data.spaces.filter((s) => s.active).map((s) => {
+        const on = data.bookings.find((b) => b.spaceId === s.id && b.status === 'confirmed' && new Date(b.startsAt).getTime() <= now && now < new Date(b.endsAt).getTime());
+        return (
+          <div key={s.id} className="relative h-28 overflow-hidden rounded-[10px] text-white">
+            <img src={sportBackdrop(s.sports[0] ?? s.name)} alt="" className="absolute inset-0 h-full w-full object-cover" />
+            <span className="absolute bottom-0 left-0 max-w-full rounded-tr-lg bg-black/75 px-2.5 py-1.5 leading-tight">
+              <strong className="block truncate">{s.name}</strong>
+              <span className="block truncate text-[14px]">{on ? `${on.who}, until ${venueTime(on.endsAt, data.timeZone)}` : 'Free now'}</span>
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+  if (data.bookings.length === 0) {
+    return (
+      <div className="flex flex-col gap-3">
+        {courts}
+        <EmptyState icon={<Sun size={22} />} title="Nothing booked today" body={longDay(data.date)} />
+      </div>
+    );
+  }
   return (
+    <div className="flex flex-col gap-3">
+    {courts}
     <Section title={longDay(data.date)} count={data.bookings.length}>
       <Card>
         {data.bookings.map((b) => (
@@ -577,6 +604,7 @@ function TodayTab({ venueId, token, act }: { venueId: string; token: string; act
       </Card>
       {data.linked ? <p className="m-0 text-[13px] text-muted">This venue checks people in with the WaitApp scanner.</p> : null}
     </Section>
+    </div>
   );
 }
 

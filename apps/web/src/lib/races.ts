@@ -1,3 +1,4 @@
+import { sportBackdrop } from './sportArt';
 import type { RaceDiscipline, RaceSettings, ResultStatus, RoutePoi, RoutePoint } from '@chabuka/shared';
 import { API_BASE, runAction } from './api';
 import { loadGoogleMaps } from './googleMaps';
@@ -187,10 +188,9 @@ export async function geocodeArea(area: string): Promise<{ lat: number; lng: num
   });
 }
 
-/** The race's picture when the organiser hasn't uploaded a banner: a road ride, a trail, or a road run. */
+/** What a race shows when the organiser hasn't uploaded a banner: no court for running or riding, so the bib. */
 export function raceBannerFallback(view: Pick<RaceView, 'discipline' | 'sportName'>): string {
-  if (view.discipline === 'ride') return '/sports/road-cycling.jpg';
-  return /hik|trail/i.test(view.sportName ?? '') ? '/sports/trail.jpg' : '/sports/road-run.jpg';
+  return sportBackdrop(view.discipline === 'ride' ? 'cycling' : (view.sportName ?? 'running'));
 }
 
 /** Saves a text file (GPX route, CSV): to Downloads in the app, a browser download on the web. Failures show in the saved bar. */

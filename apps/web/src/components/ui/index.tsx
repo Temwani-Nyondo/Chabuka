@@ -4,35 +4,15 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 
+import { Bib } from './brand';
+
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
 }
 
 /* ---------- Brand ---------- */
 
-// The Chabuka whistle on its own, no background tile (a transparent cutout of the original artwork).
-export function LogoMark({ size = 28, className }: { size?: number; className?: string }) {
-  return (
-    <img
-      src={size > 60 ? '/brand/logo-whistle.png' : '/brand/logo-whistle-120.png'}
-      alt=""
-      aria-hidden="true"
-      width={size}
-      height={size}
-      className={cx('shrink-0 object-contain', className)}
-      style={{ width: size, height: size }}
-    />
-  );
-}
-
-export function Wordmark({ size = 28 }: { size?: number }) {
-  return (
-    <span className="inline-flex items-center gap-2 text-ink">
-      <LogoMark size={size} />
-      <span className="text-[19px] font-extrabold tracking-[-0.03em]">Chabuka</span>
-    </span>
-  );
-}
+export { Bib, LogoMark, Wordmark } from './brand';
 
 /* ---------- Buttons ---------- */
 
@@ -46,7 +26,7 @@ const VARIANT: Record<Variant, string> = {
   danger: 'bg-transparent text-danger border-line hover:bg-surface-2',
 };
 const SIZE: Record<Size, string> = {
-  sm: 'h-9 px-3 text-[13px] rounded-[10px] gap-1.5',
+  sm: 'h-11 px-3 text-[14px] rounded-[10px] gap-1.5',
   md: 'h-11 px-4 text-[14px] rounded-xl gap-2',
   lg: 'h-12 px-5 text-[15px] rounded-xl gap-2',
 };
@@ -167,7 +147,7 @@ export function Section({ title, count, action, children, className }: { title: 
 
 export function SectionLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} className="text-[13px] font-semibold text-brand-text no-underline hover:underline">
+    <Link to={to} className="-my-3 inline-flex min-h-11 items-center text-[14px] font-semibold text-brand-text no-underline hover:underline">
       {children}
     </Link>
   );
@@ -177,7 +157,7 @@ export function PageHeader({ title, sub, back, actions }: { title: string; sub?:
   return (
     <header className="mb-4 flex items-start gap-2">
       {back ? (
-        <Link to={back} aria-label="Back" className="-ml-2 mt-0.5 inline-flex h-10 w-10 items-center justify-center rounded-xl text-ink hover:bg-surface-2">
+        <Link to={back} aria-label="Back" className="-ml-2 inline-flex h-11 w-11 items-center justify-center rounded-xl text-ink hover:bg-surface-2">
           <ChevronLeft size={22} />
         </Link>
       ) : null}
@@ -256,12 +236,14 @@ export function initials(name: string | null | undefined): string {
   return ((parts[0]?.[0] ?? '') + (parts.length > 1 ? (parts[parts.length - 1]?.[0] ?? '') : '')).toUpperCase();
 }
 
+// A bib is its own shape, so a caller's frame (rounding, border) is for photos only.
+const unframed = (className?: string) => className?.split(' ').filter((c) => !/^!?(rounded|border)/.test(c)).join(' ');
+
 export function Avatar({ name, src, size = 36, className }: { name?: string | null; src?: string | null; size?: number; className?: string }) {
-  const style = { width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.36)) };
-  if (src) return <img src={src} alt="" style={style} className={cx('shrink-0 rounded-full object-cover', className)} />;
+  if (src) return <img src={src} alt="" style={{ width: size, height: size }} className={cx('shrink-0 rounded-full object-cover', className)} />;
   return (
-    <span style={style} className={cx('inline-flex shrink-0 items-center justify-center rounded-full bg-surface-3 font-bold text-ink', className)}>
-      {initials(name)}
+    <span style={{ width: size, height: size }} className={cx('inline-block shrink-0', unframed(className))}>
+      <Bib size={size} fill="#ffffff" text={initials(name)} />
     </span>
   );
 }
@@ -288,11 +270,10 @@ export function kitColour(seed: string): string {
 }
 
 export function Crest({ name, id, src, size = 36, className }: { name: string; id: string; src?: string | null; size?: number; className?: string }) {
-  const style = { width: size, height: size, borderRadius: Math.round(size * 0.28), fontSize: Math.max(10, Math.round(size * 0.34)) };
-  if (src) return <img src={src} alt="" style={style} className={cx('shrink-0 object-cover', className)} />;
+  if (src) return <img src={src} alt="" style={{ width: size, height: size, borderRadius: Math.round(size * 0.28) }} className={cx('shrink-0 object-cover', className)} />;
   return (
-    <span style={{ ...style, background: kitColour(id) }} className={cx('inline-flex shrink-0 items-center justify-center font-extrabold text-white', className)}>
-      {initials(name)}
+    <span style={{ width: size, height: size }} className={cx('inline-block shrink-0', unframed(className))}>
+      <Bib size={size} fill={kitColour(id)} ink="#ffffff" text={initials(name)} />
     </span>
   );
 }
@@ -370,7 +351,7 @@ export function Segmented<T extends string>({
             aria-selected={on}
             onClick={() => onChange(o.value)}
             className={cx(
-              'h-9 flex-1 cursor-pointer whitespace-nowrap rounded-[9px] border-0 px-3 text-[13px] font-bold',
+              'h-11 flex-1 cursor-pointer whitespace-nowrap rounded-[9px] border-0 px-3 text-[14px] font-bold',
               on ? 'bg-surface text-ink shadow-[0_1px_2px_rgba(0,0,0,0.12)]' : 'bg-transparent text-muted',
             )}
           >
@@ -389,7 +370,7 @@ export function Chip({ on, onClick, children }: { on?: boolean; onClick?: () => 
       aria-pressed={!!on}
       onClick={onClick}
       className={cx(
-        'inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-[13px] font-semibold',
+        'inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-[13px] font-semibold',
         on ? 'border-brand bg-brand text-on-brand' : 'border-line bg-surface text-ink hover:bg-surface-2',
       )}
     >

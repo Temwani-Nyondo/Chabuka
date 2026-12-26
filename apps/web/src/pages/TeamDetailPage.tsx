@@ -32,7 +32,7 @@ import { AvailabilityCard } from '../components/MatchDay';
 import TeamClaim from '../components/league/TeamClaim';
 import MergeTeams from '../components/league/MergeTeams';
 import { dayLabel, dayShort, timeLabel } from '../components/GameCard';
-import {
+import { Bib,
   Avatar,
   Badge,
   Button,
@@ -444,12 +444,11 @@ export default function TeamDetailPage() {
                     leading={
                       <span className="relative">
                         <Avatar name={m.name} src={m.photoUrl} size={40} />
-                        <span
-                          className="tnum absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-md border-2 border-surface px-1 text-[10px] font-extrabold text-white"
-                          style={{ background: colour }}
-                        >
-                          {m.shirt ?? '–'}
-                        </span>
+                        {m.shirt ? (
+                          <span className="tnum absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-md border-2 border-surface px-1 text-[11px] font-extrabold text-white" style={{ background: colour }}>
+                            {m.shirt}
+                          </span>
+                        ) : null}
                       </span>
                     }
                     title={
@@ -664,9 +663,7 @@ function FixtureCard({ f, colour, team }: { f: TeamFixture; colour: string; team
       </div>
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-center">
         <span className="flex flex-col items-center gap-1">
-          <span className="flex h-11 w-11 items-center justify-center rounded-xl text-[14px] font-extrabold text-white" style={{ background: colour }}>
-            {team.name.slice(0, 2).toUpperCase()}
-          </span>
+          <Bib size={44} fill={colour} ink="#ffffff" text={team.name.slice(0, 2).toUpperCase()} />
           <strong className="text-[13px]">{team.name}</strong>
         </span>
         <span className="tnum text-[13px] font-extrabold tracking-[0.1em] text-muted">{s ? `${s.us}–${s.them}` : 'VS'}</span>

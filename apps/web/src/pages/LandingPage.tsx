@@ -134,8 +134,8 @@ export default function LandingPage() {
       </header>
 
       <main>
-        <section className="relative bg-[url('/brand/hero-pitch.jpg')] bg-cover bg-center">
-          <div className="absolute inset-0 bg-black/55" aria-hidden="true" />
+        <section className="relative bg-cover bg-center" style={{ backgroundImage: `url("${sportBackdrop('football')}")` }}>
+          <div className="absolute inset-0 bg-black/40" aria-hidden="true" />
           <div className="relative mx-auto flex max-w-[1120px] flex-col gap-5 px-4 py-16 text-white sm:py-24">
             <h1 className="m-0 max-w-[16ch] text-[38px] leading-[1.05] tracking-[-0.035em] text-white sm:text-[56px]">
               Find your game. Book the court. Just show up.
@@ -168,7 +168,7 @@ export default function LandingPage() {
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Area or game, e.g. Avondale"
                 aria-label="Area or game"
-                className="h-12 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3 text-[15px] text-ink"
+                className="min-h-12 min-w-0 shrink-0 rounded-xl border border-line bg-surface px-3 text-[15px] text-ink sm:flex-1"
               />
               <Button type="submit" variant="primary" size="lg" icon={<Search size={18} />}>
                 Find games
@@ -316,8 +316,8 @@ export default function LandingPage() {
         </section>
 
         <section className="mx-auto max-w-[1120px] px-4 py-14" aria-label="Get started">
-          <div className="relative overflow-hidden rounded-3xl bg-[url('/brand/celebration.jpg')] bg-cover bg-center">
-            <div className="absolute inset-0 bg-black/55" aria-hidden="true" />
+          <div className="relative overflow-hidden rounded-3xl bg-cover bg-center" style={{ backgroundImage: `url("${sportBackdrop('basketball')}")` }}>
+            <div className="absolute inset-0 bg-black/40" aria-hidden="true" />
             <div className="relative flex flex-col items-start gap-3 p-8 text-white sm:p-12">
               <h2 className="m-0 max-w-[20ch] text-[28px] font-extrabold leading-tight tracking-[-0.02em] text-white">Your next game is already on</h2>
               <p className="m-0 text-white/85">Join a side, book a court, or ask Gaffer to sort it.</p>

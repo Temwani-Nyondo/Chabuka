@@ -29,7 +29,7 @@ export function resolveTheme(pref: ThemePref): Theme {
 export function paintTheme(pref: ThemePref): Theme {
   const theme = resolveTheme(pref);
   document.documentElement.dataset.theme = theme;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0d0f0e' : '#f6f7f5');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#141414' : '#ffffff');
   return theme;
 }
 

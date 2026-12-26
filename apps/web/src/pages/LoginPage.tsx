@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import AuthForm, { clearStashedFrom, readStashedFrom } from '../components/AuthForm';
 import { LogoMark } from '../components/ui';
+import { sportBackdrop } from '../lib/sportArt';
 import { SIGNED_OUT_KEY, useAuth } from '../auth/AuthContext';
 import { clearPendingInvite, peekPendingInvite, peekPendingNext, stashPendingInvite, stashPendingNext } from '../lib/pendingInvite';
 
@@ -74,11 +75,11 @@ export default function LoginPage() {
 
   return (
     <div className="grid min-h-dvh bg-bg lg:grid-cols-[1.1fr_1fr]">
-      <div className="relative flex h-56 items-end bg-[url('/sports/football.jpg')] bg-cover bg-center lg:h-auto">
-        <div className="absolute inset-0 bg-black/50" aria-hidden="true" />
+      <div className="relative flex h-56 items-end bg-cover bg-center lg:h-auto" style={{ backgroundImage: `url("${sportBackdrop('football')}")` }}>
+        <div className="absolute inset-0 bg-black/30" aria-hidden="true" />
         <div className="relative p-6 text-white lg:p-12">
           <Link to="/" className="mb-3 inline-flex items-center gap-2 text-[18px] font-extrabold tracking-[-0.02em] text-white no-underline">
-            <LogoMark size={28} /> Chabuka
+            <LogoMark size={32} /> Chabuka
           </Link>
           <p className="m-0 max-w-[30ch] text-[22px] font-extrabold leading-tight tracking-[-0.02em] lg:text-[34px]">
             Find your game. Book the court. Just show up.

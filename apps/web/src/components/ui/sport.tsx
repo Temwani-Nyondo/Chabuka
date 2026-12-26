@@ -1,47 +1,21 @@
-// Sport identity in lists: a small icon, an accent colour and a photo thumbnail, so football, basketball and running
-// read at a glance. Team kit badges live here too (a shirt in the team's colour instead of letters).
+// Sport identity in lists: a small icon, an accent colour and a court or bib thumbnail, so football, basketball and running
+// read at a glance. Team kit badges live here too (a bib in the team's colour).
 import type { CSSProperties, ReactNode } from 'react';
-import { Bike, CircleDot, Flag, Footprints, Shirt, Volleyball } from 'lucide-react';
-import { cx, kitColour } from './index';
+import { Bike, CircleDot, Flag, Footprints, Volleyball } from 'lucide-react';
+import { Bib, cx, kitColour } from './index';
+import { floorFor, sportBackdrop } from '../../lib/sportArt';
 
-// Atmosphere photo for a sport (match centre, onboarding, lists). Decorative only:
-// never presented as a picture of a real venue.
-const BACKDROPS: [RegExp, string][] = [
-  [/snooker/i, '/sports/snooker.jpg'],
-  [/pool|billiard/i, '/sports/pool.jpg'],
-  [/golf/i, '/sports/golf.jpg'],
-  [/futsal|5.?a.?side|five/i, '/sports/futsal.jpg'],
-  [/football|soccer/i, '/sports/football.jpg'],
-  [/basket/i, '/sports/basketball.jpg'],
-  [/netball/i, '/sports/netball.jpg'],
-  [/padel/i, '/sports/padel.jpg'],
-  [/tennis/i, '/sports/tennis.jpg'],
-  [/cycl|bike/i, '/sports/road-cycling.jpg'],
-  [/hik|trail/i, '/sports/trail.jpg'],
-  [/run|walk|marathon/i, '/sports/road-run.jpg'],
-];
-export function sportBackdrop(name: string | null | undefined, format?: string | null): string {
-  const key = `${format ?? ''} ${name ?? ''}`;
-  return BACKDROPS.find(([re]) => re.test(key))?.[1] ?? '/brand/hero-pitch.jpg';
-}
+export { sportBackdrop };
 
-/** Each sport brings its own palette, from its playing surface. Kit colours lead on top of it; brand green is app chrome only. */
+/** Each sport's floor colour, so text and marks can sit on its drawing. */
 export interface SportTheme {
-  /** The playing surface, dark enough to sit text on. */
+  /** The playing surface (black for sports shown with a bib), dark enough to sit white text on. */
   surface: string;
   /** A lift colour for numbers and small marks. */
   accent: string;
 }
-const THEMES: [RegExp, SportTheme][] = [
-  [/pool|billiard|snooker/i, { surface: '#0c3f33', accent: '#e0c27a' }],
-  [/basket/i, { surface: '#3a2412', accent: '#f09a45' }],
-  [/netball/i, { surface: '#1f2f5c', accent: '#f2c75c' }],
-  [/tennis|padel/i, { surface: '#16365f', accent: '#e8e06a' }],
-  [/golf/i, { surface: '#1c4a2a', accent: '#d9e6a8' }],
-  [/futsal|football|soccer|five|5.?a.?side/i, { surface: '#0f3a20', accent: '#9fe0a6' }],
-];
 export function sportTheme(name: string | null | undefined): SportTheme {
-  return THEMES.find(([re]) => re.test(name ?? ''))?.[1] ?? { surface: '#17352b', accent: '#bfe3c9' };
+  return { surface: floorFor(name), accent: '#FFD60A' };
 }
 
 type Kind = 'football' | 'basketball' | 'running' | 'cycling' | 'golf' | 'pool' | 'other';
@@ -121,11 +95,11 @@ function CornerBadge({ name, size }: { name: string | null | undefined; size: nu
   );
 }
 
-/** Rounded sport photo (or a given cover) with the sport badge in the corner. */
+/** The sport's court or bib (or a given cover) with the sport badge in the corner. */
 export function SportThumb({ name, format, src, size = 56 }: { name: string | null | undefined; format?: string | null; src?: string | null; size?: number }) {
   return (
     <span className="relative inline-block shrink-0" style={{ width: size, height: size }}>
-      <img src={src || sportBackdrop(name, format)} alt="" className="h-full w-full rounded-[14px] object-cover" loading="lazy" />
+      <img src={src || sportBackdrop(name, format, true)} alt="" className="h-full w-full rounded-[10px] object-cover" loading="lazy" />
       {name ? <CornerBadge name={name} size={Math.round(size * 0.43)} /> : null}
     </span>
   );
@@ -144,7 +118,7 @@ export function SportTile({ name, size = 40 }: { name: string | null | undefined
   );
 }
 
-/** A team in a list: its logo if it has one, otherwise a shirt in its kit colour, with the sport in the corner. */
+/** A team in a list: its logo if it has one, otherwise a bib in its kit colour, with the sport in the corner. */
 export function TeamBadge({
   team,
   sportName,
@@ -161,9 +135,7 @@ export function TeamBadge({
       {team.logo_url ? (
         <img src={team.logo_url} alt="" style={box} className="object-cover" />
       ) : (
-        <span style={{ ...box, background: `color-mix(in srgb, ${colour} 14%, var(--surface))` }} className="flex items-center justify-center">
-          <Shirt size={Math.round(size * 0.62)} fill={colour} stroke={colour} strokeWidth={1.2} aria-hidden="true" />
-        </span>
+        <Bib size={size} fill={colour} />
       )}
       {sportName ? <CornerBadge name={sportName} size={Math.round(size * 0.45)} /> : null}
     </span>

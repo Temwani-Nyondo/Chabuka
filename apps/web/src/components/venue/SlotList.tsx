@@ -129,7 +129,7 @@ export default function SlotList({ slots, space, onPick }: { slots: PublicSlot[]
         </div>
       ) : null}
       {gone.length ? (
-        <button type="button" onClick={() => setEarlier((v) => !v)} className="cursor-pointer self-start border-0 bg-transparent p-0 text-[13px] font-semibold text-muted underline">
+        <button type="button" onClick={() => setEarlier((v) => !v)} className="min-h-11 cursor-pointer self-start border-0 bg-transparent p-0 text-[14px] font-semibold text-muted underline">
           {earlier ? 'Hide earlier times' : `Show ${gone.length} earlier ${gone.length === 1 ? 'time' : 'times'}`}
         </button>
       ) : null}

@@ -52,7 +52,7 @@ export function VersusHeader({ sport, a, b, idA, idB, scoreA, scoreB, winner, li
       style={{ backgroundColor: theme.surface, backgroundImage: `url(${sportBackdrop(sport)})`, backgroundSize: 'cover', backgroundPosition: 'center' }}
       aria-label="Match"
     >
-      <div className="absolute inset-0" style={{ background: `${theme.surface}d9` }} />
+      <div className="absolute inset-0" style={{ background: `${theme.surface}99` }} />
       <div className="relative grid gap-4 px-4 pb-6 pt-4">
         <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-[0.1em]">
           <span className="opacity-85">{kicker}</span>

@@ -9,7 +9,7 @@ import { cx } from './ui';
 // per space. The same grid for a Chabuka-only venue and a WaitApp-linked one.
 
 const CELL: Record<CellState, string> = {
-  free: 'bg-surface border-line text-muted hover:border-brand',
+  free: 'bg-surface border-line-strong text-muted hover:border-brand',
   partly: 'bg-brand-soft border-brand-soft text-brand-text',
   requested: 'bg-hl border-hl text-hl-text',
   booked: 'bg-brand border-brand text-on-brand',

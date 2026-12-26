@@ -90,7 +90,7 @@ export default function RacePage() {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 pb-24">
       <header className="relative overflow-hidden text-white lg:mt-4 lg:rounded-3xl">
-        <img src={race.banner_url || raceBannerFallback(view)} onError={(e) => { if (!e.currentTarget.src.endsWith('/sports/trail.jpg')) e.currentTarget.src = '/sports/trail.jpg'; }} alt="" className="absolute inset-0 h-full w-full object-cover" />
+        <img src={race.banner_url || raceBannerFallback(view)} onError={(e) => { const drawn = raceBannerFallback(view); if (e.currentTarget.src !== drawn) e.currentTarget.src = drawn; }} alt="" className="absolute inset-0 h-full w-full object-cover" />
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/40 to-black/10" />
         <div className="relative flex flex-col gap-2 px-4 pb-5 pt-16">
           <div className="flex flex-wrap gap-1.5">

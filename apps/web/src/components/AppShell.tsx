@@ -59,6 +59,9 @@ export function requestCreate(mode: CreateMode = 'menu'): void {
   window.dispatchEvent(new CustomEvent<CreateMode>(CREATE_EVENT, { detail: mode }));
 }
 
+// Which bib each kind of place wears. Everything else is you.
+const BIB_OF: Record<Place['type'], string> = { team: 'team', venue: 'venue', org: 'school', league: 'league', competition: 'league', event: 'play', child: 'play' };
+
 const TABS = [
   { to: '/today', label: 'Home', icon: House, match: ['/today'] },
   { to: '/explore', label: 'Find', icon: Compass, match: ['/explore', '/board', '/competitions', '/leagues', '/venues/', '/games/', '/circles', '/races', '/golf', '/pool'] },
@@ -182,11 +185,11 @@ export default function AppShell() {
   const mine = places.filter((p) => p.type !== 'child').slice(0, 6);
 
   return (
-    <div className="app min-h-dvh bg-bg text-ink">
+    <div className="app min-h-dvh bg-bg text-ink" data-bib={here ? BIB_OF[here.type] : 'play'}>
       {/* Desktop sidebar: the same menu as the phone's bottom bar. */}
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col overflow-y-auto overscroll-contain [&>*]:shrink-0 border-r border-line bg-surface px-3 py-4 lg:flex">
+      <aside className="on-bib fixed inset-y-0 left-0 z-40 hidden w-64 flex-col overflow-y-auto overscroll-contain [&>*]:shrink-0 border-r-2 border-line px-3 py-4 lg:flex">
         <Link to="/today" className="mb-5 px-2 no-underline" aria-label="Chabuka home">
-          <Wordmark />
+          <Wordmark ink />
         </Link>
         {here ? (
           <>
@@ -264,7 +267,7 @@ export default function AppShell() {
 
       <div className="lg:pl-64">
         {/* Phone top bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-1 border-b border-line bg-bg/90 pl-4 pr-2 backdrop-blur lg:hidden">
+        <header className="on-bib sticky top-0 z-30 flex h-14 items-center justify-between gap-1 border-b-2 border-line pl-4 pr-2 lg:hidden">
           {here ? (
             <>
               <Link to="/today" aria-label="Back to Home" className="-ml-2 flex h-11 shrink-0 items-center text-[13px] font-semibold text-muted no-underline">
@@ -274,7 +277,7 @@ export default function AppShell() {
             </>
           ) : (
             <Link to="/today" aria-label="Chabuka home" className="no-underline">
-              <Wordmark size={26} />
+              <Wordmark size={28} ink />
             </Link>
           )}
           <div className="flex shrink-0 items-center">
@@ -302,7 +305,7 @@ export default function AppShell() {
       {!detail ? (
         <nav
           aria-label="Primary"
-          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 items-center border-t border-line bg-surface pb-[max(10px,env(safe-area-inset-bottom))] pt-1.5 lg:hidden"
+          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 items-center gap-1 border-t-2 border-ink bg-surface px-1 pb-[max(10px,env(safe-area-inset-bottom))] pt-1.5 lg:hidden"
         >
           {bar.slice(0, 2).map((t) => (
             <TabLink key={t.key} item={t} />
@@ -423,7 +426,7 @@ interface BarItem {
 }
 
 function TabLink({ item }: { item: BarItem }) {
-  const cls = cx('flex flex-col items-center gap-0.5 text-[11px] font-semibold no-underline', item.on ? 'text-brand-text' : 'text-muted');
+  const cls = cx('flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-[10px] text-[12px] font-bold no-underline', item.on ? 'bg-[var(--bib)] text-[#141414]' : 'bg-transparent text-muted');
   const inside = (
     <>
       <item.icon size={22} />
@@ -435,7 +438,7 @@ function TabLink({ item }: { item: BarItem }) {
       {inside}
     </Link>
   ) : (
-    <button type="button" onClick={item.onClick} className={cx(cls, 'cursor-pointer border-0 bg-transparent p-0')}>
+    <button type="button" onClick={item.onClick} className={cx(cls, 'cursor-pointer border-0 p-0')}>
       {inside}
     </button>
   );
@@ -444,7 +447,7 @@ function TabLink({ item }: { item: BarItem }) {
 /** The place you are in; tapping it goes to My places to change. */
 function SwitchPlace({ here, className }: { here: Place; className?: string }) {
   return (
-    <Link to="/places" aria-label={`${here.name}. Switch place`} className={cx('flex h-10 items-center gap-2 rounded-xl border border-line bg-surface px-3 text-[13px] font-bold text-ink no-underline', className)}>
+    <Link to="/places" aria-label={`${here.name}. Switch place`} className={cx('flex h-11 items-center gap-2 rounded-xl border-2 border-line bg-surface px-3 text-[15px] font-bold text-ink no-underline', className)}>
       <span className="min-w-0 flex-1 truncate">{here.name}</span>
       <ArrowLeftRight size={14} className="shrink-0 text-muted" aria-hidden="true" />
     </Link>

@@ -1,20 +1,28 @@
 import { Building, CircleUserRound, GraduationCap, Plus, Settings, Shield, Trophy } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { Link } from 'react-router-dom';
 import { requestCreate } from '../components/AppShell';
-import { Button, Card, EmptyState, ListRow, PageHeader, Section, Skeleton } from '../components/ui';
+import { Bib, Button, Card, EmptyState, ListRow, PageHeader, Section, SectionLink, Skeleton } from '../components/ui';
 import { useIsAdmin } from '../lib/admin';
 import { usePlaces } from '../lib/places';
 import type { PlaceType } from '../lib/places';
 
 // Everything this account plays for or runs, one tap from each. `all` is the fuller list page for that kind.
-const GROUPS: { title: string; types: PlaceType[]; icon: LucideIcon; all: string }[] = [
-  { title: 'Teams', types: ['team'], icon: Shield, all: '/teams' },
-  { title: 'Schools and clubs', types: ['org'], icon: GraduationCap, all: '/orgs' },
-  { title: 'Leagues and competitions', types: ['league', 'competition', 'event'], icon: Trophy, all: '/leagues' },
-  { title: 'Venues', types: ['venue'], icon: Building, all: '/venues/dashboard' },
-  { title: 'Your children', types: ['child'], icon: CircleUserRound, all: '/family' },
+const GROUPS: { title: string; types: PlaceType[]; icon: LucideIcon; all: string; bib: string }[] = [
+  { title: 'Teams', types: ['team'], icon: Shield, all: '/teams', bib: '#ff7a1a' },
+  { title: 'Schools and clubs', types: ['org'], icon: GraduationCap, all: '/orgs', bib: '#4bd98a' },
+  { title: 'Leagues and competitions', types: ['league', 'competition', 'event'], icon: Trophy, all: '/leagues', bib: '#ff94c2' },
+  { title: 'Venues', types: ['venue'], icon: Building, all: '/venues/dashboard', bib: '#52c1ff' },
+  { title: 'Your children', types: ['child'], icon: CircleUserRound, all: '/family', bib: '#ffd60a' },
 ];
+
+function PlaceBib({ fill, icon: Icon }: { fill: string; icon: LucideIcon }) {
+  return (
+    <span className="relative block shrink-0">
+      <Bib size={44} fill={fill} />
+      <Icon size={18} className="absolute left-1/2 top-[62%] -translate-x-1/2 -translate-y-1/2 text-[#141414]" aria-hidden="true" />
+    </span>
+  );
+}
 
 export default function MyPlacesPage() {
   const { places, loaded } = usePlaces();
@@ -39,10 +47,10 @@ export default function MyPlacesPage() {
         GROUPS.map((g) => {
           const rows = places.filter((p) => g.types.includes(p.type));
           return rows.length ? (
-            <Section key={g.title} title={g.title} action={<Link to={g.all} className="text-[13px] font-semibold text-brand-text no-underline">All</Link>}>
+            <Section key={g.title} title={g.title} action={<SectionLink to={g.all}>All</SectionLink>}>
               <Card className="overflow-hidden">
                 {rows.map((p, i) => (
-                  <ListRow key={`${p.path}-${i}`} to={p.path} leading={<g.icon size={20} />} title={p.name} sub={p.sub} />
+                  <ListRow key={`${p.path}-${i}`} to={p.path} leading={<PlaceBib fill={g.bib} icon={g.icon} />} title={p.name} sub={p.sub} />
                 ))}
               </Card>
             </Section>
