@@ -125,7 +125,7 @@ export default function LeaguePage() {
         onChange={setTab}
         options={[
           ...(view.role ? [{ value: 'home' as const, label: 'Home' }] : []),
-          { value: 'fixtures', label: 'Fixtures' },
+          { value: 'fixtures', label: 'Games' },
           { value: 'table', label: 'Table' },
           { value: 'teams', label: 'Teams' },
         ]}

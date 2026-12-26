@@ -41,6 +41,24 @@ export function CalendarLegend() {
   );
 }
 
+/** One space's hours on one day. The range is the venue's opening hours, so every space's rows line up. */
+export function dayCells(cal: CalendarView, s: CalendarView['spaces'][number], date: string): HourCell[] {
+  const window = openWindowFor(date, cal.hours);
+  return hourCells({
+    date,
+    timeZone: cal.timeZone,
+    hours: cal.hours,
+    spaceId: s.id,
+    unitCount: s.unit_count,
+    bookings: cal.bookings
+      .filter((b) => b.spaceId === s.id && (b.status === 'confirmed' || b.status === 'requested'))
+      .map((b) => ({ id: b.id, unit_no: b.unitNo, starts_at: b.startsAt, ends_at: b.endsAt, status: b.status })),
+    closures: cal.closures.map((c) => ({ space_id: c.space_id, starts_at: c.starts_at, ends_at: c.ends_at })),
+    fromHour: window ? Math.floor(window.open / 60) : 8,
+    toHour: window ? Math.ceil(window.close / 60) : 22,
+  });
+}
+
 export default function VenueCalendar({
   cal,
   from,
@@ -70,26 +88,7 @@ export default function VenueCalendar({
     return m;
   }, [cal.bookings, cal.timeZone]);
 
-  // One hour range for every space on the day, so rows line up.
-  const window = openWindowFor(date, cal.hours);
-  const fromHour = window ? Math.floor(window.open / 60) : 8;
-  const toHour = window ? Math.ceil(window.close / 60) : 22;
-  const columns = spaces.map((s) => ({
-    space: s,
-    cells: hourCells({
-      date,
-      timeZone: cal.timeZone,
-      hours: cal.hours,
-      spaceId: s.id,
-      unitCount: s.unit_count,
-      bookings: cal.bookings
-        .filter((b) => b.spaceId === s.id && (b.status === 'confirmed' || b.status === 'requested'))
-        .map((b) => ({ id: b.id, unit_no: b.unitNo, starts_at: b.startsAt, ends_at: b.endsAt, status: b.status })),
-      closures: cal.closures.map((c) => ({ space_id: c.space_id, starts_at: c.starts_at, ends_at: c.ends_at })),
-      fromHour: window ? fromHour : 8,
-      toHour: window ? toHour : 22,
-    }),
-  }));
+  const columns = spaces.map((s) => ({ space: s, cells: dayCells(cal, s, date) }));
   const hours = columns[0]?.cells.map((c) => c.start) ?? [];
 
   return (

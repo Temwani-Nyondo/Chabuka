@@ -7,6 +7,7 @@ import { ChevronLeft, Crown, ScrollText, Settings2, Shirt as ShirtIcon, UserPlus
 import { JOIN_POLICY_LABELS, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
 import type { JoinPolicy, Team, TeamRole } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import { usePlaces } from '../lib/places';
 import { FollowButton } from '../components/Social';
 import { BandBadge, OpponentSuggestions } from '../components/Records';
 import FindOpponentForm from '../components/FindOpponentForm';
@@ -75,6 +76,7 @@ export default function TeamDetailPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const token = session?.access_token;
+  const hasOwnBar = usePlaces().here?.base === `/teams/${id}`;
   const [detail, setDetail] = useState<TeamDetail | null>(null);
   const [admin, setAdmin] = useState<TeamAdminView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -97,6 +99,18 @@ export default function TeamDetailPage() {
     params.set('tab', t);
     setParams(params, { replace: true });
   };
+
+  // The + button's "Invite players" arrives as ?do=invite: bring the invite card into view.
+  const wantsInvite = params.get('do') === 'invite';
+  const toInvite = useCallback(
+    (card: HTMLDivElement | null) => {
+      if (!card || !wantsInvite) return;
+      card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      params.delete('do');
+      setParams(params, { replace: true });
+    },
+    [wantsInvite, params, setParams],
+  );
 
   const reload = useCallback(async () => {
     if (!user || !id) return;
@@ -193,7 +207,7 @@ export default function TeamDetailPage() {
 
   const tabs: { value: Tab; label: ReactNode }[] = [
     { value: 'overview', label: 'Overview' },
-    { value: 'fixtures', label: 'Fixtures' },
+    { value: 'fixtures', label: 'Games' },
     { value: 'squad', label: `Squad ${members.length}` },
     ...(isLeader ? [{ value: 'admin' as Tab, label: pendingCount ? `Admin · ${pendingCount}` : 'Admin' }] : []),
   ];
@@ -282,7 +296,7 @@ export default function TeamDetailPage() {
       </section>
 
       <div className="flex flex-col gap-5 px-4">
-        <div className="no-scrollbar -mx-4 overflow-x-auto px-4">
+        <div className={cx('no-scrollbar -mx-4 overflow-x-auto px-4', hasOwnBar && 'hidden lg:block')}>
           <Segmented label="Team sections" value={tab} onChange={setTab} options={tabs} className="min-w-max" />
         </div>
         {notice ? <p className="m-0 text-[14px] font-semibold text-brand-text" role="status">{notice}</p> : null}
@@ -454,6 +468,7 @@ export default function TeamDetailPage() {
               })}
             </Card>
             {myRole && token ? (
+              <div ref={toInvite} className="scroll-mt-20">
               <InviteCard
                 team={team}
                 token={token}
@@ -461,6 +476,7 @@ export default function TeamDetailPage() {
                 busy={busy}
                 onRevoke={() => void act((t) => revokeTeamLinksAction(team.id, t), 'Invite links switched off. New ones can be made.')}
               />
+              </div>
             ) : null}
           </Section>
         ) : null}

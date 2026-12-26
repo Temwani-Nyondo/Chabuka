@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Link2, Plus, Trash2, UserPlus } from 'lucide-react';
 import { DAY_LABELS, venueInstant, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import type { DayKey, SlotType, WeeklyHours } from '@chabuka/shared';
@@ -316,6 +317,15 @@ export function ClosuresCard({ venueId, cal, token, act }: { venueId: string; ca
   const [reason, setReason] = useState('');
   const [hit, setHit] = useState<string | null>(null);
   const upcoming = cal.closures.filter((c) => new Date(c.ends_at) > new Date());
+  // The + button's "Close a time" arrives as ?do=close.
+  const [params, setParams] = useSearchParams();
+  const wanted = params.get('do') === 'close';
+  useEffect(() => {
+    if (!wanted) return;
+    setOpen(true);
+    params.delete('do');
+    setParams(params, { replace: true });
+  }, [wanted, params, setParams]);
 
   const save = async (cancelBookings: boolean) => {
     setHit(null);

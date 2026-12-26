@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { ACTIVITY_PRESETS, ACTIVITY_TYPES, BETWEEN_LABELS } from '@chabuka/shared';
 import type { ActivityType, Between } from '@chabuka/shared';
@@ -19,6 +19,15 @@ export default function OrgActivities({ token, orgId, canManage }: { token: stri
   const [list, setList] = useState<OrgActivity[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  // The + button's "New school or club activity" arrives as ?do=activity.
+  const [params, setParams] = useSearchParams();
+  const wanted = params.get('do') === 'activity';
+  useEffect(() => {
+    if (!wanted || !canManage) return;
+    setOpen(true);
+    params.delete('do');
+    setParams(params, { replace: true });
+  }, [wanted, canManage, params, setParams]);
   useEffect(() => {
     api.fetchOrgActivities(token, orgId).then((r) => setList(r.activities)).catch((e: Error) => setError(e.message));
   }, [token, orgId]);

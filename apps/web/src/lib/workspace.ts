@@ -13,7 +13,7 @@ export function rememberWorkspace(path: string | null): void {
 export function lastWorkspace(): string {
   try {
     const v = window.localStorage.getItem(KEY);
-    return v && /^\/(orgs|leagues|venues)\/[\w-]+(\/manage)?$/.test(v) ? v : '/today';
+    return v && /^\/(orgs|leagues|competitions|venues)\/[\w-]+(\/manage)?$/.test(v) ? v : '/today';
   } catch {
     return '/today';
   }

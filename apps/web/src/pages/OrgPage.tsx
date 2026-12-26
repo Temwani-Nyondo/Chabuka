@@ -198,6 +198,18 @@ export default function OrgPage() {
     fetchSports().then(setSports).catch(() => setSports([]));
   }, []);
 
+  // The + button's shortcuts arrive as ?do=new-team or ?do=upload.
+  const wanted = params.get('do');
+  useEffect(() => {
+    if (!view || (wanted !== 'new-team' && wanted !== 'upload')) return;
+    if (wanted === 'new-team') {
+      setError(null);
+      setNewTeam(true);
+    } else setUploading(true);
+    params.delete('do');
+    setParams(params, { replace: true });
+  }, [view, wanted, params, setParams]);
+
   const nameOf = useMemo(() => new Map((view?.players ?? []).map((p) => [p.playerId, p.name])), [view]);
   const staffName = useMemo(() => new Map((view?.staff ?? []).map((s) => [s.userId, s.name])), [view]);
   const canRoster = view?.role === 'director' || view?.role === 'admin';

@@ -127,7 +127,7 @@ export default function Organise({ part, view, token, divisionId, onChanged }: {
       ) : null}
 
       {part === 'fixtures' && organiser && division && season?.status === 'open' ? (
-        <Section title="Fixtures and results">
+        <Section title="Games and results">
           {division.games === 0 && !division.totalsEntered ? (
             <p className="m-0 text-[14px] text-muted">Starting fresh? Make the fixtures. Already part-way? Paste what has been played, or enter the table as it stands.</p>
           ) : null}

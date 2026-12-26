@@ -267,7 +267,7 @@ export default function HomePage() {
       )}
 
       {nearby.length > 0 ? (
-        <Section title="Games near you" action={<SectionLink to="/explore">Explore</SectionLink>}>
+        <Section title="Games near you" action={<SectionLink to="/explore">Find more</SectionLink>}>
           <div className="flex flex-col gap-2.5">
             {nearby.map((l) => (
               <GameCard key={l.match.id} listing={l} onJoin={join} busy={busyId === l.match.id} />

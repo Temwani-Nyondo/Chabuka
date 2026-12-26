@@ -27,6 +27,7 @@ const FamilyPage = lazy(() => import('./pages/FamilyPage'));
 const FamilyJoinPage = lazy(() => import('./pages/FamilyJoinPage'));
 const ChildPassPage = lazy(() => import('./pages/ChildPassPage'));
 const OrgsPage = lazy(() => import('./pages/OrgsPage'));
+const MyPlacesPage = lazy(() => import('./pages/MyPlacesPage'));
 const SeasonsPage = lazy(() => import('./pages/SeasonPages').then((m) => ({ default: m.SeasonsPage })));
 const SeasonPage = lazy(() => import('./pages/SeasonPages').then((m) => ({ default: m.SeasonPage })));
 const PoolHomePage = lazy(() => import('./pages/PoolPages').then((m) => ({ default: m.PoolHomePage })));
@@ -142,6 +143,7 @@ export default function App() {
         <Route path="/scoreboard/:id/control" element={<ScoreboardControlPage />} />
         <Route element={<AppShell />}>
           <Route path="today" element={<HomePage />} />
+          <Route path="places" element={<MyPlacesPage />} />
           <Route path="home" element={<Navigate to="/today" replace />} />
           <Route path="explore" element={<ExplorePage />} />
           <Route path="games/:id" element={<GamePage />} />

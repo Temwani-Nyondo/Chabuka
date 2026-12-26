@@ -1,27 +1,30 @@
 import { useEffect, useRef, useState, Suspense } from 'react';
 import type { ReactNode } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import type { LucideIcon } from 'lucide-react';
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
+  ArrowLeftRight,
   Bell,
   Building,
-  CalendarDays,
+  CalendarRange,
+  ChevronLeft,
   ChevronRight,
   CircleDot,
   CircleUserRound,
   Compass,
+  Ellipsis,
+  Flag,
+  House,
+  LayoutGrid,
+  LogOut,
   MessageSquareText,
   Plus,
-  Radio,
+  Route as RouteIcon,
   Settings,
   Shield,
   Swords,
   Trophy,
-  Flag,
-  Route as RouteIcon,
-  Users,
   Volleyball,
-  LogOut,
-  CalendarRange,
 } from 'lucide-react';
 import CreateMatchForm from './CreateMatchForm';
 import CreateTeamForm from './CreateTeamForm';
@@ -31,13 +34,23 @@ import { useUnreadCount } from '../lib/notifications';
 import { useAuth } from '../auth/AuthContext';
 import { claimTickets } from '../lib/waitapp';
 import { useIsAdmin } from '../lib/admin';
-import { IconButton, Sheet, Wordmark, cx } from './ui';
-import WorkspaceSwitcher from './WorkspaceSwitcher';
-import { usePlaces } from '../lib/places';
-import { workspaceActions, workspaceTabs } from '../lib/workspaceTabs';
+import { IconButton, ListRow, Sheet, Wordmark, cx } from './ui';
+import { PlacesContext, useLoadPlaces } from '../lib/places';
+import type { Place } from '../lib/places';
+import { workspaceActions, workspaceMenu } from '../lib/workspaceTabs';
+import type { WorkAction } from '../lib/workspaceTabs';
 import { rememberWorkspace } from '../lib/workspace';
 
-type CreateMode = 'menu' | 'match' | 'team' | 'opponent';
+type CreateMode = 'menu' | 'match' | 'team' | 'opponent' | 'competition' | 'place';
+
+const TITLES: Record<CreateMode, string> = {
+  menu: 'Create',
+  match: 'Host a game',
+  team: 'Start a team',
+  opponent: 'Challenge a team',
+  competition: 'Start a competition',
+  place: 'Add a school, club or venue',
+};
 
 const CREATE_EVENT = 'chabuka:create';
 
@@ -47,14 +60,15 @@ export function requestCreate(mode: CreateMode = 'menu'): void {
 }
 
 const TABS = [
-  { to: '/today', label: 'Today', icon: CalendarDays, match: ['/today'] },
-  { to: '/explore', label: 'Explore', icon: Compass, match: ['/explore', '/board', '/competitions', '/leagues', '/venues/', '/games/'] },
-  { to: '/circles', label: 'Circles', icon: Radio, match: ['/circles'] },
-  { to: '/you', label: 'You', icon: CircleUserRound, match: ['/you', '/teams', '/profile'] },
+  { to: '/today', label: 'Home', icon: House, match: ['/today'] },
+  { to: '/explore', label: 'Find', icon: Compass, match: ['/explore', '/board', '/competitions', '/leagues', '/venues/', '/games/', '/circles', '/races', '/golf', '/pool'] },
+  { to: '/places', label: 'My places', icon: LayoutGrid, match: ['/places', '/teams', '/orgs', '/seasons', '/family', '/venues/dashboard'] },
+  { to: '/you', label: 'You', icon: CircleUserRound, match: ['/you', '/profile'] },
 ] as const;
 
-function isOn(pathname: string, prefixes: readonly string[]): boolean {
-  return prefixes.some((p) => pathname.startsWith(p));
+// My places is asked first: a venue dashboard is yours, any other venue page is something you found.
+function tabFor(pathname: string): string | null {
+  return [TABS[2], TABS[0], TABS[1], TABS[3]].find((t) => t.match.some((p) => pathname.startsWith(p)))?.to ?? null;
 }
 
 /** After an invite: why it didn't fully go through ("This game is full."), or what to do next as a new captain. */
@@ -76,13 +90,17 @@ function InviteNotice() {
 export default function AppShell() {
   const [createOpen, setCreateOpen] = useState(false);
   const [mode, setMode] = useState<CreateMode>('menu');
+  const [challengeTeam, setChallengeTeam] = useState<string | undefined>(undefined);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [gafferOpen, setGafferOpen] = useState(false);
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
-  const { places, here } = usePlaces();
-  // Where to come back to: the place being looked at, or nothing once they are back on their own Today.
+  const found = useLoadPlaces();
+  const { places, here } = found;
+  // Where to come back to: the place you run that you were last in, or nothing once you are back on Home.
+  // A team you play for is not one, or a single look at it would replace Home.
   useEffect(() => {
-    if (here) rememberWorkspace(here.path);
+    if (here && here.type !== 'team') rememberWorkspace(here.path);
     else if (pathname === '/today') rememberWorkspace(null);
   }, [here, pathname]);
   const unread = useUnreadCount();
@@ -101,6 +119,7 @@ export default function AppShell() {
 
   useEffect(() => {
     const onCreate = (e: Event) => {
+      setChallengeTeam(undefined);
       setMode((e as CustomEvent<CreateMode>).detail ?? 'menu');
       setCreateOpen(true);
     };
@@ -120,7 +139,11 @@ export default function AppShell() {
   // Detail screens carry their own bottom action bar.
   const detail = /^\/(games|lineup|rules)\/[^/]+/.test(pathname) || /^\/competitions\/(new|[^/]+\/register)$/.test(pathname) || /^\/races\/(new|[^/]+\/(enter|line))$/.test(pathname);
 
+  // Another screen, another menu: the More sheet does not follow you there.
+  useEffect(() => setMoreOpen(false), [pathname, search]);
+
   const openCreate = () => {
+    setChallengeTeam(undefined);
     setMode('menu');
     setCreateOpen(true);
   };
@@ -132,28 +155,47 @@ export default function AppShell() {
     closeCreate();
     navigate(to);
   };
+  const act = (a: WorkAction) => {
+    if ('to' in a) go(a.to);
+    else {
+      setChallengeTeam(a.challenge);
+      setMode('opponent');
+    }
+  };
 
-  // Inside a school, league or venue the bottom bar is that place's own.
+  // Inside a place the menu is that place's own.
   const asked = new URLSearchParams(search).get('tab');
-  // A school's inner screens live under More.
-  const current = here?.type === 'org' && (asked === 'players' || asked === 'groups' || asked === 'staff') ? 'more' : asked;
-  const bar = here
-    ? workspaceTabs(here).map((t, i) => ({ to: t.to, label: t.label, icon: t.icon, on: pathname === here.path && (current ? current === t.tab : i === 0) }))
-    : TABS.map((t) => ({ to: t.to as string, label: t.label as string, icon: t.icon, on: isOn(pathname, t.match) }));
-  // A venue's page opens on its calendar, which is the bar's second tab.
-  if (here?.type === 'venue' && !current) bar.forEach((t, i) => (t.on = pathname === here.path && i === 1));
+  const menu = here ? workspaceMenu(here) : null;
+  // A venue's page opens on its calendar; the others open on their first tab. A school's inner screens live under More.
+  const opensOn = here?.type === 'venue' ? 'calendar' : menu?.tabs[0]?.tab;
+  const current = here?.type === 'org' && (asked === 'players' || asked === 'groups' || asked === 'staff') ? 'more' : (asked ?? opensOn);
+  const onPage = !!here && pathname === here.path;
+  const inMore = onPage && !!menu?.more?.some((m) => m.tab === current);
+  const bar: BarItem[] = menu
+    ? [
+        ...menu.tabs.map((t) => ({ key: t.tab, label: t.label, icon: t.icon, to: t.to, on: onPage && current === t.tab })),
+        ...(menu.more ? [{ key: 'more', label: 'More', icon: Ellipsis, onClick: () => setMoreOpen(true), on: inMore }] : []),
+      ]
+    : TABS.map((t) => ({ key: t.to, label: t.label, icon: t.icon, to: t.to, on: tabFor(pathname) === t.to }));
 
-  const createTitle =
-    mode === 'match' ? 'Host a game' : mode === 'team' ? 'Start a team' : mode === 'opponent' ? 'Challenge a team' : 'Create';
+  const actions = here ? workspaceActions(here) : [];
+  const mine = places.filter((p) => p.type !== 'child').slice(0, 6);
 
   return (
     <div className="app min-h-dvh bg-bg text-ink">
-      {/* Desktop sidebar */}
+      {/* Desktop sidebar: the same menu as the phone's bottom bar. */}
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col overflow-y-auto overscroll-contain [&>*]:shrink-0 border-r border-line bg-surface px-3 py-4 lg:flex">
         <Link to="/today" className="mb-5 px-2 no-underline" aria-label="Chabuka home">
           <Wordmark />
         </Link>
-        <WorkspaceSwitcher places={places} here={here} className="mb-3 w-full" />
+        {here ? (
+          <>
+            <Link to="/today" className="mb-2 flex h-9 items-center gap-1 px-2 text-[13px] font-semibold text-muted no-underline hover:text-ink">
+              <ChevronLeft size={16} /> Back to Home
+            </Link>
+            <SwitchPlace here={here} className="mb-3 w-full" />
+          </>
+        ) : null}
         <button
           type="button"
           onClick={openCreate}
@@ -162,36 +204,44 @@ export default function AppShell() {
           <Plus size={18} /> Create
         </button>
         <nav aria-label="Primary" className="flex flex-col gap-0.5">
-          {TABS.map((t) => (
-            <SideLink key={t.to} to={t.to} icon={<t.icon size={20} />} on={isOn(pathname, t.match)}>
-              {t.label}
-            </SideLink>
-          ))}
+          {bar.map((t) =>
+            t.to ? (
+              <SideLink key={t.key} to={t.to} icon={<t.icon size={20} />} on={t.on}>
+                {t.label}
+              </SideLink>
+            ) : (
+              <button
+                key={t.key}
+                type="button"
+                onClick={t.onClick}
+                className={cx('flex h-11 cursor-pointer items-center gap-3 rounded-xl border-0 px-3 text-left font-semibold', t.on ? 'bg-brand-soft text-brand-text' : 'bg-transparent text-ink hover:bg-surface-2')}
+              >
+                <t.icon size={20} /> {t.label}
+              </button>
+            ),
+          )}
           <SideLink to="/notifications" icon={<Bell size={20} />} on={pathname === '/notifications'} badge={unread}>
             Notifications
           </SideLink>
         </nav>
-        <p className="mb-1 mt-6 px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">Manage</p>
-        <nav aria-label="Manage" className="flex flex-col gap-0.5">
-          <SideLink to="/teams" icon={<Shield size={20} />} on={pathname.startsWith('/teams')}>
-            My teams
-          </SideLink>
-          <SideLink to="/leagues" icon={<CalendarRange size={20} />} on={pathname.startsWith('/leagues')}>
-            Leagues
-          </SideLink>
-          <SideLink to="/competitions" icon={<Trophy size={20} />} on={pathname.startsWith('/board') || pathname.startsWith('/competitions')}>
-            Competitions
-          </SideLink>
-          <SideLink to="/venues/dashboard" icon={<Building size={20} />} on={pathname === '/venues/dashboard'}>
-            My venues
-          </SideLink>
+        {!here && mine.length ? (
+          <>
+            <p className="mb-1 mt-6 px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-muted">My places</p>
+            <nav aria-label="My places" className="flex flex-col gap-0.5">
+              {mine.map((p) => (
+                <Link key={p.path} to={p.path} className="truncate rounded-xl px-3 py-2 text-[14px] font-semibold text-ink no-underline hover:bg-surface-2">
+                  {p.name}
+                </Link>
+              ))}
+            </nav>
+          </>
+        ) : null}
+        <div className="mt-auto flex flex-col gap-0.5 pt-4">
           {isAdmin ? (
             <SideLink to="/admin/venues" icon={<Settings size={20} />} on={pathname.startsWith('/admin')}>
               Admin
             </SideLink>
           ) : null}
-        </nav>
-        <div className="mt-auto flex flex-col gap-0.5">
           <button
             type="button"
             onClick={() => setGafferOpen(true)}
@@ -214,12 +264,20 @@ export default function AppShell() {
 
       <div className="lg:pl-64">
         {/* Phone top bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-bg/90 pl-4 pr-2 backdrop-blur lg:hidden">
-          <Link to="/today" aria-label="Chabuka home" className="no-underline">
-            <Wordmark size={26} />
-          </Link>
-          <div className="flex min-w-0 items-center">
-            <WorkspaceSwitcher places={places} here={here} className="mr-1 max-w-[150px]" />
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-1 border-b border-line bg-bg/90 pl-4 pr-2 backdrop-blur lg:hidden">
+          {here ? (
+            <>
+              <Link to="/today" aria-label="Back to Home" className="-ml-2 flex h-11 shrink-0 items-center text-[13px] font-semibold text-muted no-underline">
+                <ChevronLeft size={20} /> Home
+              </Link>
+              <SwitchPlace here={here} className="min-w-0 flex-1" />
+            </>
+          ) : (
+            <Link to="/today" aria-label="Chabuka home" className="no-underline">
+              <Wordmark size={26} />
+            </Link>
+          )}
+          <div className="flex shrink-0 items-center">
             <IconButton label="Ask Gaffer" onClick={() => setGafferOpen(true)}>
               <MessageSquareText size={22} />
             </IconButton>
@@ -233,7 +291,9 @@ export default function AppShell() {
           {/* A screen that loads on first open shows this inside the frame; the navigation stays put. */}
           <InviteNotice />
           <Suspense fallback={<div className="px-4 py-6 text-[14px] text-muted">Loading…</div>}>
-            <Outlet />
+            <PlacesContext.Provider value={found}>
+              <Outlet />
+            </PlacesContext.Provider>
           </Suspense>
         </main>
       </div>
@@ -245,7 +305,7 @@ export default function AppShell() {
           className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 items-center border-t border-line bg-surface pb-[max(10px,env(safe-area-inset-bottom))] pt-1.5 lg:hidden"
         >
           {bar.slice(0, 2).map((t) => (
-            <TabLink key={t.to} to={t.to} label={t.label} on={t.on} icon={<t.icon size={22} />} />
+            <TabLink key={t.key} item={t} />
           ))}
           <span className="flex justify-center">
             <button
@@ -258,40 +318,36 @@ export default function AppShell() {
             </button>
           </span>
           {bar.slice(2).map((t) => (
-            <TabLink key={t.to} to={t.to} label={t.label} on={t.on} icon={<t.icon size={22} />} />
+            <TabLink key={t.key} item={t} />
           ))}
         </nav>
       ) : null}
 
-      <Sheet open={createOpen} onClose={closeCreate} title={createTitle} wide={mode !== 'menu'}>
+      <Sheet open={moreOpen && !!menu?.more} onClose={() => setMoreOpen(false)} title={here?.name ?? 'More'}>
+        <div className="overflow-hidden rounded-2xl border border-line">
+          {menu?.more?.map((m) => (
+            <ListRow key={m.to} onClick={() => { setMoreOpen(false); navigate(m.to); }} leading={<m.icon size={20} />} title={m.title} chevron />
+          ))}
+        </div>
+      </Sheet>
+
+      <Sheet open={createOpen} onClose={closeCreate} title={TITLES[mode]} wide={mode === 'match' || mode === 'team' || mode === 'opponent'}>
         {mode === 'menu' ? (
-          <div className="flex flex-col gap-5">
-            {here ? (
-              <CreateGroup label={here.name}>
-                {workspaceActions(here).map((a) => (
-                  <CreateItem key={a.to} icon={<a.icon size={20} />} title={a.title} sub="" onClick={() => go(a.to)} />
-                ))}
-              </CreateGroup>
-            ) : null}
-            <CreateGroup label="Play">
+          here && actions.length ? (
+            <CreateGroup label={here.name}>
+              {actions.map((a) => (
+                <CreateItem key={a.title} icon={<a.icon size={20} />} title={a.title} sub="" onClick={() => act(a)} />
+              ))}
+            </CreateGroup>
+          ) : (
+            <div className="overflow-hidden rounded-2xl border border-line">
               <CreateItem icon={<Volleyball size={20} />} title="Host a game" sub="An open game anyone nearby can join" onClick={() => setMode('match')} />
               <CreateItem icon={<Swords size={20} />} title="Challenge a team" sub="Find an opponent for your side" onClick={() => setMode('opponent')} />
-            </CreateGroup>
-            <CreateGroup label="Organise">
-              <CreateItem icon={<Shield size={20} />} title="Start a team" sub="Squad, captains and fixtures" onClick={() => setMode('team')} />
-              <CreateItem icon={<Trophy size={20} />} title="Run a league" sub="Season after season: teams, fixtures and a live table" onClick={() => go('/leagues/new')} />
-              <CreateItem icon={<Trophy size={20} />} title="Run a tournament or cup" sub="A one-off: entries, draw and results" onClick={() => go('/competitions/new')} />
-              <CreateItem icon={<RouteIcon size={20} />} title="Organise a race or ride" sub="Runs, rides and fun runs: a mapped course and results" onClick={() => go('/races/new')} />
-              <CreateItem icon={<CircleDot size={20} />} title="Pool and billiards" sub="Challenge a player or run a tournament, with rankings" onClick={() => go('/pool')} />
-          <CreateItem icon={<Flag size={20} />} title="Organise a golf day" sub="Flights, tee times, live Stableford or stroke play scores" onClick={() => go('/golf/new')} />
-              <CreateItem icon={<Users size={20} />} title="Start a circle" sub="The community for a sport in your area" onClick={() => go('/circles?create=1')} />
-              <CreateItem icon={<Building size={20} />} title="Start a club, school or academy" sub="Teams, coaches and players. One link for your club's WhatsApp group" onClick={() => go('/orgs?create=1')} />
-              <CreateItem icon={<CalendarRange size={20} />} title="Run a schools or association league" sub="A season across many schools or clubs: zones, fees, qualifiers" onClick={() => go('/seasons')} />
-            </CreateGroup>
-            <CreateGroup label="Venue">
-              <CreateItem icon={<Building size={20} />} title="List a venue" sub="Publish slots and take bookings" onClick={() => go('/venues/dashboard')} />
-            </CreateGroup>
-          </div>
+              <CreateItem icon={<Shield size={20} />} title="Start a team" sub="Squad, captains and games" onClick={() => setMode('team')} />
+              <CreateItem icon={<Trophy size={20} />} title="Start a competition" sub="League, cup, race, golf day or pool" onClick={() => setMode('competition')} />
+              <CreateItem icon={<Building size={20} />} title="Add a school, club or venue" sub="Teams and pupils, or slots people can book" onClick={() => setMode('place')} />
+            </div>
+          )
         ) : (
           <div className="flex flex-col gap-3">
             <button
@@ -303,7 +359,23 @@ export default function AppShell() {
             </button>
             {mode === 'match' ? <CreateMatchForm onDone={closeCreate} /> : null}
             {mode === 'team' ? <CreateTeamForm onDone={closeCreate} /> : null}
-            {mode === 'opponent' ? <FindOpponentForm onDone={closeCreate} /> : null}
+            {mode === 'opponent' ? <FindOpponentForm onDone={closeCreate} prefill={challengeTeam ? { teamId: challengeTeam } : undefined} /> : null}
+            {mode === 'competition' ? (
+              <div className="overflow-hidden rounded-2xl border border-line">
+                <CreateItem icon={<CalendarRange size={20} />} title="League" sub="Season after season: teams, games and a live table" onClick={() => go('/leagues/new')} />
+                <CreateItem icon={<Trophy size={20} />} title="Tournament or cup" sub="A one-off: entries, draw and results" onClick={() => go('/competitions/new')} />
+                <CreateItem icon={<RouteIcon size={20} />} title="Race or ride" sub="Runs, rides and fun runs: a mapped course and results" onClick={() => go('/races/new')} />
+                <CreateItem icon={<Flag size={20} />} title="Golf day" sub="Flights, tee times and live scores" onClick={() => go('/golf/new')} />
+                <CreateItem icon={<CircleDot size={20} />} title="Pool and billiards" sub="Challenge a player or run a tournament" onClick={() => go('/pool')} />
+                <CreateItem icon={<CalendarRange size={20} />} title="Schools or association league" sub="One season across many schools or clubs" onClick={() => go('/seasons')} />
+              </div>
+            ) : null}
+            {mode === 'place' ? (
+              <div className="overflow-hidden rounded-2xl border border-line">
+                <CreateItem icon={<Building size={20} />} title="School, club or academy" sub="Teams, coaches and players" onClick={() => go('/orgs?create=1')} />
+                <CreateItem icon={<Building size={20} />} title="Venue" sub="Publish slots and take bookings" onClick={() => go('/venues/dashboard?create=1')} />
+              </div>
+            ) : null}
           </div>
         )}
       </Sheet>
@@ -321,7 +393,7 @@ export default function AppShell() {
 
 function SideLink({ to, icon, on, badge, children }: { to: string; icon: ReactNode; on: boolean; badge?: number; children: ReactNode }) {
   return (
-    <NavLink
+    <Link
       to={to}
       aria-current={on ? 'page' : undefined}
       className={cx(
@@ -336,20 +408,46 @@ function SideLink({ to, icon, on, badge, children }: { to: string; icon: ReactNo
           {badge > 9 ? '9+' : badge}
         </span>
       ) : null}
-    </NavLink>
+    </Link>
   );
 }
 
-function TabLink({ to, label, icon, on }: { to: string; label: string; icon: ReactNode; on: boolean }) {
+interface BarItem {
+  key: string;
+  label: string;
+  icon: LucideIcon;
+  on: boolean;
+  /** A place's More opens a sheet instead of going somewhere. */
+  to?: string;
+  onClick?: () => void;
+}
+
+function TabLink({ item }: { item: BarItem }) {
+  const cls = cx('flex flex-col items-center gap-0.5 text-[11px] font-semibold no-underline', item.on ? 'text-brand-text' : 'text-muted');
+  const inside = (
+    <>
+      <item.icon size={22} />
+      {item.label}
+    </>
+  );
+  return item.to ? (
+    <Link to={item.to} aria-current={item.on ? 'page' : undefined} className={cls}>
+      {inside}
+    </Link>
+  ) : (
+    <button type="button" onClick={item.onClick} className={cx(cls, 'cursor-pointer border-0 bg-transparent p-0')}>
+      {inside}
+    </button>
+  );
+}
+
+/** The place you are in; tapping it goes to My places to change. */
+function SwitchPlace({ here, className }: { here: Place; className?: string }) {
   return (
-    <NavLink
-      to={to}
-      aria-current={on ? 'page' : undefined}
-      className={cx('flex flex-col items-center gap-0.5 text-[11px] font-semibold no-underline', on ? 'text-brand-text' : 'text-muted')}
-    >
-      {icon}
-      {label}
-    </NavLink>
+    <Link to="/places" aria-label={`${here.name}. Switch place`} className={cx('flex h-10 items-center gap-2 rounded-xl border border-line bg-surface px-3 text-[13px] font-bold text-ink no-underline', className)}>
+      <span className="min-w-0 flex-1 truncate">{here.name}</span>
+      <ArrowLeftRight size={14} className="shrink-0 text-muted" aria-hidden="true" />
+    </Link>
   );
 }
 

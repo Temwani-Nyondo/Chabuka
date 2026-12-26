@@ -7,6 +7,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import { profileSchema } from '@chabuka/shared';
 import { setMyPlace } from '../lib/place';
 import type { Profile } from '@chabuka/shared';
+import { rememberWorkspace } from '../lib/workspace';
 import { supabase } from '../lib/supabase';
 
 interface AuthValue {
@@ -199,6 +200,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Storage blocked: the login page still works, it just remembers the last page.
     }
     await unregisterPush(session?.access_token).catch(() => undefined);
+    // The next person on this device starts on their own Home, not in this one's school or venue.
+    rememberWorkspace(null);
     // This device only: signing out on a shared phone must not sign the person out everywhere.
     const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error) throw error;

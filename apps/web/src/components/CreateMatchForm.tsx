@@ -308,7 +308,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
           onChange={(e) => setVisibility(e.target.value as 'public' | 'private')}
         >
           <option value="public">Public — anyone can join</option>
-          <option value="private">Private — not listed on Explore</option>
+          <option value="private">Private — not listed under Find</option>
         </select>
       </label>
       <label className="field">

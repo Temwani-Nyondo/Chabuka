@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { usePlaces } from '../lib/places';
+import { hasMenu, usePlaces } from '../lib/places';
 import type { Place } from '../lib/places';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -183,6 +183,6 @@ export default function NotificationsPage() {
 
 function PlaceLabel({ places, href }: { places: Place[]; href: string }) {
   const path = href.split('?')[0]!;
-  const at = places.find((p) => path === p.base || path.startsWith(`${p.base}/`));
+  const at = places.find((p) => hasMenu(p) && (path === p.base || path.startsWith(`${p.base}/`)));
   return at ? <span className="text-[12px] font-semibold text-brand-text">{at.name}</span> : null;
 }

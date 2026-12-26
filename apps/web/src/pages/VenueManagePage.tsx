@@ -9,7 +9,7 @@ import { runAction } from '../lib/api';
 import { fetchVenueById } from '../lib/venues';
 import { fetchCalendar, fetchRequests, fetchStats, fetchToday, longDay } from '../lib/venueBooking';
 import type { CalBooking, CalendarView, RequestCard, VenueStats } from '../lib/venueBooking';
-import VenueCalendar, { CalendarLegend } from '../components/VenueCalendar';
+import VenueCalendar, { CalendarLegend, dayCells } from '../components/VenueCalendar';
 import { ClosuresCard, HoursCard, SpacesCard, StaffCard, WaitAppCard } from '../components/VenueSetup';
 import { myCurrency, myZone } from '../lib/place';
 import { slotLength } from '../components/venue/SlotTypesEditor';
@@ -104,11 +104,11 @@ export default function VenueManagePage() {
         label="Venue sections"
         value={tab}
         onChange={setTab}
-        className="overflow-x-auto"
+        className="hidden overflow-x-auto lg:flex"
         options={[
+          { value: 'today', label: <span className="inline-flex items-center gap-1.5"><Sun size={15} />Today</span> },
           { value: 'calendar', label: <span className="inline-flex items-center gap-1.5"><CalendarDays size={15} />Calendar</span> },
           { value: 'requests', label: <span className="inline-flex items-center gap-1.5"><Inbox size={15} />Requests{waiting ? ` ${waiting}` : ''}</span> },
-          { value: 'today', label: <span className="inline-flex items-center gap-1.5"><Sun size={15} />Today</span> },
           { value: 'setup', label: <span className="inline-flex items-center gap-1.5"><Settings2 size={15} />Setup</span> },
           { value: 'numbers', label: <span className="inline-flex items-center gap-1.5"><TrendingUp size={15} />Numbers</span> },
         ]}
@@ -172,6 +172,17 @@ function CalendarTab({
   onSetup: () => void;
 }) {
   const [cell, setCell] = useState<{ spaceId: string; cell: HourCell } | null>(null);
+  // The + button's "Add a booking" arrives as ?do=booking: choose a space and a time, then the name.
+  const [params, setParams] = useSearchParams();
+  const wanted = params.get('do') === 'booking';
+  const [adding, setAdding] = useState(false);
+  const [walkIn, setWalkIn] = useState(false);
+  useEffect(() => {
+    if (!wanted) return;
+    setAdding(true);
+    params.delete('do');
+    setParams(params, { replace: true });
+  }, [wanted, params, setParams]);
   if (cal.spaces.length === 0) {
     return (
       <EmptyState
@@ -189,10 +200,24 @@ function CalendarTab({
         <strong className="text-[14px]">Week of {longDay(from)}</strong>
         <Button size="sm" onClick={() => onWeek(addDaysYmd(from, 7))}>Next week</Button>
       </div>
-      <VenueCalendar cal={cal} from={from} date={date} onDate={onDate} onCell={(spaceId, c) => setCell({ spaceId, cell: c })} />
+      <VenueCalendar cal={cal} from={from} date={date} onDate={onDate} onCell={(spaceId, c) => { setWalkIn(false); setCell({ spaceId, cell: c }); }} />
+      {adding ? (
+        <PickTime
+          cal={cal}
+          from={from}
+          date={date}
+          onDate={onDate}
+          onClose={() => setAdding(false)}
+          onPick={(spaceId, c) => {
+            setAdding(false);
+            setWalkIn(true);
+            setCell({ spaceId, cell: c });
+          }}
+        />
+      ) : null}
       <CalendarLegend />
       {cell ? (
-        <CellSheet venueId={venueId} cal={cal} date={date} spaceId={cell.spaceId} cell={cell.cell} token={token} act={act} onClose={() => setCell(null)} />
+        <CellSheet venueId={venueId} cal={cal} date={date} spaceId={cell.spaceId} cell={cell.cell} startWalkIn={walkIn} token={token} act={act} onClose={() => setCell(null)} />
       ) : null}
     </div>
   );
@@ -214,12 +239,73 @@ function bookingLine(b: CalBooking, teams: Record<string, string>, zone?: string
     .join(' · ');
 }
 
+function PickTime({
+  cal,
+  from,
+  date,
+  onDate,
+  onPick,
+  onClose,
+}: {
+  cal: CalendarView;
+  from: string;
+  date: string;
+  onDate: (d: string) => void;
+  onPick: (spaceId: string, cell: HourCell) => void;
+  onClose: () => void;
+}) {
+  const spaces = cal.spaces.filter((s) => s.active);
+  const [spaceId, setSpaceId] = useState(spaces[0]?.id ?? '');
+  const space = spaces.find((s) => s.id === spaceId);
+  const today = venueYmd(new Date(), cal.timeZone);
+  // The days of the week on screen that have not passed; a later week is chosen on the calendar first.
+  const days = Array.from({ length: 7 }, (_, i) => addDaysYmd(from, i)).filter((d) => d >= today);
+  const day = days.includes(date) ? date : days[0];
+  const free = space && day ? dayCells(cal, space, day).filter((c) => c.state === 'free' || c.state === 'partly' || (c.state === 'requested' && c.booked < c.units)) : [];
+  return (
+    <Sheet open onClose={onClose} title="Add a booking">
+      <div className="flex flex-col gap-3">
+        {!day ? (
+          <p className="m-0 text-[14px] text-muted">This week has passed. Go to a later week on the calendar.</p>
+        ) : (
+          <>
+            <Field label="Space">
+              <select className={fieldCls} value={spaceId} onChange={(e) => setSpaceId(e.target.value)}>
+                {spaces.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Day">
+              <select className={fieldCls} value={day} onChange={(e) => onDate(e.target.value)}>
+                {days.map((d) => (
+                  <option key={d} value={d}>{longDay(d)}</option>
+                ))}
+              </select>
+            </Field>
+            {free.length ? (
+              <div className="grid grid-cols-4 gap-2" role="group" aria-label="Start time">
+                {free.map((c) => (
+                  <Button key={c.start} size="sm" onClick={() => onPick(spaceId, c)}>{c.start}</Button>
+                ))}
+              </div>
+            ) : (
+              <p className="m-0 text-[14px] text-muted">Nothing free that day.</p>
+            )}
+          </>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
 function CellSheet({
   venueId,
   cal,
   date,
   spaceId,
   cell,
+  startWalkIn,
   token,
   act,
   onClose,
@@ -229,6 +315,7 @@ function CellSheet({
   date: string;
   spaceId: string;
   cell: HourCell;
+  startWalkIn?: boolean;
   token: string;
   act: (fn: () => Promise<unknown>, ok: string) => Promise<boolean>;
   onClose: () => void;
@@ -236,7 +323,7 @@ function CellSheet({
   const space = cal.spaces.find((s) => s.id === spaceId)!;
   const here = cal.bookings.filter((b) => cell.bookingIds.includes(b.id));
   const closure = cal.closures.find((c) => (!c.space_id || c.space_id === spaceId) && new Date(c.starts_at) < new Date(new Date(cell.startsAt).getTime() + 3_600_000) && new Date(c.ends_at) > new Date(cell.startsAt));
-  const [walkIn, setWalkIn] = useState(false);
+  const [walkIn, setWalkIn] = useState(startWalkIn ?? false);
   const [guest, setGuest] = useState('');
   const [phone, setPhone] = useState('');
   const [hours, setHours] = useState(1);

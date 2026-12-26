@@ -174,7 +174,7 @@ export default function ExplorePage() {
   return (
     <div className="mx-auto flex max-w-[720px] flex-col gap-4 px-4 pt-4">
       {celebration ? <MatchFoundOverlay title={celebration.title} onClose={dismissCelebration} /> : null}
-      <h1 className="m-0">Explore</h1>
+      <h1 className="m-0">Find</h1>
 
       <label className="relative block">
         <span className="sr-only">Search</span>

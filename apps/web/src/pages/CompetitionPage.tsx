@@ -22,6 +22,7 @@ import {
 import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SPONSOR_TIER_LABELS, roundName, isDrawFormat, standingsProfile, tiebreakLabel, tiebreakLine, tiebreakOrder, TIEBREAK_KEYS } from '@chabuka/shared';
 import type { Fixture, StandingsColumn, StandingsProfile, TiebreakKey } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import { usePlaces } from '../lib/places';
 import { addEntryTeamAction, captainLinksAction, followCompetitionAction, groupInviteLinkAction, runAction } from '../lib/api';
 import LinkShare from '../components/LinkShare';
 import SpectatorTickets from '../components/SpectatorTickets';
@@ -78,6 +79,7 @@ export default function CompetitionPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const here = usePlaces().here;
   const { user, session } = useAuth();
   const token = session?.access_token;
   const [view, setView] = useState<CompetitionView | null>(null);
@@ -166,13 +168,14 @@ export default function CompetitionPage() {
   }
 
   const c = view.competition;
+  const hasOwnBar = here?.base === `/competitions/${c.id}`;
   const approved = view.entries.filter((e) => e.status === 'approved');
   const pending = view.entries.filter((e) => e.status === 'pending');
   const hasTable = view.fixtures.length > 0 && (view.tables.length > 0 || !!view.knockout);
   const tabs: { value: Tab; label: string }[] = [
     { value: 'overview', label: 'Overview' },
-    ...(hasTable ? [{ value: 'table' as Tab, label: isDrawFormat(c.format) ? 'Draw' : 'Table' }] : []),
-    ...(view.fixtures.length ? [{ value: 'fixtures' as Tab, label: 'Fixtures' }] : []),
+    ...(hasTable || view.isOrganiser ? [{ value: 'table' as Tab, label: isDrawFormat(c.format) ? 'Draw' : 'Table' }] : []),
+    ...(view.fixtures.length || view.isOrganiser ? [{ value: 'fixtures' as Tab, label: 'Games' }] : []),
     { value: 'teams', label: `Teams ${approved.length}` },
     { value: 'news', label: 'News' },
     ...(view.isOrganiser ? [{ value: 'manage' as Tab, label: pending.length ? `Manage · ${pending.length}` : 'Manage' }] : []),
@@ -266,7 +269,7 @@ export default function CompetitionPage() {
       </section>
 
       <div className="flex flex-col gap-5 px-4">
-        <div className="no-scrollbar -mx-4 overflow-x-auto px-4">
+        <div className={cx('no-scrollbar -mx-4 overflow-x-auto px-4', hasOwnBar && 'hidden lg:block')}>
           <Segmented label="Competition sections" value={tab} onChange={setTab} options={tabs} className="min-w-max" />
         </div>
         {notice ? <p className="m-0 text-[14px] font-semibold text-brand-text" role="status">{notice}</p> : null}
@@ -274,6 +277,9 @@ export default function CompetitionPage() {
 
         {tab === 'overview' ? <Overview view={view} open={open} closesAt={closesAt} /> : null}
         {tab === 'overview' && token ? <Fundraising token={token} competitionId={c.id} manage={false} /> : null}
+
+        {tab === 'table' && !hasTable ? <p className="m-0 text-[14px] text-muted">The table appears once the games are made.</p> : null}
+        {tab === 'fixtures' && !view.fixtures.length ? <p className="m-0 text-[14px] text-muted">No games yet. Add the teams, then make the games under Manage.</p> : null}
 
         {tab === 'table' ? (
           <div className="flex flex-col gap-5">
@@ -318,7 +324,7 @@ export default function CompetitionPage() {
           </div>
         ) : null}
 
-        {tab === 'fixtures' ? (
+        {tab === 'fixtures' && view.fixtures.length ? (
           <FixtureList
             view={view}
             courtNames={courtNames}
