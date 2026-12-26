@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
@@ -415,9 +416,16 @@ export function Skeleton({ className }: { className?: string }) {
 }
 
 export function ErrorNote({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLParagraphElement | null>(null);
+  // Once per message. Markup children are new every render, so they count once, when they appear.
+  const said = typeof children === 'string' ? children : !!children;
+  // A refusal above or below what is on screen looks like a button that did nothing.
+  useEffect(() => {
+    if (said) ref.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [said]);
   if (!children) return null;
   return (
-    <p role="alert" className="m-0 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[14px] text-danger">
+    <p ref={ref} role="alert" className="m-0 scroll-mb-28 scroll-mt-24 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[14px] text-danger">
       {children}
     </p>
   );
@@ -444,7 +452,8 @@ export function Sheet({ open, onClose, title, children, wide }: { open: boolean;
     };
   }, [open, onClose]);
   if (!open) return null;
-  return (
+  // Drawn at the end of the page: inside a blurred or transformed bar "full screen" would mean the size of the bar.
+  return createPortal(
     <div className="fixed inset-0 z-[2000] flex items-end justify-center bg-black/50 sm:items-center sm:p-6" role="presentation" onClick={onClose}>
       <div
         ref={ref}
@@ -466,6 +475,7 @@ export function Sheet({ open, onClose, title, children, wide }: { open: boolean;
         </div>
         <div className="overflow-y-auto px-4 pb-[calc(20px+env(safe-area-inset-bottom))] pt-4">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

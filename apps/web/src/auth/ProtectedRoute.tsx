@@ -42,7 +42,5 @@ export default function ProtectedRoute() {
   }
   if (needsOnboarding && location.pathname !== '/onboarding')
     return <Navigate to="/onboarding" replace />;
-  if (!needsOnboarding && location.pathname === '/onboarding')
-    return <Navigate to="/today" replace />;
   return <Outlet />;
 }

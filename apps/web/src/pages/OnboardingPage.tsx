@@ -7,7 +7,7 @@ import { peekIntent, playsSport, saveIntents, setUpPath } from '../lib/intent';
 import type { Intent } from '../lib/intent';
 import { Building, ChevronRight, Eye, GraduationCap, Shield, Trophy, Volleyball } from 'lucide-react';
 import type { ChangeEvent, FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { onboardingSchema, sportListSchema } from '@chabuka/shared';
 import type { Level, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -46,9 +46,12 @@ function inviteTarget(p: InvitePreview): string {
 }
 
 export default function OnboardingPage() {
-  const { user, session, refreshProfile, signOut } = useAuth();
+  const { user, session, refreshProfile, signOut, needsOnboarding } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<SetupMode>('wizard');
+  // Already set up when they got here: nothing to do. Decided once, because finishing set-up changes the answer while
+  // this screen is still choosing where to send them.
+  const [doneOnArrival] = useState(() => !needsOnboarding);
   // Came from an invite (or a staff, parent or family link): one short step, then straight to it.
   const [pendingCode] = useState(() => peekPendingInvite(user));
   const [pendingNext] = useState(() => peekPendingNext(user));
@@ -259,6 +262,8 @@ export default function OnboardingPage() {
   };
 
   const firstSport = sports.find((s) => s.id === picked[0])?.name ?? null;
+
+  if (doneOnArrival) return <Navigate to="/today" replace />;
 
   if (quick) {
     const target = invite ? inviteTarget(invite) : null;

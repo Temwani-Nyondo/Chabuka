@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import * as api from '../lib/orgs';
@@ -20,6 +20,7 @@ export default function OrgSetupPage() {
   const token = session?.access_token ?? '';
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
+  const typedGroups = useRef<(() => Promise<unknown>) | null>(null);
   const [org, setOrg] = useState<OrgView | null>(null);
   const [groups, setGroups] = useState<GroupsView | null>(null);
   const [sports, setSports] = useState<{ id: string; name: string }[]>([]);
@@ -100,7 +101,7 @@ export default function OrgSetupPage() {
       {step === 2 ? (
         <Card className="flex flex-col gap-3 p-4">
           {groups.sets.length ? <p className="m-0 text-[14px]"><strong>Added:</strong> {groups.sets.map((s) => `${s.name} (${s.groups.length})`).join(', ')}</p> : null}
-          <NewGroupSet key={groups.sets.length} token={token} orgId={id} taken={groups.sets.map((s) => s.kind)} onDone={load} />
+          <NewGroupSet key={groups.sets.length} token={token} orgId={id} taken={groups.sets.map((s) => s.kind)} onDone={load} unsaved={typedGroups} />
         </Card>
       ) : null}
       {step === 3 ? (
@@ -121,7 +122,17 @@ export default function OrgSetupPage() {
         disabled={busy}
         onClick={() =>
           void next(
-            step === 0 ? () => api.orgAction(token, 'my-title', { orgId: id, title }) : step === 1 && groups.role !== 'coach' ? () => api.orgAction(token, 'sports', { orgId: id, sportIds: picked }) : undefined,
+            step === 0
+              ? () => api.orgAction(token, 'my-title', { orgId: id, title })
+              : step === 1 && groups.role !== 'coach'
+                ? () => api.orgAction(token, 'sports', { orgId: id, sportIds: picked })
+                : step === 2 && typedGroups.current
+                  ? async () => {
+                      await typedGroups.current?.();
+                      typedGroups.current = null;
+                      load();
+                    }
+                  : undefined,
           )
         }
       >

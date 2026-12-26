@@ -84,7 +84,7 @@ function CreatorPostCard({ post, handle, self }: { post: CreatorPostView; handle
         {post.kind === 'article' ? ` · ${Math.max(1, Math.round(post.words / 200))} min read` : ''}
       </span>
       {post.kind === 'article' ? (
-        <Link to={`/c/${handle}/${post.id}`} className="flex flex-col gap-2 text-ink no-underline">
+        <Link to={`/creator/${handle}/${post.id}`} className="flex flex-col gap-2 text-ink no-underline">
           {post.coverUrl ? <img src={post.coverUrl} alt="" className="max-h-64 w-full rounded-xl object-cover" /> : null}
           <strong className="text-[18px]">{post.title}</strong>
           <span className="text-[14px] text-muted">{post.excerpt}</span>
@@ -116,7 +116,7 @@ export function CreatorPostPage() {
   const p = data.post;
   return (
     <article className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-4 pb-24 pt-4">
-      <Link to={`/c/${handle}`} className="inline-flex items-center gap-1 text-[14px] font-semibold text-muted no-underline">
+      <Link to={`/creator/${handle}`} className="inline-flex items-center gap-1 text-[14px] font-semibold text-muted no-underline">
         <ChevronLeft size={18} /> {data.creator.displayName}
       </Link>
       {p.coverUrl ? <img src={p.coverUrl} alt="" className="max-h-[420px] w-full rounded-2xl object-cover" /> : null}

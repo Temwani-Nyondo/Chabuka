@@ -131,11 +131,15 @@ export default function TeamDetailPage() {
   };
 
   const fixtures = detail?.fixtures ?? [];
-  const { upcoming, results, record, form } = useMemo(() => {
+  const { upcoming, unscored, results, record, form } = useMemo(() => {
     const now = Date.now() - 3 * 3600 * 1000;
     const up = fixtures
-      .filter((f) => !scoreOf(f) && f.status !== 'declined' && f.status !== 'expired' && (!f.startsAt || new Date(f.startsAt).getTime() >= now))
+      .filter((f) => !scoreOf(f) && !['declined', 'expired', 'cancelled'].includes(f.status) && (!f.startsAt || new Date(f.startsAt).getTime() >= now))
       .sort((a, b) => (a.startsAt ?? '').localeCompare(b.startsAt ?? ''));
+    // Played but no score yet: still listed, or there is nowhere left to enter it from.
+    const past = fixtures
+      .filter((f) => !scoreOf(f) && !['declined', 'expired', 'cancelled'].includes(f.status) && !!f.startsAt && new Date(f.startsAt).getTime() < now)
+      .sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''));
     const res = fixtures.filter((f) => scoreOf(f)).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''));
     const rec = { p: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0 };
     for (const f of res) {
@@ -154,7 +158,7 @@ export default function TeamDetailPage() {
         const s = scoreOf(f)!;
         return s.us > s.them ? 'W' : s.us < s.them ? 'L' : 'D';
       });
-    return { upcoming: up, results: res, record: rec, form: fm };
+    return { upcoming: up, unscored: past, results: res, record: rec, form: fm };
   }, [fixtures]);
 
   if (loading) {
@@ -389,6 +393,22 @@ export default function TeamDetailPage() {
                 </div>
               )}
             </Section>
+            {unscored.length ? (
+              <Section title="Waiting for a score" count={unscored.length}>
+                <div className="flex flex-col gap-3">
+                  {unscored.map((f) => {
+                    const subj = subjectOf(f);
+                    return (
+                      <div key={`${f.kind}-${f.id}`} className="flex flex-col gap-2">
+                        <FixtureCard f={f} colour={colour} team={team} />
+                        {subj?.type === 'match' && myRole ? <ButtonLink to={`/games/${subj.id}`} size="sm" className="self-start">Match centre</ButtonLink> : null}
+                        {f.competitionId && myRole ? <ButtonLink to={`/competitions/${f.competitionId}?tab=fixtures`} size="sm" className="self-start">Enter the result</ButtonLink> : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </Section>
+            ) : null}
             <Section title="Results" count={results.length}>
               {results.length === 0 ? <p className="m-0 text-[14px] text-muted">No results yet.</p> : <ResultsList results={results} />}
             </Section>

@@ -253,13 +253,13 @@ export function FeedCard({ item }: { item: FeedItem }) {
     const p = item.post;
     return (
       <Card className="flex flex-col gap-2.5 p-3.5">
-        <Link to={`/c/${item.creator.handle}`} className="flex items-center gap-2 text-ink no-underline">
+        <Link to={`/creator/${item.creator.handle}`} className="flex items-center gap-2 text-ink no-underline">
           <Avatar name={item.creator.displayName} src={item.creator.avatarUrl} size={32} />
           <strong className="text-[14px]">{item.creator.displayName}</strong>
           <span className="text-[12px] text-muted">@{item.creator.handle} · {timeAgo(item.at)}</span>
         </Link>
         {p.kind === 'article' ? (
-          <Link to={`/c/${item.creator.handle}/${p.id}`} className="flex flex-col gap-2 text-ink no-underline">
+          <Link to={`/creator/${item.creator.handle}/${p.id}`} className="flex flex-col gap-2 text-ink no-underline">
             {p.coverUrl ? <img src={p.coverUrl} alt="" className="max-h-56 w-full rounded-xl object-cover" /> : null}
             <strong className="text-[17px]">{p.title}</strong>
             <span className="text-[14px] text-muted">{p.excerpt}</span>

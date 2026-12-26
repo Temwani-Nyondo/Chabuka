@@ -201,7 +201,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return {
         title: `${text(p.title)} ${text(p.kind) === 'article' ? 'published an article' : 'posted'}`,
         body: text(p.excerpt),
-        href: text(p.handle) ? (text(p.kind) === 'article' && text(p.postId) ? `/c/${text(p.handle)}/${text(p.postId)}` : `/c/${text(p.handle)}`) : '/circles?tab=following',
+        href: text(p.handle) ? (text(p.kind) === 'article' && text(p.postId) ? `/creator/${text(p.handle)}/${text(p.postId)}` : `/creator/${text(p.handle)}`) : '/circles?tab=following',
       };
     case 'race_payment_mismatch':
       return {
@@ -564,6 +564,28 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: 'The draw is out', body: text(p.title), href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
     case 'pool_tournament_won':
       return { title: `${text(p.winner)} won`, body: text(p.title), href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'season_registration':
+      return {
+        title: text(p.status) === 'approved' ? `${text(p.org)} joined your season` : `${text(p.org)} asks to join your season`,
+        body: text(p.season),
+        href: text(p.seasonId) ? `/seasons/${text(p.seasonId)}` : '/seasons',
+      };
+    case 'season_decision':
+      return {
+        title: text(p.decision) === 'approve' ? 'You are in the season' : 'Season entry not accepted',
+        body: text(p.season),
+        href: text(p.seasonId) ? `/seasons/${text(p.seasonId)}` : '/seasons',
+      };
+    case 'season_fee_paid':
+      return { title: 'Season fee paid', body: text(p.season), href: text(p.seasonId) ? `/seasons/${text(p.seasonId)}` : '/seasons' };
+    case 'team_fee_paid':
+      return { title: 'Team fee paid', body: text(p.name), href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}` : '/competitions' };
+    case 'qualified':
+      return {
+        title: `You qualified for ${text(p.name)}`,
+        body: text(p.from) ? `From ${text(p.from)}` : '',
+        href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}` : '/competitions',
+      };
     default:
       return { title: 'Update', body: text(p.title), href: null };
   }

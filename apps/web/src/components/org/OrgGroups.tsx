@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { MutableRefObject } from 'react';
 import { parseTeamList } from '@chabuka/shared';
 import * as api from '../../lib/orgs';
 import type { GroupKind, GroupsView, OrgGroup } from '../../lib/orgs';
@@ -16,7 +17,7 @@ const PRESETS: { kind: GroupKind; label: string; example: string }[] = [
   { kind: 'other', label: 'Something else', example: 'One per line' },
 ];
 
-export function NewGroupSet({ token, orgId, taken, onDone }: { token: string; orgId: string; taken: GroupKind[]; onDone: () => void }) {
+export function NewGroupSet({ token, orgId, taken, onDone, unsaved }: { token: string; orgId: string; taken: GroupKind[]; onDone: () => void; unsaved?: MutableRefObject<(() => Promise<unknown>) | null> }) {
   const [kind, setKind] = useState<GroupKind>(() => PRESETS.find((p) => !taken.includes(p.kind))?.kind ?? 'other');
   const [name, setName] = useState('');
   const [text, setText] = useState('');
@@ -30,6 +31,13 @@ export function NewGroupSet({ token, orgId, taken, onDone }: { token: string; or
   // Short names ("A", "7") are fine for classes, so the lines are used as written.
   const list = [...new Set(lines)];
   const label = kind === 'other' ? name.trim() : preset.label;
+  // Typed but not added: set-up's Continue saves it rather than throwing it away.
+  if (unsaved)
+    unsaved.current = !list.length
+      ? null
+      : label.length >= 2
+        ? () => api.orgAction(token, 'group-sets', { orgId, name: label, kind, groups: list.map((n) => ({ name: n })) })
+        : () => Promise.reject(new Error('Say what you call these groups first.'));
 
   const save = async () => {
     setBusy(true);

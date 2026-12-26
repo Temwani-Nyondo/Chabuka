@@ -61,6 +61,8 @@ export interface TeamFixture {
   id: string;
   startsAt: string | null;
   competition: string | null;
+  /** Set on league and cup games: where the result is entered. */
+  competitionId?: string;
   opponentId: string | null;
   opponentName: string | null;
   homeScore: number | null;
@@ -190,6 +192,10 @@ export async function fetchTeamDetail(teamId: string, userId: string): Promise<T
     for (const t of (nameRows ?? []) as { id: string; name: string }[]) teamNames.set(t.id, t.name);
   }
 
+  const matchIds = challengeList.map((c) => c.match_id).filter((m): m is string => !!m);
+  const { data: gameRows } = matchIds.length ? await supabase.from('matches').select('id,status,home_score,away_score').in('id', matchIds) : { data: [] };
+  const games = new Map(((gameRows ?? []) as { id: string; status: string; home_score: number | null; away_score: number | null }[]).map((g) => [g.id, g]));
+
   const fixtures: TeamFixture[] = [
     ...challengeList.map((c): TeamFixture => {
       const isHome = c.team_id === teamId;
@@ -201,9 +207,10 @@ export async function fetchTeamDetail(teamId: string, userId: string): Promise<T
         competition: null,
         opponentId: opponentId ?? null,
         opponentName: opponentId ? (teamNames.get(opponentId) ?? 'TBD') : 'Open challenge',
-        homeScore: null,
-        awayScore: null,
-        status: c.status,
+        // A friendly's score and cancellation live on its game. The challenger is the home side, as in records.
+        homeScore: c.match_id ? (games.get(c.match_id)?.home_score ?? null) : null,
+        awayScore: c.match_id ? (games.get(c.match_id)?.away_score ?? null) : null,
+        status: c.match_id && games.get(c.match_id)?.status === 'cancelled' ? 'cancelled' : c.status,
         isHome,
         matchId: c.match_id ?? null,
       };
@@ -216,6 +223,7 @@ export async function fetchTeamDetail(teamId: string, userId: string): Promise<T
         id: f.id,
         startsAt: f.starts_at,
         competition: compNames.get(f.competition_id) ?? null,
+        competitionId: f.competition_id,
         opponentId,
         opponentName: teamNames.get(opponentId) ?? 'Unknown',
         homeScore: f.home_score,

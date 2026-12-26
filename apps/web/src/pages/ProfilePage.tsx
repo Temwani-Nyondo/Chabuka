@@ -150,9 +150,9 @@ export default function ProfilePage() {
         {profile?.cover_url ? <img src={profile.cover_url} alt="" className="h-28 w-full object-cover" /> : <div className="h-16 bg-brand-soft" />}
         <div className="flex flex-col gap-4 px-4 pb-5">
           <div className="-mt-9 flex items-end justify-between gap-3">
-            <Avatar name={profile?.name} src={profile?.photo_url} size={76} className="border-4 border-surface" />
+            <Avatar name={profile?.name} src={profile?.photo_url} size={76} className="shrink-0 border-4 border-surface" />
             {/* Sign out sits right here: it used to be at the very bottom of Settings. */}
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
               {showFamily ? (
                 <ButtonLink to="/family" size="sm" icon={<Users size={15} />}>
                   Family

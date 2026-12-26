@@ -231,25 +231,26 @@ export default function OrgPage() {
   // Clubs and academies start with adults while Chabuka checks them; schools wait.
   const canStart = approved || (isClub && pending);
   const steps = [
-    { done: view.teams.length > 0, title: 'Add your teams', body: isClub ? 'One for each side you run: Men, Ladies, Veterans…' : 'One for each sport and age group you enter, for example U14 Girls Netball.', go: () => { setTab('teams'); if (canTeams && canStart) setNewTeam(true); } },
-    { done: view.staff.length > 1, title: 'Invite your coaches', body: 'They run teams, line-ups and results.', go: () => setTab('staff') },
+    { done: view.teams.length > 0, title: 'Add your teams', body: isClub ? 'One for each side you run: Men, Ladies, Veterans…' : 'One for each sport and age group you enter, for example U14 Girls Netball.', go: canStart ? () => { setTab('teams'); setNewTeam(true); } : undefined, hide: !canTeams },
+    { done: view.staff.length > 1, title: 'Invite your coaches', body: 'They run teams, line-ups and results.', go: () => setTab('staff'), hide: view.role !== 'director' },
     ...(isClub
       ? [{ done: view.players.length > 0, title: 'Get your players in', body: "Share your club's join link in the players' WhatsApp group. Adults join straight in.", go: () => setTab('players') }]
       : [
           { done: (groups?.sets.length ?? 0) > 0, title: 'Add your houses or classes', body: 'So teams and points can be for one of them.', go: () => setTab('groups') },
           // Pupil names are only asked for where Chabuka may hold them.
-          ...(groups?.childrenAllowed ? [{ done: view.players.length > 0, title: 'Add your pupils', body: 'Upload your roster from a spreadsheet. Each pupil gets a link for their parent.', go: () => { setTab('players'); if (canRoster && approved) setUploading(true); } }] : []),
+          ...(groups?.childrenAllowed ? [{ done: view.players.length > 0, title: 'Add your pupils', body: 'Upload your roster from a spreadsheet. Each pupil gets a link for their parent.', go: approved ? () => { setTab('players'); if (canRoster) setUploading(true); } : undefined }] : []),
         ]),
     { done: approved, title: 'Chabuka checks your organisation', body: isClub ? 'Usually within a day. Then under-18 teams, pupil rosters and parent links open.' : 'Usually within a day. Then rosters, parent links and teams open.', go: undefined },
   ];
-  const showSteps = (view.role === 'director' || view.role === 'admin') && view.org.review_status !== 'rejected' && steps.some((st) => !st.done);
+  const mySteps = steps.filter((st) => !('hide' in st && st.hide));
+  const showSteps = (view.role === 'director' || view.role === 'admin') && view.org.review_status !== 'rejected' && mySteps.some((st) => !st.done);
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 pb-24 pt-4">
       <PageHeader title={view.org.name} sub={`${api.ORG_KIND_LABEL[view.org.kind]}${view.org.area ? ` · ${view.org.area}` : ''} · you are ${api.ROLE_LABEL[view.role].toLowerCase()}`} back="/orgs" />
       {error ? <ErrorNote>{error}</ErrorNote> : null}
       {pending ? (
-        <Card>
+        <Card className="p-4">
           <p className="text-[14px]">
             <strong>Chabuka is checking {view.org.name}.</strong> Usually within a day.{' '}
             {isClub
@@ -262,7 +263,7 @@ export default function OrgPage() {
         <Card className="flex flex-col gap-1 p-4">
           <strong className="text-[16px]">Getting started</strong>
           <ol className="m-0 flex list-none flex-col gap-2 p-0">
-            {steps.map((st, i) => (
+            {mySteps.map((st, i) => (
               <li key={st.title} className="flex items-start gap-3">
                 <span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${st.done ? 'bg-brand text-on-brand' : 'bg-surface-2 text-muted'}`}>{st.done ? <Check size={14} aria-label="Done" /> : i + 1}</span>
                 <span className="min-w-0 flex-1">
@@ -351,10 +352,10 @@ export default function OrgPage() {
       ) : null}
 
       {tab === 'players' ? (
-        <Section title="Roster" action={canRoster ? <Button size="sm" icon={<Upload size={15} />} onClick={() => setUploading(true)}>Upload</Button> : undefined}>
+        <Section title="Roster" action={canRoster && (approved || (isClub && canStart)) ? <Button size="sm" icon={<Upload size={15} />} onClick={() => setUploading(true)}>Upload</Button> : undefined}>
           {unclaimed > 0 ? <p className="mb-3 text-[14px] text-muted">{unclaimed} {unclaimed === 1 ? 'pupil has' : 'pupils have'} no parent or guardian linked yet. Send each family their link.</p> : null}
           {view.players.length === 0 ? (
-            <EmptyState title="No players yet" body={isClub ? 'Share the join link above, or upload a roster from a spreadsheet.' : canRoster ? 'Upload your roster from a spreadsheet.' : 'Your director or admin uploads the roster.'} />
+            <EmptyState title="No players yet" body={isClub ? 'Share the join link above, or upload a roster from a spreadsheet.' : !approved ? 'Rosters open once Chabuka has checked your organisation.' : canRoster ? 'Upload your roster from a spreadsheet.' : 'Your director or admin uploads the roster.'} />
           ) : (
             <ul className="flex flex-col divide-y divide-line">
               {view.players.map((p) => (
@@ -419,17 +420,17 @@ export default function OrgPage() {
       ) : null}
 
       {tab === 'teams' ? (
-        <Section title="Teams" action={canTeams ? <Button size="sm" icon={<Plus size={15} />} onClick={() => setNewTeam(true)}>New team</Button> : undefined}>
-          {view.teams.length === 0 ? <EmptyState title="No teams yet" body="Make a team for each discipline and category you enter, for example U14 Girls Netball." /> : null}
+        <Section title="Teams" action={canTeams && canStart ? <Button size="sm" icon={<Plus size={15} />} onClick={() => { setError(null); setNewTeam(true); }}>New team</Button> : undefined}>
+          {view.teams.length === 0 ? <EmptyState title="No teams yet" body={canStart ? 'Make a team for each discipline and category you enter, for example U14 Girls Netball.' : 'Teams open once Chabuka has checked your organisation.'} /> : null}
           <div className="flex flex-col gap-3">
             {view.teams.map((t) => (
               <Card key={t.id}>
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <strong className="text-[16px]">{t.name}</strong>
+                  <Link to={`/teams/${t.id}`} className="min-w-0 flex-1 text-ink no-underline">
+                    <strong className="text-[16px]">{t.name} &rsaquo;</strong>
                     <p className="text-[13px] text-muted">{t.sport}{t.category ? ` · ${t.category}` : ''} · {t.squad.length} in squad</p>
                     {t.coaches.length ? <p className="text-[13px] text-muted">Coaches: {t.coaches.map((c) => staffName.get(c) ?? 'Staff').join(', ')}</p> : null}
-                  </div>
+                  </Link>
                   {canTeams ? <Button size="sm" onClick={() => setSquadFor(t)}>Squad</Button> : null}
                 </div>
                 {t.squad.length ? <p className="mt-2 text-[13px]">{t.squad.map((s) => nameOf.get(s) ?? '').filter(Boolean).join(', ')}</p> : null}
@@ -543,6 +544,7 @@ export default function OrgPage() {
               </select>
             </Field>
           ) : null}
+          <ErrorNote>{error}</ErrorNote>
           <Button
             variant="primary"
             disabled={busy || teamName.trim().length < 2 || !teamSport}

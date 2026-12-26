@@ -17,8 +17,11 @@ export function loadOf(day: PublicDay | undefined): { word: string; colour: stri
   return { word: 'Free', colour: 'var(--slot-free)', bars: 3 };
 }
 
-/** The Monday of the week a date falls in (DAY_KEYS starts on Monday). */
-export const weekStart = (ymd: string) => addDaysYmd(ymd, -weekdayOf(ymd));
+/** Days since Monday. `weekdayOf` counts from Sunday; this calendar's columns start on Monday. */
+const mondayIndex = (ymd: string) => (weekdayOf(ymd) + 6) % 7;
+
+/** The Monday of the week a date falls in. */
+export const weekStart = (ymd: string) => addDaysYmd(ymd, -mondayIndex(ymd));
 
 export function monthDays(month: string): string[] {
   const first = `${month}-01`;
@@ -66,7 +69,7 @@ export default function MonthCalendar({
 }) {
   const start = weekStart(selected);
   const grid = expanded ? monthDays(month) : Array.from({ length: 7 }, (_, i) => addDaysYmd(start, i));
-  const blanks = expanded ? weekdayOf(grid[0]!) : 0;
+  const blanks = expanded ? mondayIndex(grid[0]!) : 0;
   const lastMonth = shiftMonth(today.slice(0, 7), 6);
   const back = () => {
     if (expanded) return onMonth(shiftMonth(month, -1));

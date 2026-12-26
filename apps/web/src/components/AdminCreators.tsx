@@ -61,7 +61,7 @@ export default function AdminCreators({ token }: { token: string }) {
               {status === 'pending' ? <Button size="sm" variant="danger" onClick={() => decide(r.user_id, 'reject')}>Reject</Button> : null}
               {status === 'approved' ? (
                 <>
-                  <Link to={`/c/${r.handle}`} className="self-center text-[13px] font-semibold text-brand-text">View page</Link>
+                  <Link to={`/creator/${r.handle}`} className="self-center text-[13px] font-semibold text-brand-text">View page</Link>
                   <Button size="sm" variant="danger" onClick={() => decide(r.user_id, 'suspend')}>Suspend</Button>
                 </>
               ) : null}

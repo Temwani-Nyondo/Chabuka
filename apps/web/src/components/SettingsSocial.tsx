@@ -88,7 +88,7 @@ export function CreatorSettings({ token }: { token: string }) {
     return (
       <div className="flex items-center justify-between gap-2">
         <span className="text-[14px]">
-          You are a creator: <Link to={`/c/${status.handle}`} className="font-semibold text-brand-text">@{status.handle}</Link>
+          You are a creator: <Link to={`/creator/${status.handle}`} className="font-semibold text-brand-text">@{status.handle}</Link>
         </span>
         <ButtonLink to="/studio" size="sm" variant="primary">Creator studio</ButtonLink>
       </div>

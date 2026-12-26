@@ -24,7 +24,7 @@ export function workspaceActions(p: Place): { to: string; title: string; icon: L
     return [
       { to: `${p.path}?tab=events`, title: 'Activities', icon: CalendarDays },
       { to: `${p.path}?tab=teams`, title: 'Teams', icon: Shield },
-      { to: `${p.path}?tab=staff`, title: 'Invite staff', icon: UserCog },
+      ...(p.director ? [{ to: `${p.path}?tab=staff`, title: 'Invite staff', icon: UserCog }] : []),
       { to: `${p.path}?tab=groups`, title: 'Houses and classes', icon: Users },
     ];
   }

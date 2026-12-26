@@ -55,7 +55,7 @@ export default function CreatorStudioPage() {
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-24 pt-4">
       <PageHeader
         title="Creator studio"
-        sub={<Link to={`/c/${status.handle}`} className="text-brand-text">@{status.handle}</Link>}
+        sub={<Link to={`/creator/${status.handle}`} className="text-brand-text">@{status.handle}</Link>}
         actions={<Button size="sm" onClick={() => setProfile(true)}>Edit page</Button>}
       />
       <div className="grid grid-cols-3 gap-2">

@@ -66,14 +66,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // getSession and the listener's first event both report the same session at start-up, and every token refresh
     // reports it again: the profile is only (re)loaded when the signed-in user changes or their account changed.
     let loadedFor: string | null | undefined;
+    // A new user is only announced once their profile is in, so nothing mistakes "still loading" for "not set up".
+    let ready = false;
+    let latest: Session | null = null;
     const load = async (s: Session | null, force = false) => {
-      setSession(s);
+      latest = s;
       const uid = s?.user?.id ?? null;
-      if (!force && uid === loadedFor) return;
+      if (!force && uid === loadedFor) {
+        if (ready) setSession(s);
+        return;
+      }
+      if (uid !== loadedFor) ready = false;
       loadedFor = uid;
       if (s?.user) {
         const { profile: p, sportsCount: n } = await fetchProfile(s.user.id);
-        if (cancelled) return;
+        if (cancelled || loadedFor !== uid) return;
         setProfile(p);
         setSportsCount(n);
       } else {
@@ -81,7 +88,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setProfile(null);
         setSportsCount(0);
       }
-      if (!cancelled) setLoading(false);
+      if (cancelled) return;
+      ready = true;
+      setSession(latest);
+      setLoading(false);
     };
     // Back from Google's chooser (see startGoogleRedirect): hand the ID token to Supabase to check.
     // The loading screen stays up until the token is checked, so the sign-in form does not flash first.
@@ -104,8 +114,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } = supabase.auth.onAuthStateChange((event, s) => {
       void load(s, event === 'USER_UPDATED');
     });
+    // A sign-in ended elsewhere (signed out everywhere, password changed) still looks alive here until its token runs
+    // out, while every request is refused. Ask on opening and on coming back, and drop it so the login page shows.
+    const checkStillSignedIn = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const { data } = await sb.auth.getSession();
+      if (!data.session) return;
+      const { error } = await sb.auth.getUser();
+      // 401 and 403 mean the server no longer accepts it. Anything else (no signal) leaves them signed in.
+      if (error && (error.status === 401 || error.status === 403)) await sb.auth.signOut({ scope: 'local' });
+    };
+    const onVisible = () => void checkStillSignedIn().catch(() => undefined);
+    onVisible();
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
       subscription.unsubscribe();
     };
   }, []);
@@ -175,7 +199,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Storage blocked: the login page still works, it just remembers the last page.
     }
     await unregisterPush(session?.access_token).catch(() => undefined);
-    const { error } = await supabase.auth.signOut();
+    // This device only: signing out on a shared phone must not sign the person out everywhere.
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error) throw error;
   };
 

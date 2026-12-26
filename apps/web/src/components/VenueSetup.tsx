@@ -275,7 +275,7 @@ export function HoursCard({ venueId, hours, token, act }: { venueId: string; hou
       <Card className="flex flex-col gap-2 p-3.5">
         {Object.keys(hours).length === 0 ? <p className="m-0 text-[13px] text-muted">Not set yet: players can book any hour until you save these.</p> : null}
         {ORDER.map((d) => (
-          <div key={d} className="grid grid-cols-[90px_1fr] items-center gap-2 sm:grid-cols-[110px_1fr]">
+          <div key={d} className="grid grid-cols-1 items-center gap-1.5 sm:gap-2 sm:grid-cols-[110px_minmax(0,1fr)]">
             <label className="flex items-center gap-2 text-[14px] font-semibold">
               <input type="checkbox" checked={!draft[d].closed} onChange={(e) => set(d, { closed: !e.target.checked })} className="h-4 w-4" />
               {DAY_LABELS[d].slice(0, 3)}
@@ -283,10 +283,10 @@ export function HoursCard({ venueId, hours, token, act }: { venueId: string; hou
             {draft[d].closed ? (
               <span className="text-[14px] text-muted">Closed</span>
             ) : (
-              <div className="flex items-center gap-2">
-                <input type="time" step={3600} className={`${fieldCls} h-10`} value={draft[d].open} onChange={(e) => set(d, { open: e.target.value })} aria-label={`${DAY_LABELS[d]} opens`} />
+              <div className="flex min-w-0 items-center gap-1.5">
+                <input type="time" step={3600} className={`${fieldCls} h-10 min-w-0 flex-1 !px-2`} value={draft[d].open} onChange={(e) => set(d, { open: e.target.value })} aria-label={`${DAY_LABELS[d]} opens`} />
                 <span className="text-muted">to</span>
-                <input type="time" step={3600} className={`${fieldCls} h-10`} value={draft[d].close} onChange={(e) => set(d, { close: e.target.value })} aria-label={`${DAY_LABELS[d]} closes`} />
+                <input type="time" step={3600} className={`${fieldCls} h-10 min-w-0 flex-1 !px-2`} value={draft[d].close} onChange={(e) => set(d, { close: e.target.value })} aria-label={`${DAY_LABELS[d]} closes`} />
               </div>
             )}
           </div>

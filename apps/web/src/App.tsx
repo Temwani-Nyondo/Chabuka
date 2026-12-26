@@ -159,7 +159,8 @@ export default function App() {
           <Route path="competitions/new" element={<CompetitionCreatePage />} />
           <Route path="races/new" element={<RaceCreatePage />} />
           <Route path="circles/:id" element={<CircleChannelPage />} />
-          <Route path="c/:handle" element={<CreatorPage />} />
+          <Route path="creator/:handle" element={<CreatorPage />} />
+          <Route path="creator/:handle/:postId" element={<CreatorPostPage />} />
           <Route path="c/:handle/:postId" element={<CreatorPostPage />} />
           <Route path="studio" element={<CreatorStudioPage />} />
           <Route path="players/:id" element={<PlayerPage />} />
