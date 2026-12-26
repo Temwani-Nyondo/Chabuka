@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -30,6 +31,7 @@ import EventVenue from '../components/EventVenue';
 import { fetchCompetitionView, fetchOrganiserEntries } from '../lib/competitions';
 import type { CompetitionView, PrivateEntry } from '../lib/competitions';
 import { sportBackdrop, sportLabel } from '../components/GameCard';
+import ResultSheet from '../components/ResultSheet';
 import DrawView from '../components/draw/DrawView';
 import DrawSetup from '../components/draw/DrawSetup';
 import DayBoard from '../components/day/DayBoard';
@@ -102,6 +104,7 @@ export default function CompetitionPage() {
     if (!user) return;
     setView(await fetchCompetitionView(id, user.id));
   }, [id, user]);
+  useDataChanged(reload);
 
   useEffect(() => {
     reload().catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load this competition.'));
@@ -136,6 +139,21 @@ export default function CompetitionPage() {
       setBusy(false);
     }
   };
+
+  const openResult = (f: Fixture) => {
+    setError(null);
+    setResultFor(f);
+  };
+
+  // From "Needs you" or a scoreboard: open that game's result straight away, once.
+  const wanted = params.get('result');
+  useEffect(() => {
+    if (!wanted || !view) return;
+    const f = view.fixtures.find((x) => x.id === wanted);
+    if (f && f.home_team_id && f.away_team_id) setResultFor(f);
+    params.delete('result');
+    setParams(params, { replace: true });
+  }, [wanted, view, params, setParams]);
 
   if (!view) {
     return (
@@ -303,7 +321,7 @@ export default function CompetitionPage() {
             view={view}
             courtNames={courtNames}
             teamName={teamName}
-            onReport={(f) => setResultFor(f)}
+            onReport={openResult}
             onConfirm={(f) => void act((t) => runAction('confirm_result', { fixtureId: f.id }, t), 'Result confirmed.')}
             onSchedule={(f) => setScheduleFor(f)}
             busy={busy}
@@ -333,29 +351,90 @@ export default function CompetitionPage() {
 
         {tab === 'news' ? <News view={view} busy={busy} onPost={(text) => act((t) => runAction('post_announcement', { competitionId: c.id, text, type: 'update' }, t), 'Posted.')} /> : null}
 
-        {tab === 'manage' && view.isOrganiser ? <Manage view={view} busy={busy} act={act} onSettle={(f) => setResultFor(f)} onSchedule={(f) => setScheduleFor(f)} reload={reload} /> : null}
+        {tab === 'manage' && view.isOrganiser ? <Manage view={view} busy={busy} act={act} onSettle={openResult} onSchedule={(f) => setScheduleFor(f)} reload={reload} /> : null}
       </div>
 
-      <Sheet open={resultFor !== null} onClose={() => setResultFor(null)} title={view.isOrganiser ? 'Enter the result' : 'Report the result'}>
-        {resultFor ? (
-          <ResultForm
+      <Sheet
+        open={resultFor !== null}
+        onClose={() => setResultFor(null)}
+        title={!view.isOrganiser ? 'Report the result' : resultFor?.status === 'finished' ? 'Correct the result' : resultFor?.status === 'disputed' ? 'Settle the result' : 'Enter the result'}
+      >
+        {resultFor && token ? (
+          <ResultSheet
             key={resultFor.id}
-            f={resultFor}
-            teamName={teamName}
-            organiser={view.isOrganiser}
+            token={token}
+            target={{ fixtureId: resultFor.id }}
+            home={teamName(resultFor.home_team_id)}
+            away={teamName(resultFor.away_team_id)}
+            sport={view.sport?.name}
+            knockout={resultFor.stage === 'knockout'}
+            finalWord={view.isOrganiser}
+            current={
+              resultFor.status === 'finished' && resultFor.home_score != null && resultFor.away_score != null
+                ? { home: resultFor.home_score, away: resultFor.away_score, confirmed: !resultFor.result_note?.startsWith('From the scoreboard') }
+                : null
+            }
+            suggested={
+              resultFor.status === 'finished'
+                ? { home: 0, away: 0, winner: sideOf(resultFor, resultFor.winner_team_id) }
+                : resultFor.reported_home != null && resultFor.reported_away != null
+                  ? { home: resultFor.reported_home, away: resultFor.reported_away, winner: sideOf(resultFor, resultFor.reported_winner) }
+                  : null
+            }
             busy={busy}
-            onSubmit={async (home, away, winner) => {
+            error={error}
+            saveLabel={view.isOrganiser ? 'Save result' : 'Send result'}
+            note={
+              resultFor.status === 'disputed' && resultFor.reported_home != null ? (
+                <span className="flex items-start gap-2 rounded-xl bg-hl p-3 text-hl-text">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0" /> The captains disagree. The first report was {resultFor.reported_home}–{resultFor.reported_away}. Your decision is final.
+                </span>
+              ) : view.isOrganiser ? (
+                'As organiser, your result counts straight away.'
+              ) : (
+                'The other captain confirms it. If they report a different score, the organiser decides.'
+              )
+            }
+            onSave={async (r) => {
+              const f = resultFor;
               let message = 'Saved.';
               const ok = await act(async (t) => {
-                const r = await runAction<{ state: string }>('report_result', { fixtureId: resultFor.id, homeScore: home, awayScore: away, winnerTeamId: winner ?? undefined }, t);
+                const out = await runAction<{ state: string }>(
+                  'report_result',
+                  {
+                    fixtureId: f.id,
+                    homeScore: r.home,
+                    awayScore: r.away,
+                    winnerTeamId: r.winner ? (r.winner === 'home' ? f.home_team_id : f.away_team_id) : undefined,
+                    ...(r.replace ? { replace: true } : {}),
+                    ...(r.endBoard ? { endBoard: true } : {}),
+                  },
+                  t,
+                );
                 message =
-                  r.state === 'final' ? 'Result in.' : r.state === 'disputed' ? 'The other captain reported a different score. The organiser will decide.' : 'Sent. The other captain confirms it.';
+                  out.state === 'final' ? (r.replace ? 'Result corrected.' : 'Result in.') : out.state === 'disputed' ? 'The other captain reported a different score. The organiser will decide.' : 'Sent. The other captain confirms it.';
               }, '');
               if (ok) {
                 setNotice(message);
                 setResultFor(null);
               }
             }}
+            onPostpone={
+              view.isOrganiser && resultFor.status !== 'finished'
+                ? () => {
+                    setScheduleFor(resultFor);
+                    setResultFor(null);
+                  }
+                : undefined
+            }
+            onWithdraw={
+              view.isOrganiser && resultFor.status === 'finished'
+                ? () => {
+                    const f = resultFor;
+                    void act((t) => runAction('withdraw_result', { fixtureId: f.id }, t), 'Result taken back. The game waits for a new one.').then((ok) => ok && setResultFor(null));
+                  }
+                : undefined
+            }
           />
         ) : null}
       </Sheet>
@@ -684,6 +763,7 @@ function FixtureRow({
   const awaiting = !scored && f.reported_side && f.status !== 'disputed';
   const canConfirm = awaiting && mySide && f.reported_side !== mySide;
   const iReported = awaiting && mySide && f.reported_side === mySide;
+  const canCorrect = both && scored && view.isOrganiser;
   const canReport = both && !scored && f.status !== 'cancelled' && (mySide || view.isOrganiser) && !iReported;
   const side = (tid: string | null, score: number | null | undefined, alignRight?: boolean) => {
     const team = tid ? view.teams.get(tid) : null;
@@ -714,6 +794,10 @@ function FixtureRow({
           <Badge tone="hl">Postponed</Badge>
         ) : f.status === 'cancelled' ? (
           <Badge tone="muted">Cancelled</Badge>
+        ) : scored && f.result_kind && f.result_kind !== 'played' ? (
+          <Badge tone="muted">{f.result_kind === 'walkover' ? 'Walkover' : f.result_kind === 'awarded' ? 'Awarded' : 'Abandoned'}</Badge>
+        ) : scored && f.result_note ? (
+          <Badge tone="hl">{f.result_note}</Badge>
         ) : awaiting ? (
           <Badge tone="hl">
             Reported {f.reported_home}–{f.reported_away}, awaiting confirmation
@@ -725,7 +809,7 @@ function FixtureRow({
         <span className="hidden text-[12px] font-extrabold tracking-[0.1em] text-muted sm:block">{scored ? '' : 'VS'}</span>
         {side(f.away_team_id, f.away_score)}
       </div>
-      {(canConfirm || canReport || iReported || (mySide && both) || (view.isOrganiser && !scored)) ? (
+      {(canConfirm || canReport || canCorrect || iReported || (mySide && both) || (view.isOrganiser && !scored)) ? (
         <div className="flex flex-wrap gap-2">
           {canConfirm ? (
             <>
@@ -742,6 +826,10 @@ function FixtureRow({
             </Button>
           ) : iReported ? (
             <span className="text-[13px] font-semibold text-muted">Waiting for the other captain to confirm.</span>
+          ) : canCorrect ? (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => onReport(f)}>
+              Correct result
+            </Button>
           ) : null}
           {mySide && both ? (
             <ButtonLink to={`/lineup/fixture/${f.id}?side=${mySide}`} size="sm" icon={<ShirtIcon size={14} />}>
@@ -759,72 +847,7 @@ function FixtureRow({
   );
 }
 
-function ResultForm({
-  f,
-  teamName,
-  organiser,
-  busy,
-  onSubmit,
-}: {
-  f: Fixture;
-  teamName: (id: string | null | undefined) => string;
-  organiser: boolean;
-  busy: boolean;
-  onSubmit: (home: number, away: number, winner: string | null) => void;
-}) {
-  const [home, setHome] = useState(f.reported_home ?? f.home_score ?? 0);
-  const [away, setAway] = useState(f.reported_away ?? f.away_score ?? 0);
-  const [winner, setWinner] = useState<string | null>(f.reported_winner ?? f.winner_team_id ?? null);
-  const level = home === away;
-  const needsWinner = f.stage === 'knockout' && level;
-  const stepper = (value: number, set: (n: number) => void, name: string) => (
-    <div className="flex flex-col items-center gap-2">
-      <span className="max-w-[150px] truncate text-center text-[13px] font-bold">{name}</span>
-      <div className="flex items-center gap-2">
-        <Button aria-label={`One less for ${name}`} onClick={() => set(Math.max(0, value - 1))}>
-          −
-        </Button>
-        <span className="tnum w-12 text-center text-[36px] font-extrabold">{value}</span>
-        <Button aria-label={`One more for ${name}`} onClick={() => set(Math.min(999, value + 1))}>
-          +
-        </Button>
-      </div>
-    </div>
-  );
-  return (
-    <div className="flex flex-col gap-4">
-      {f.status === 'disputed' && f.reported_home != null ? (
-        <p className="m-0 flex items-start gap-2 rounded-xl bg-hl p-3 text-[13px] text-hl-text">
-          <AlertTriangle size={16} className="mt-0.5 shrink-0" /> The captains disagree. The first report was {f.reported_home}–{f.reported_away}. Your decision is final.
-        </p>
-      ) : null}
-      <div className="grid grid-cols-2 gap-3">
-        {stepper(home, setHome, teamName(f.home_team_id))}
-        {stepper(away, setAway, teamName(f.away_team_id))}
-      </div>
-      {needsWinner ? (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-semibold">Level after full time: who won on penalties?</span>
-          <Segmented
-            label="Penalty winner"
-            value={winner ?? ''}
-            onChange={(v) => setWinner(v || null)}
-            options={[
-              { value: f.home_team_id ?? '', label: teamName(f.home_team_id) },
-              { value: f.away_team_id ?? '', label: teamName(f.away_team_id) },
-            ]}
-          />
-        </div>
-      ) : null}
-      <p className="m-0 text-[13px] text-muted">
-        {organiser ? 'As organiser, your result counts straight away.' : 'The other captain confirms it. If they report a different score, the organiser decides.'}
-      </p>
-      <Button variant="primary" size="lg" block disabled={busy || (needsWinner && !winner)} onClick={() => onSubmit(home, away, needsWinner ? winner : null)}>
-        {busy ? 'Saving…' : organiser ? 'Save result' : 'Send result'}
-      </Button>
-    </div>
-  );
-}
+const sideOf = (f: Fixture, teamId?: string | null): 'home' | 'away' | null => (!teamId ? null : teamId === f.home_team_id ? 'home' : teamId === f.away_team_id ? 'away' : null);
 
 function ScheduleForm({ f, busy, venueId, onSubmit }: { f: Fixture; busy: boolean; venueId?: string | null; onSubmit: (patch: Record<string, unknown>) => void }) {
   const [when, setWhen] = useState(toLocalInput(f.starts_at));

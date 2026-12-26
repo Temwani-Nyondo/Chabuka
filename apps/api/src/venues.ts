@@ -8,6 +8,8 @@ import {
   type ReviewVenueInput,
 } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
+import { change, commit, versionOf } from './lifecycle.js';
+import { notes } from './notes.js';
 
 // Venue approval. A venue is visible and bookable only once a platform admin
 // approves it. Admins live in the platform_admins table (managed with the
@@ -168,30 +170,37 @@ export async function reviewClaim(
   if (!venue) throw new ActionError(404, 'Venue not found.');
   const status = parsed.decision === 'approve' ? 'approved' : 'rejected';
 
-  if (status === 'approved') {
-    if (venue.owner_id && venue.owner_id !== claim.user_id) {
-      throw new ActionError(409, 'This venue already has an owner.');
-    }
-    const { error: ownerErr } = await service.from('venues').update({ owner_id: claim.user_id }).eq('id', venue.id);
-    if (ownerErr) throw new ActionError(500, 'Could not assign the owner.');
-  }
-  const { error: updErr } = await service
-    .from('venue_claims')
-    .update({ status, review_note: parsed.note ?? null, reviewed_by: adminId, reviewed_at: new Date().toISOString() })
-    .eq('id', claim.id);
-  if (updErr) throw new ActionError(500, 'Could not save the decision.');
-  if (status === 'approved') {
-    // Any other pending claims on the same venue lose.
-    await service
-      .from('venue_claims')
-      .update({ status: 'rejected', review_note: 'Another claim was approved.', reviewed_by: adminId, reviewed_at: new Date().toISOString() })
-      .eq('venue_id', venue.id)
-      .eq('status', 'pending');
-  }
-  await notifyUsers([claim.user_id], status === 'approved' ? 'venue_claim_approved' : 'venue_claim_rejected', {
-    venueId: venue.id,
-    title: venue.name,
-    note: parsed.note ?? null,
+  const at = new Date().toISOString();
+  await change(async () => {
+    const version = await versionOf(service, 'venues', venue.id);
+    const { data: now } = await service.from('venues').select('owner_id').eq('id', venue.id).maybeSingle();
+    const owner = (now as { owner_id: string | null } | null)?.owner_id ?? null;
+    if (status === 'approved' && owner && owner !== claim.user_id) throw new ActionError(409, 'This venue already has an owner.');
+    const { data: still } = await service.from('venue_claims').select('id,user_id').eq('venue_id', venue.id).eq('status', 'pending');
+    const waiting = (still ?? []) as { id: string; user_id: string }[];
+    if (!waiting.some((c) => c.id === claim.id)) throw new ActionError(409, 'This claim was already decided.');
+    // Any other pending claims on the same venue lose, and are told.
+    const losers = status === 'approved' ? waiting.filter((c) => c.id !== claim.id) : [];
+    const lost = 'Another claim was approved.';
+    const answer = (cid: string, set: Record<string, unknown>) => ({ op: 'update' as const, table: 'venue_claims', where: { id: cid, status: 'pending' }, set: { ...set, reviewed_by: adminId, reviewed_at: at }, expect: 1 });
+    await commit(service, {
+      checks: [{ table: 'venues', id: venue.id, version, touch: true }],
+      event: {
+        entity: 'venues',
+        entity_id: venue.id,
+        type: `claim_${status}`,
+        actor_id: adminId,
+        data: notes(null, [
+          { to: [claim.user_id], type: status === 'approved' ? 'venue_claim_approved' : 'venue_claim_rejected', payload: { venueId: venue.id, title: venue.name, note: parsed.note ?? null } },
+          { to: losers.map((c) => c.user_id), type: 'venue_claim_rejected', payload: { venueId: venue.id, title: venue.name, note: lost } },
+        ]),
+      },
+      writes: [
+        ...(status === 'approved' ? [{ op: 'update' as const, table: 'venues', where: { id: venue.id }, set: { owner_id: claim.user_id } }] : []),
+        answer(claim.id, { status, review_note: parsed.note ?? null }),
+        ...losers.map((c) => answer(c.id, { status: 'rejected', review_note: lost })),
+      ],
+    });
   });
   return { status };
 }

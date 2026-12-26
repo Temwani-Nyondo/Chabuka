@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, Download, EyeOff, Flag, HandHeart, MapPin, Search, Timer, Upload, Users } from 'lucide-react';
@@ -55,6 +56,7 @@ export default function RacePage() {
   useEffect(() => {
     void load();
   }, [load]);
+  useDataChanged(load);
 
   const act = useCallback(
     async (fn: () => Promise<unknown>, ok: string) => {

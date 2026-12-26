@@ -1,12 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
-const recorded: unknown[][] = [];
-vi.mock('./actions.js', async (importOriginal) => {
-  const real = await importOriginal<typeof import('./actions.js')>();
-  return { ...real, recordFixtureResult: async (...a: unknown[]) => void recorded.push(a) };
-});
+vi.mock('./actions.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./actions.js')>()), notifyUsers: async () => undefined }));
 const ties = await import('./ties.js');
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -16,8 +12,8 @@ const COMP = id(10), FX = id(20), TH = id(21), TA = id(22);
 function world() {
   const t: Record<string, Map<string, Row>> = Object.fromEntries(['competitions', 'fixtures', 'fixture_games', 'team_members', 'teams', 'profiles', 'org_staff'].map((n) => [n, new Map<string, Row>()]));
   let n = 800;
-  const svc = { from: (name: string) => new FakeQuery(t[name]!, (x) => { if (!x['id']) x['id'] = id(n++); return String(x['id']); }) } as never;
-  t['competitions']!.set(COMP, { id: COMP, kind: 'tournament', organiser_id: ORG, org_id: null, ties: null });
+  const svc = { from: (name: string) => new FakeQuery((t[name] ??= new Map()), (x) => { if (!x['id']) x['id'] = id(n++); return String(x['id']); }) } as never;
+  t['competitions']!.set(COMP, { id: COMP, kind: 'tournament', organiser_id: ORG, org_id: null, ties: null, name: 'Cue League', sport_id: id(40), format: 'round_robin', starts_on: '2026-12-01', max_entries: 8, status: 'live' });
   t['fixtures']!.set(FX, { id: FX, competition_id: COMP, home_team_id: TH, away_team_id: TA, status: 'scheduled', stage: 'league' });
   t['teams']!.set(TH, { id: TH, name: 'Lions' });
   t['teams']!.set(TA, { id: TA, name: 'Eagles' });
@@ -26,7 +22,7 @@ function world() {
   t['team_members']!.set('c', { id: 'c', team_id: TA, user_id: CAP_A, role: 'captain' });
   t['profiles']!.set(P1, { id: P1, name: 'Chanda' });
   t['profiles']!.set(P2, { id: P2, name: 'Mwila' });
-  return { svc, t };
+  return { svc: withRpc(svc), t };
 }
 
 describe('team ties', () => {
@@ -48,9 +44,9 @@ describe('team ties', () => {
     await expect(ties.recordTieGame(w.svc, STRANGER, { fixtureId: FX, gameNo: 1, homeScore: 2, awayScore: 0 })).rejects.toThrow(/captain/);
     await expect(ties.recordTieGame(w.svc, CAP_H, { fixtureId: FX, gameNo: 1, homeScore: 1, awayScore: 1 })).rejects.toThrow(/race to 2/);
     expect(await ties.recordTieGame(w.svc, CAP_H, { fixtureId: FX, gameNo: 1, homeScore: 2, awayScore: 0 })).toMatchObject({ state: 'game_saved', home: 1, away: 0 });
-    expect(recorded).toHaveLength(0);
+    expect(w.t['fixtures']!.get(FX)!['status']).toBe('scheduled');
     expect(await ties.recordTieGame(w.svc, CAP_A, { fixtureId: FX, gameNo: 2, homeScore: 0, awayScore: 1 })).toMatchObject({ state: 'finished', home: 1, away: 1 });
-    expect(recorded[0]?.slice(1, 5)).toEqual([FX, 1, 1, CAP_A]);
+    expect(w.t['fixtures']!.get(FX)).toMatchObject({ status: 'finished', home_score: 1, away_score: 1 });
   });
 
   it('lets a court code enter each game, with no rosters shown, and records the fixture at the end', async () => {
@@ -62,7 +58,7 @@ describe('team ties', () => {
     expect(view?.canPick).toEqual({ home: false, away: false });
     expect(await ties.recordTieGameForCourt(w.svc, FX, { gameNo: 1, homeScore: 2, awayScore: 1 })).toMatchObject({ state: 'game_saved', home: 1, away: 0 });
     expect(await ties.recordTieGameForCourt(w.svc, FX, { gameNo: 2, homeScore: 2, awayScore: 0 })).toMatchObject({ state: 'finished', home: 2, away: 0 });
-    expect(recorded.at(-1)?.slice(1, 5)).toEqual([FX, 2, 0, ORG]);
+    expect(w.t['fixtures']!.get(FX)).toMatchObject({ status: 'finished', home_score: 2, away_score: 0 });
   });
 
   it('shows nothing when the competition has no template', async () => {

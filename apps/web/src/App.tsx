@@ -49,6 +49,7 @@ const ScoreboardControlPage = lazy(() => import('./pages/ScoreboardControlPage')
 const AdminVenuesPage = lazy(() => import('./pages/AdminVenuesPage'));
 const CompetitionsPage = lazy(() => import('./pages/CompetitionsPage'));
 const GafferPage = lazy(() => import('./pages/GafferPage'));
+const GuestBookingPage = lazy(() => import('./pages/GuestBookingPage'));
 const VenueProfilePage = lazy(() => import('./pages/VenueProfilePage'));
 const VenueDashboardPage = lazy(() => import('./pages/VenueDashboardPage'));
 const VenueManagePage = lazy(() => import('./pages/VenueManagePage'));
@@ -87,6 +88,7 @@ function LandingGate() {
 }
 
 export default function App() {
+  const { loading, user } = useAuth();
   return (
     <Suspense fallback={<div className="page"><p className="muted">Loading…</p></div>}>
     <Routes>
@@ -117,6 +119,10 @@ export default function App() {
       <Route path="/family/join/:code" element={<FamilyJoinPage />} />
       <Route path="/org/join/:code" element={<StaffJoinPage />} />
       <Route path="/r/:code" element={<RosterClaimPage />} />
+      {/* A booking made without an account, opened from its email. */}
+      <Route path="/booking/:token" element={<GuestBookingPage />} />
+      {/* A venue's page is for anyone it is shared with; signed in, it sits inside the app below. */}
+      {!loading && !user ? <Route path="/venues/:venueId" element={<VenueProfilePage />} /> : null}
       <Route element={<ProtectedRoute />}>
         <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/connect/waitapp" element={<WaitAppConnectPage />} />

@@ -121,8 +121,8 @@ export const previewPoolDraw = (token: string, competitionId: string) =>
 export const setPoolSeeds = (token: string, competitionId: string, order: string[]) => post('/api/pool/events/seeds', token, { competitionId, order }, 'Could not save the seeds.');
 export const updatePoolSettings = (token: string, competitionId: string, settings: PoolSettings) => post('/api/pool/events/settings', token, { competitionId, settings }, 'Could not save the settings.');
 export const startPoolKnockout = (token: string, competitionId: string) => post('/api/pool/events/start-knockout', token, { competitionId });
-export const reportFrames = (token: string, matchId: string, framesA: number, framesB: number) =>
-  post<{ state: string }>('/api/pool/matches/report', token, { matchId, framesA, framesB }, 'Could not save the result.');
+export const reportFrames = (token: string, matchId: string, framesA: number, framesB: number, over: { replace?: boolean; endBoard?: boolean } = {}) =>
+  post<{ state: string }>('/api/pool/matches/report', token, { matchId, framesA, framesB, ...over }, 'Could not save the result.');
 export const confirmFrames = (token: string, matchId: string) => post('/api/pool/matches/confirm', token, { matchId });
 export const disputeFrames = (token: string, matchId: string) => post('/api/pool/matches/dispute', token, { matchId });
 export const challengePlayer = (token: string, body: { opponentId: string; game?: string; raceTo?: number; startsAt?: string }) =>

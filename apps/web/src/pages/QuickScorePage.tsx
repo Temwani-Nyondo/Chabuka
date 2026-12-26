@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { fetchPoolOpponents, recordCasualResult } from '../lib/pool';
 import { SCOREBOARD_SPORTS, presetFor, reduceScoreboard, validateScoreboardEvent } from '@chabuka/shared';
+import { BOARD_CONTINUE_MS } from '@chabuka/shared';
 import type { ScoreSide, ScoreboardConfig, ScoreboardEventInput, ScoreboardEventRecord, ScoreboardSport } from '@chabuka/shared';
 import { ScoreFace } from '../components/scoreboard/ScoreFace';
 import type { PublicBoard } from '../lib/scoreboard';
-import { useServerNow } from '../lib/scoreboard';
+import { lastTouched, useServerNow } from '../lib/scoreboard';
 import { sportBackdrop, sportTheme } from '../components/ui/sport';
 
 // A free scoreboard that lives on this device: pick a sport, type two names, score. No account, nothing is sent
@@ -71,6 +72,11 @@ function SaveResult({ me, opponentSide, raceTo, framesMine, framesTheirs }: { me
 
 export default function QuickScorePage() {
   const [game, setGame] = useState<Saved | null>(() => load());
+  // Left for hours: ask before carrying on with an old game.
+  const [askOld, setAskOld] = useState(() => {
+    const last = game?.events.at(-1)?.at;
+    return !!last && Date.now() - last > BOARD_CONTINUE_MS;
+  });
   const [sport, setSport] = useState<ScoreboardSport | null>(null);
   const [home, setHome] = useState('');
   const [away, setAway] = useState('');
@@ -135,10 +141,39 @@ export default function QuickScorePage() {
     );
   }
 
+  if (askOld) {
+    const last = game.events.at(-1)!.at;
+    return (
+      <div className="page grid content-start gap-4">
+        <h1>Quick scoreboard</h1>
+        <div className="card sb-panel">
+          <strong>Continue or start again?</strong>
+          <p className="muted">
+            {game.home} {state.score.home} - {state.score.away} {game.away}. Last scored {lastTouched(new Date(last).toISOString())}.
+          </p>
+          <div className="actions-row">
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => {
+                // The hours away are not played time: the clock stopped at the last tap.
+                if (state.kind === 'periods' && state.status === 'live') setGame((g) => (g ? { ...g, events: [...g.events, { type: 'clock_pause', clientId: crypto.randomUUID(), at: last, seq: g.events.length + 1 }] } : g));
+                setAskOld(false);
+              }}
+            >
+              Continue this game
+            </button>
+            <button className="btn" type="button" onClick={() => { setGame(null); setSport(null); setAskOld(false); }}>Start again</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const board: PublicBoard = {
     shareCode: 'local', sport: game.sport, config, homeName: game.home, awayName: game.away, status: state.status,
     homeScore: state.score.home, awayScore: state.score.away, officialName: null, mvpPlayerId: null, resultPosted: false,
-    startedAt: null, endedAt: null, serverNow: Date.now(), title: null,
+    startedAt: null, endedAt: null, serverNow: Date.now(), title: null, care: 'open', closedReason: null, lastEventAt: null, result: null,
   };
   const emit = (partial: Omit<ScoreboardEventInput, 'clientId' | 'at'>) => {
     const event: ScoreboardEventInput = { ...partial, clientId: crypto.randomUUID(), at: Date.now() };

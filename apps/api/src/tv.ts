@@ -1,3 +1,4 @@
+import { adjustmentsOf } from './competitions.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { leagueTable, poolStandings } from '@chabuka/shared';
 import { ActionError } from './actions.js';
@@ -79,7 +80,7 @@ export async function tvView(svc: SupabaseClient, competitionId: string): Promis
     const leagueFx = ((fs ?? []) as Record<string, unknown>[]).filter((f) => f['stage'] === 'league');
     if (leagueFx.length > 0) {
       const teamIds = [...new Set(leagueFx.flatMap((f) => [f['home_team_id'], f['away_team_id']]).filter((x): x is string => !!x))];
-      standings = leagueTable(teamIds, leagueFx.map((f) => ({ home_team_id: (f['home_team_id'] as string | null) ?? null, away_team_id: (f['away_team_id'] as string | null) ?? null, home_score: f['home_score'] as number | null, away_score: f['away_score'] as number | null, status: String(f['status']) })), { win: comp.points_win ?? 3, draw: comp.points_draw ?? 1, loss: comp.points_loss ?? 0 }, comp.tiebreak_order ?? null)
+      standings = leagueTable(teamIds, leagueFx.map((f) => ({ home_team_id: (f['home_team_id'] as string | null) ?? null, away_team_id: (f['away_team_id'] as string | null) ?? null, home_score: f['home_score'] as number | null, away_score: f['away_score'] as number | null, status: String(f['status']) })), { win: comp.points_win ?? 3, draw: comp.points_draw ?? 1, loss: comp.points_loss ?? 0 }, comp.tiebreak_order ?? null, await adjustmentsOf(svc, competitionId))
         .map((r) => ({ name: names.get(r.teamId) ?? 'Team', played: r.played, won: r.won, drawn: r.drawn, lost: r.lost, diff: r.goalDifference, points: r.points }));
     }
     rows = ((fs ?? []) as Record<string, unknown>[]).map((f) => ({

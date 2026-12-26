@@ -354,6 +354,7 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
     if (error) throw new ActionError(500, 'Could not add you to the team.');
     const { syncNewTeamMember } = await import('./circles.js');
     await syncNewTeamMember(svc, row.team_id, userId);
+    await (await import('./teamClaims.js')).linkSquadName(svc, row.team_id, userId);
   }
 
   let joined: string | null = null;
@@ -390,18 +391,12 @@ async function takeOverTeam(svc: SupabaseClient, userId: string, row: LinkRow, n
   // The single-use bookkeeping in claimInvite may already have marked it as this person's: read it again.
   const fresh = claimed ? null : await loadLink(svc, row.code);
   if (!claimed && fresh?.claimed_by !== userId) throw new ActionError(409, 'Someone has already taken over this team.');
-  const { data: members } = await svc.from('team_members').select('user_id,role').eq('team_id', teamId);
-  const others = ((members ?? []) as { user_id: string; role: string }[]).filter((m) => m.user_id !== userId && m.role === 'owner');
-  if (others.length) throw new ActionError(409, 'This team already has a captain.');
-  const { error } = await svc.from('team_members').upsert({ team_id: teamId, user_id: userId, role: 'owner' }, { onConflict: 'team_id,user_id' });
-  if (error) throw new ActionError(500, 'Could not hand the team over. Try again.');
-  await svc.from('teams').update({ created_by: userId }).eq('id', teamId);
-  const { syncNewTeamMember } = await import('./circles.js');
-  await syncNewTeamMember(svc, teamId, userId);
-  const { data: t } = await svc.from('teams').select('name').eq('id', teamId).maybeSingle();
   const { data: meName } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
   const first = ((meName as { name?: string | null } | null)?.name ?? '').trim().split(/\s+/)[0] || 'Someone';
-  await notifyUsers([row.created_by], 'captain_claimed', { teamId, teamName: (t as { name?: string } | null)?.name ?? 'your team', name: first, competitionId: row.competition_id ?? null });
+  await (await import('./teamClaims.js')).handOver(svc, teamId, userId, now, {
+    actorId: userId,
+    told: (t) => [{ to: [row.created_by], type: 'captain_claimed', payload: { teamId, teamName: t.name, name: first, competitionId: row.competition_id ?? null } }],
+  });
   return { state: 'claimed', teamId, matchId: null, circleId: null, orgId: null, competitionId: row.competition_id ?? null, joined: 'captain', joinError: null };
 }
 
@@ -460,7 +455,7 @@ export async function groupInviteLink(svc: SupabaseClient, userId: string, raw: 
     text = (url) => `Join ${teamName ? `${teamName} at ` : ''}${org.name} on Chabuka. ${url}`;
   } else {
     const competitionId = input.competitionId as string;
-    const { data: cr } = await svc.from('competitions').select('id,name,kind,status,organiser_id,org_id').eq('id', competitionId).maybeSingle();
+    const { data: cr } = await svc.from('competitions').select('id,name,kind,status,organiser_id,org_id,league_id').eq('id', competitionId).maybeSingle();
     const comp = cr as { id: string; name: string; kind: string; status: string; organiser_id: string; org_id: string | null } | null;
     if (!comp) throw new ActionError(404, 'Competition not found.');
     const { isEventAdmin } = await import('./competitions.js');

@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   addClosureSchema,
+  beyondDaysAhead,
+  daySlots,
+  openSlots,
   cancelSpaceBookingSchema,
   checkInSpaceBookingSchema,
   closuresAsBookings,
@@ -28,10 +31,17 @@ import {
   type UnitBooking,
   type WeeklyHours,
   teeSlots,
+  type SlotType,
 } from '@chabuka/shared';
 import type { TeeConfig } from '@chabuka/shared';
-import { ActionError, notifyUsers } from './actions.js';
+import { ActionError, notifyUsers, ticketCode } from './actions.js';
+import { change, commit, versionOf } from './lifecycle.js';
+import type { Write } from './lifecycle.js';
+import { notes } from './notes.js';
+import type { Told } from './notes.js';
 import { venueCall } from './waitapp.js';
+import { makeBookingGames, venueLost, type BookingPlan } from './bookingGames.js';
+import { changeMatch } from './games.js';
 
 // Venue booking, Phase 4. One booking model, two homes:
 //  - native: a Chabuka-only venue. Spaces, opening hours, closures and bookings live in Chabuka's tables. No money:
@@ -71,6 +81,10 @@ export interface SpaceView {
   /** Golf: 'tee' spaces are sold as tee times (see teeSlots). */
   booking_kind?: 'hourly' | 'tee';
   tee?: TeeConfig | null;
+  /** Named slot types; empty = booked by the hour. */
+  sessions: SlotType[];
+  min_notice_min: number;
+  max_days_ahead: number | null;
 }
 
 const isTee = (s: Pick<SpaceView, 'booking_kind' | 'tee'> | undefined): s is SpaceView & { tee: TeeConfig } => s?.booking_kind === 'tee' && !!s.tee;
@@ -105,6 +119,11 @@ export interface CalBooking {
   amount: number | null;
   currency: string | null;
   checkedIn: boolean;
+  /** The slot type booked, and who it is for. */
+  sessionName: string | null;
+  purpose: 'team' | 'open' | 'private' | null;
+  /** Tee times: golfers on this booking. */
+  players?: number;
 }
 
 const LIVE = ['requested', 'confirmed'];
@@ -151,6 +170,7 @@ async function wa(
   deps: Deps,
 ): Promise<Record<string, unknown>> {
   const { status, data } = await venueCall(svc, venue, `/api/partner/chabuka${path}`, init, deps);
+  if (init.method !== 'GET') calendarCache.clear();
   if (status === 403) {
     if (venue.owner_id) await notifyUsers([venue.owner_id], 'waitapp_reconnect_needed', { venueId: venue.id, title: venue.name }).catch(() => undefined);
     throw new ActionError(409, 'Reconnect WaitApp to manage this venue from Chabuka. The venue owner can do it under Setup.');
@@ -173,6 +193,9 @@ interface WaSpace {
   image?: string | null;
   images?: string[];
   isActive?: boolean;
+  sessions?: SlotType[];
+  minNoticeMinutes?: number;
+  maxDaysAhead?: number | null;
 }
 
 function fromWaSpace(s: WaSpace, venue: VenueRow): SpaceView {
@@ -189,6 +212,9 @@ function fromWaSpace(s: WaSpace, venue: VenueRow): SpaceView {
     photos: Array.isArray(s.images) ? s.images : s.image ? [s.image] : [],
     active: s.isActive !== false,
     waitapp_type_id: s.id,
+    sessions: Array.isArray(s.sessions) ? s.sessions : [],
+    min_notice_min: Number(s.minNoticeMinutes ?? 0),
+    max_days_ahead: s.maxDaysAhead ?? null,
   };
 }
 
@@ -211,6 +237,7 @@ interface WaBooking {
   partner?: { ref?: string | null; groupId?: string | null; matchId?: string | null; teamId?: string | null; fixtureId?: string | null } | null;
   note?: string | null;
   checkedIn?: boolean;
+  sessionName?: string | null;
 }
 
 function fromWaBooking(b: WaBooking): CalBooking {
@@ -238,6 +265,8 @@ function fromWaBooking(b: WaBooking): CalBooking {
     amount: b.total ?? null,
     currency: b.currency ?? null,
     checkedIn: !!b.checkedIn,
+    sessionName: b.sessionName ?? null,
+    purpose: null,
   };
 }
 
@@ -248,7 +277,15 @@ async function nativeSpaces(svc: SupabaseClient, venueId: string, includeInactiv
   if (error) throw new ActionError(500, 'Could not load the spaces.');
   return ((data ?? []) as (SpaceView & { hourly_price: number | string | null })[])
     .filter((s) => includeInactive || s.active)
-    .map((s) => ({ ...s, hourly_price: s.hourly_price == null ? null : Number(s.hourly_price), photos: s.photos ?? [], sports: s.sports ?? [] }));
+    .map((s) => ({
+      ...s,
+      hourly_price: s.hourly_price == null ? null : Number(s.hourly_price),
+      photos: s.photos ?? [],
+      sports: s.sports ?? [],
+      sessions: s.sessions ?? [],
+      min_notice_min: s.min_notice_min ?? 0,
+      max_days_ahead: s.max_days_ahead ?? null,
+    }));
 }
 
 async function nativeClosures(svc: SupabaseClient, venueId: string, fromIso: string, toIso: string): Promise<ClosureView[]> {
@@ -283,6 +320,9 @@ interface NativeBookingRow {
   currency: string | null;
   checked_in_at: string | null;
   players?: number | null;
+  session_name?: string | null;
+  purpose?: CalBooking['purpose'];
+  plan?: BookingPlan | null;
 }
 
 async function nativeBookings(svc: SupabaseClient, venueId: string, fromIso: string, toIso: string): Promise<NativeBookingRow[]> {
@@ -337,6 +377,9 @@ function toCal(b: NativeBookingRow, names: Map<string, string>, withPhone: boole
     amount: b.pay_at_venue_amount == null ? null : Number(b.pay_at_venue_amount),
     currency: b.currency,
     checkedIn: !!b.checked_in_at,
+    sessionName: b.session_name ?? null,
+    purpose: b.purpose ?? null,
+    players: b.players ?? 1,
   };
 }
 
@@ -367,6 +410,10 @@ export interface AvailabilityView {
   slots: SpaceSlot[];
   /** Tee sheets: price is per player and slots' unitsFree are spots left. */
   tee?: TeeConfig;
+  /** Slot types: each slot carries its own type, length and price. */
+  typed?: boolean;
+  minNoticeMin?: number;
+  maxDaysAhead?: number | null;
 }
 
 async function nativeAvailability(svc: SupabaseClient, venue: VenueRow, space: SpaceView, date: string, now: Date): Promise<AvailabilityView> {
@@ -400,16 +447,26 @@ async function nativeAvailability(svc: SupabaseClient, venue: VenueRow, space: S
     // A confirmed booking always has a unit; older rows without one block unit 1.
     bookings.push({ unitId: String(b.unit_no ?? 1), startsAt: b.starts_at!, endsAt: b.ends_at! });
   }
-  bookings.push(...closuresAsBookings(await nativeClosures(svc, venue.id, fromIso, toIso), space.id, units));
-  return {
+  const closures = await nativeClosures(svc, venue.id, fromIso, toIso);
+  const view = {
     date,
     closed: window === null,
-    bookingMode: 'request',
+    bookingMode: 'request' as const,
     price: space.hourly_price,
     currency: space.currency,
     linked: false,
-    slots: computeSpaceSlots({ date, window, unitIds: units, bookings, now }),
+    minNoticeMin: space.min_notice_min,
+    maxDaysAhead: space.max_days_ahead,
   };
+  if (space.sessions.length) {
+    const mine = closures.filter((c) => !c.space_id || c.space_id === space.id).map((c) => ({ startsAt: c.starts_at, endsAt: c.ends_at, reason: c.reason }));
+    const all = daySlots({ date, window, types: space.sessions, unitIds: units, bookings, closures: mine, now, minNoticeMin: space.min_notice_min, maxDaysAhead: space.max_days_ahead });
+    return { ...view, typed: true, price: null, slots: openSlots(all) };
+  }
+  bookings.push(...closuresAsBookings(closures, space.id, units));
+  // Too far ahead offers nothing; short notice is the same rule as "already passed", just later.
+  const soonest = new Date(now.getTime() + space.min_notice_min * 60_000);
+  return { ...view, slots: beyondDaysAhead(date, space.max_days_ahead, now) ? [] : computeSpaceSlots({ date, window, unitIds: units, bookings, now: soonest }) };
 }
 
 export async function getAvailability(svc: SupabaseClient, venueId: string, spaceId: string, date: string, deps: Deps = {}): Promise<AvailabilityView> {
@@ -422,9 +479,12 @@ export async function getAvailability(svc: SupabaseClient, venueId: string, spac
       date,
       closed: data['closed'] === true,
       bookingMode: data['bookingMode'] === 'instant' ? 'instant' : 'request',
-      price: typeof data['basePrice'] === 'number' ? (data['basePrice'] as number) : null,
+      price: data['typed'] !== true && typeof data['basePrice'] === 'number' ? (data['basePrice'] as number) : null,
       currency: typeof data['currency'] === 'string' ? (data['currency'] as string) : null,
       linked: true,
+      typed: data['typed'] === true,
+      minNoticeMin: Number(data['minNoticeMinutes'] ?? 0),
+      maxDaysAhead: typeof data['maxDaysAhead'] === 'number' ? (data['maxDaysAhead'] as number) : null,
       slots: Array.isArray(data['slots']) ? (data['slots'] as SpaceSlot[]) : [],
     };
   }
@@ -445,9 +505,14 @@ export interface CalendarView {
 }
 
 export async function getCalendar(svc: SupabaseClient, userId: string, venueId: string, from: string, days: number, deps: Deps = {}): Promise<CalendarView> {
+  const venue = await requireVenueManager(svc, venueId, userId);
+  return readCalendar(svc, venue, from, days, deps);
+}
+
+/** A venue's spaces, hours, closures and bookings, with names. Callers must check who is asking before passing any of it on. */
+export async function readCalendar(svc: SupabaseClient, venue: VenueRow, from: string, days: number, deps: Deps = {}): Promise<CalendarView> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) throw new ActionError(400, 'Choose a start date.');
   const span = Math.min(Math.max(1, days), 31);
-  const venue = await requireVenueManager(svc, venueId, userId);
   if (isLinked(venue)) {
     const data = await wa(svc, venue, `/calendar?from=${from}&days=${span}`, { method: 'GET' }, deps);
     const bookings = (Array.isArray(data['bookings']) ? (data['bookings'] as WaBooking[]) : []).map(fromWaBooking);
@@ -478,6 +543,23 @@ export async function getCalendar(svc: SupabaseClient, userId: string, venueId: 
   };
 }
 
+// A linked venue's calendar is a call to WaitApp; someone browsing a month must not repeat it for every tap. Anything we
+// send to WaitApp clears it, so a booking shows at once.
+const calendarCache = new Map<string, { at: number; view: Promise<CalendarView> }>();
+const CALENDAR_FRESH_MS = 20_000;
+
+export function cachedCalendar(svc: SupabaseClient, venue: VenueRow, from: string, days: number, deps: Deps = {}): Promise<CalendarView> {
+  if (!isLinked(venue) || deps.fetch) return readCalendar(svc, venue, from, days, deps);
+  const key = `${venue.id}:${from}:${days}`;
+  const hit = calendarCache.get(key);
+  if (hit && Date.now() - hit.at < CALENDAR_FRESH_MS) return hit.view;
+  if (calendarCache.size > 500) calendarCache.clear();
+  const view = readCalendar(svc, venue, from, days, deps);
+  calendarCache.set(key, { at: Date.now(), view });
+  view.catch(() => calendarCache.delete(key));
+  return view;
+}
+
 export interface RequestCard {
   key: string;
   groupId: string | null;
@@ -495,6 +577,8 @@ export interface RequestCard {
   matchId: string | null;
   fixtureId: string | null;
   source: CalBooking['source'];
+  sessionName: string | null;
+  purpose: CalBooking['purpose'];
 }
 
 /** Waiting requests from now on, block bookings folded into one card, with clashes flagged. */
@@ -541,6 +625,8 @@ export async function getRequests(svc: SupabaseClient, userId: string, venueId: 
       matchId: first.matchId,
       fixtureId: first.fixtureId,
       source: first.source,
+      sessionName: first.sessionName,
+      purpose: first.purpose,
     });
   }
   return cards.sort((a, b) => (a.dates[0] ?? '').localeCompare(b.dates[0] ?? ''));
@@ -599,6 +685,12 @@ export async function upsertSpace(svc: SupabaseClient, userId: string, raw: unkn
     if (!input.tee) throw new ActionError(400, 'Set the tee interval, players per tee time and price.');
     if (isLinked(venue)) throw new ActionError(409, 'Tee times stay on Chabuka for now. Unlink WaitApp to sell tee times, or keep this venue hourly.');
   }
+  if (input.bookingKind === 'tee' && input.sessions?.length) throw new ActionError(400, 'Tee sheets do not use slot types.');
+  const rules = {
+    ...(input.sessions !== undefined ? { sessions: input.sessions } : {}),
+    ...(input.minNoticeMin !== undefined ? { minNoticeMinutes: input.minNoticeMin } : {}),
+    ...(input.maxDaysAhead !== undefined ? { maxDaysAhead: input.maxDaysAhead } : {}),
+  };
   if (isLinked(venue)) {
     const data = await wa(
       svc,
@@ -608,6 +700,7 @@ export async function upsertSpace(svc: SupabaseClient, userId: string, raw: unkn
         method: 'PUT',
         body: {
           ...(input.spaceId ? { id: input.spaceId } : {}),
+          ...rules,
           name: input.name,
           description: [input.surface, input.sizeNote].filter(Boolean).join(', ') || null,
           unitCount: input.unitCount,
@@ -625,15 +718,20 @@ export async function upsertSpace(svc: SupabaseClient, userId: string, raw: unkn
   if (input.bookingMode === 'instant') {
     throw new ActionError(400, 'Instant booking needs payment up front. Link your WaitApp account to use it.');
   }
+  // Charging for a slot type needs the currency even when the hourly price is empty.
+  const priced = (input.hourlyPrice ?? 0) > 0 || !!input.sessions?.some((t) => (t.price ?? 0) > 0);
   const row = {
     venue_id: venue.id,
     name: input.name,
+    ...(input.sessions !== undefined ? { sessions: input.sessions } : {}),
+    ...(input.minNoticeMin !== undefined ? { min_notice_min: input.minNoticeMin } : {}),
+    ...(input.maxDaysAhead !== undefined ? { max_days_ahead: input.maxDaysAhead } : {}),
     sports: input.sports,
     surface: input.surface || null,
     size_note: input.sizeNote || null,
     unit_count: input.unitCount,
     hourly_price: input.hourlyPrice ?? null,
-    currency: input.hourlyPrice != null && input.hourlyPrice > 0 ? (input.currency ?? 'ZMW') : null,
+    currency: priced ? (input.currency ?? 'ZMW') : null,
     booking_mode: 'request',
     photos: input.photos,
     active: input.active,
@@ -716,6 +814,10 @@ export async function addClosure(svc: SupabaseClient, userId: string, raw: unkno
     const { data: s } = await svc.from('venue_spaces').select('id,venue_id').eq('id', input.spaceId).maybeSingle();
     if (!s || (s as { venue_id: string }).venue_id !== venue.id) throw new ActionError(404, 'Space not found.');
   }
+  return change(async () => {
+  const spaces = input.spaceId ? [input.spaceId] : (await nativeSpaces(svc, venue.id, true)).map((s) => s.id);
+  // Counted as a change to each space it closes, so nobody confirms a booking into it at the same moment.
+  const checks = await Promise.all(spaces.map(async (id) => ({ table: 'venue_spaces', id, version: await versionOf(svc, 'venue_spaces', id), touch: true })));
   const hit = (await nativeBookings(svc, venue.id, input.startsAt, input.endsAt)).filter(
     (b) => LIVE.includes(b.status) && (!input.spaceId || b.space_id === input.spaceId),
   );
@@ -725,14 +827,18 @@ export async function addClosure(svc: SupabaseClient, userId: string, raw: unkno
       `${hit.length} booking${hit.length === 1 ? ' falls' : 's fall'} inside this closure. Choose to cancel them (the players are told why), or pick other times.`,
     );
   }
-  const { data, error } = await svc
-    .from('venue_closures')
-    .insert({ venue_id: venue.id, space_id: input.spaceId ?? null, starts_at: input.startsAt, ends_at: input.endsAt, reason: input.reason, created_by: userId })
-    .select('id')
-    .single();
-  if (error) throw new ActionError(500, 'Could not add the closure.');
-  if (hit.length > 0) await cancelNative(svc, hit, userId, `Closed: ${input.reason}`, true, venue);
-  return { state: 'closed', closureId: (data as { id: string }).id, cancelled: hit.length };
+  const id = crypto.randomUUID();
+  const off = await cancelWork(svc, hit, `Closed: ${input.reason}`, true, venue);
+  await commit(svc, {
+    checks,
+    event: { entity: 'venues', entity_id: venue.id, type: 'closure', actor_id: userId, data: { closureId: id, ...notes(userId, off.told) } },
+    writes: [
+      { op: 'insert', table: 'venue_closures', row: { id, venue_id: venue.id, space_id: input.spaceId ?? null, starts_at: input.startsAt, ends_at: input.endsAt, reason: input.reason, created_by: userId } },
+      ...off.writes,
+    ],
+  });
+  return { state: 'closed', closureId: id, cancelled: hit.length };
+  });
 }
 
 export async function removeClosure(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
@@ -754,8 +860,14 @@ function windowFor(date: string, startTime: string, hours: number): { startsAt: 
   return { startsAt, endsAt: new Date(new Date(startsAt).getTime() + hours * 3_600_000).toISOString() };
 }
 
-function fits(av: AvailabilityView, startTime: string, hours: number, players = 1): boolean {
+/** The offered slot a request names: a start time and, on slot-type spaces, which type. */
+function slotFor(av: AvailabilityView, startTime: string, sessionId?: string): SpaceSlot | undefined {
+  return av.slots.find((s) => s.start === startTime && (!av.typed || s.sessionId === sessionId));
+}
+
+function fits(av: AvailabilityView, startTime: string, hours: number, players = 1, sessionId?: string): boolean {
   if (av.closed) return false;
+  if (av.typed) return !!slotFor(av, startTime, sessionId);
   const slot = av.slots.find((s) => s.start === startTime);
   if (!slot) return false;
   return av.tee ? slot.unitsFree >= players : slot.maxHours >= hours;
@@ -766,6 +878,13 @@ const hhmm = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '
 /** Why a single requested time can't be booked, in words a player can act on (not just "no longer free"). */
 function whyNotFree(av: AvailabilityView, venue: VenueRow, date: string, startTime: string, hours: number): string {
   if (av.closed) return 'The venue is closed that day. Pick another day.';
+  if (beyondDaysAhead(date, av.maxDaysAhead)) return `This venue takes bookings up to ${av.maxDaysAhead} days ahead.`;
+  const notice = av.minNoticeMin ?? 0;
+  if (notice > 0 && venueInstant(date, startTime).getTime() < Date.now() + notice * 60_000) {
+    const need = notice >= 60 && notice % 60 === 0 ? `${notice / 60} ${notice === 60 ? 'hour' : 'hours'}` : `${notice} minutes`;
+    return `This venue needs ${need} notice. Pick a later time.`;
+  }
+  if (av.typed) return 'That slot is no longer free. Pick another time.';
   const window = venue.opening_hours && !isLinked(venue) ? openWindowFor(date, venue.opening_hours) : null;
   const [h, m] = startTime.split(':').map(Number);
   const start = (h ?? 0) * 60 + (m ?? 0);
@@ -806,6 +925,7 @@ export async function walkInBooking(svc: SupabaseClient, userId: string, raw: un
           date: input.date,
           startTime: input.startTime,
           hours: input.hours,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
           customerName: input.guestName,
           ...(input.guestPhone ? { customerPhone: input.guestPhone } : {}),
           ...(input.note ? { note: input.note } : {}),
@@ -815,33 +935,40 @@ export async function walkInBooking(svc: SupabaseClient, userId: string, raw: un
     );
     return { state: 'confirmed', bookingId: String(data['reservationId'] ?? ''), code: data['bookingCode'] ?? null };
   }
+  return change(async () => {
+  const version = await versionOf(svc, 'venue_spaces', input.spaceId);
   const space = (await nativeSpaces(svc, venue.id, true)).find((s) => s.id === input.spaceId);
   if (!space) throw new ActionError(404, 'Space not found.');
+  const id = crypto.randomUUID();
+  // Finding a free unit and taking it are one step: two phones at the front desk can't both get the last one.
+  const save = (row: Record<string, unknown>) =>
+    commit(svc, {
+      checks: [{ table: 'venue_spaces', id: space.id, version, touch: true }],
+      event: { entity: 'bookings', entity_id: id, type: 'walk_in', actor_id: userId },
+      writes: [{ op: 'insert', table: 'bookings', row: { id, ...row } }],
+    });
   if (isTee(space)) {
     const players = input.players ?? 1;
     const { startsAt, endsAt } = teeWindow(input.date, input.startTime, space.tee);
     const av = await nativeAvailability(svc, venue, space, input.date, deps.now ?? new Date());
     if (!fits(av, input.startTime, 0, players)) throw new ActionError(409, 'That tee time is full, closed or not on the tee sheet.');
     const price = space.tee.pricePerPlayer ? space.tee.pricePerPlayer * players : null;
-    const { data, error } = await svc
-      .from('bookings')
-      .insert({
+    await save({
         venue_id: venue.id, space_id: space.id, unit_no: 1, starts_at: startsAt, ends_at: endsAt, requested_starts_at: startsAt,
         requester_id: userId, status: 'confirmed', source: 'owner', guest_name: input.guestName, guest_phone: input.guestPhone || null,
         note: input.note || null, players, pay_at_venue_amount: price, currency: price ? (space.currency ?? 'ZMW') : null,
         decided_by: userId, decided_at: new Date().toISOString(),
-      })
-      .select('id')
-      .single();
-    if (error) throw new ActionError(500, 'Could not save the booking.');
-    return { state: 'confirmed', bookingId: (data as { id: string }).id, unit: 1 };
+      });
+    return { state: 'confirmed', bookingId: id, unit: 1 };
   }
-  const { startsAt, endsAt } = windowFor(input.date, input.startTime, input.hours);
+  // The venue books its own space at the time it chooses; the slot type sets the length and price.
+  const type = space.sessions.length ? space.sessions.find((t) => t.id === input.sessionId) : undefined;
+  if (space.sessions.length && !type) throw new ActionError(400, 'Choose what is being booked.');
+  const { startsAt, endsAt } = windowFor(input.date, input.startTime, type ? type.minutes / 60 : input.hours);
+  const price = type ? type.price : space.hourly_price != null ? space.hourly_price * input.hours : null;
   const unit = await freeUnitNative(svc, venue, space, startsAt, endsAt);
   if (!unit) throw new ActionError(409, 'Every unit of this space is taken or closed at that time.');
-  const { data, error } = await svc
-    .from('bookings')
-    .insert({
+  await save({
       venue_id: venue.id,
       space_id: space.id,
       unit_no: Number(unit),
@@ -854,15 +981,14 @@ export async function walkInBooking(svc: SupabaseClient, userId: string, raw: un
       guest_name: input.guestName,
       guest_phone: input.guestPhone || null,
       note: input.note || null,
-      pay_at_venue_amount: space.hourly_price != null ? space.hourly_price * input.hours : null,
+      pay_at_venue_amount: price,
       currency: space.currency,
+      ...(type ? { session_name: type.name } : {}),
       decided_by: userId,
       decided_at: new Date().toISOString(),
-    })
-    .select('id')
-    .single();
-  if (error) throw new ActionError(500, 'Could not save the booking.');
-  return { state: 'confirmed', bookingId: (data as { id: string }).id, unit: Number(unit) };
+    });
+  return { state: 'confirmed', bookingId: id, unit: Number(unit) };
+  });
 }
 
 async function freeUnitNative(svc: SupabaseClient, venue: VenueRow, space: SpaceView, startsAt: string, endsAt: string, ignoreId?: string): Promise<string | null> {
@@ -877,7 +1003,7 @@ async function freeUnitNative(svc: SupabaseClient, venue: VenueRow, space: Space
 
 async function checkLinks(svc: SupabaseClient, userId: string, input: { teamId?: string; matchId?: string; fixtureId?: string; competitionId?: string }) {
   if (input.competitionId) {
-    const { data } = await svc.from('competitions').select('organiser_id,org_id').eq('id', input.competitionId).maybeSingle();
+    const { data } = await svc.from('competitions').select('organiser_id,org_id,league_id').eq('id', input.competitionId).maybeSingle();
     if (!data) throw new ActionError(404, 'Competition not found.');
     const { isEventAdmin } = await import('./competitions.js');
     if (!(await isEventAdmin(svc, data as { organiser_id: string; org_id: string | null }, userId))) throw new ActionError(403, 'Only the event organisers can book the venue for it.');
@@ -894,8 +1020,9 @@ async function checkLinks(svc: SupabaseClient, userId: string, input: { teamId?:
     const { data } = await svc.from('fixtures').select('competition_id,home_team_id,away_team_id').eq('id', input.fixtureId).maybeSingle();
     const f = data as { competition_id: string; home_team_id: string | null; away_team_id: string | null } | null;
     if (!f) throw new ActionError(404, 'Fixture not found.');
-    const { data: comp } = await svc.from('competitions').select('organiser_id').eq('id', f.competition_id).maybeSingle();
-    let ok = (comp as { organiser_id?: string } | null)?.organiser_id === userId;
+    const { data: comp } = await svc.from('competitions').select('organiser_id,org_id,league_id').eq('id', f.competition_id).maybeSingle();
+    const { isEventAdmin } = await import('./competitions.js');
+    let ok = !!comp && (await isEventAdmin(svc, comp as { organiser_id: string; org_id: string | null }, userId));
     if (!ok) {
       const teams = [f.home_team_id, f.away_team_id].filter((t): t is string => !!t);
       if (teams.length > 0) {
@@ -907,6 +1034,41 @@ async function checkLinks(svc: SupabaseClient, userId: string, input: { teamId?:
   }
 }
 
+/** Who a booking is for, checked before anything is sent. Null when it is only a booking. */
+async function planFor(svc: SupabaseClient, userId: string, input: ReturnType<typeof requestSpaceSchema.parse>): Promise<{ purpose: 'team' | 'open' | 'private'; plan: BookingPlan | null } | null> {
+  // A booking for a game or fixture that already exists says who it is for by that.
+  if (!input.purpose || input.matchId || input.fixtureId || input.competitionId) return null;
+  const g = input.game ?? {};
+  const common = { ...(g.level ? { level: g.level } : {}), ...(g.title ? { title: g.title } : {}) };
+  if (input.purpose === 'team') {
+    if (!input.teamId) throw new ActionError(400, 'Choose the team.');
+    // It messages everyone, so it is the owner's or a captain's to do.
+    const { data } = await svc.from('team_members').select('role').eq('team_id', input.teamId).eq('user_id', userId).maybeSingle();
+    const role = (data as { role: string } | null)?.role;
+    if (role !== 'owner' && role !== 'captain') throw new ActionError(403, 'Only the team owner or a captain can book for the team.');
+    const kind = g.kind ?? 'training';
+    if (kind === 'match' && g.opponentTeamId) {
+      if (g.opponentTeamId === input.teamId) throw new ActionError(400, 'A team cannot play itself.');
+      const { data: teams } = await svc.from('teams').select('id,sport_id').in('id', [input.teamId, g.opponentTeamId]);
+      const list = (teams ?? []) as { id: string; sport_id: string }[];
+      if (list.length !== 2) throw new ActionError(404, 'That team was not found.');
+      if (list[0]!.sport_id !== list[1]!.sport_id) throw new ActionError(409, 'That team plays a different sport.');
+    }
+    return { purpose: 'team', plan: { kind, teamId: input.teamId, ...(kind === 'match' && g.opponentTeamId ? { opponentTeamId: g.opponentTeamId } : {}), ...common } };
+  }
+  if (input.purpose === 'private' && !g.invite) return { purpose: 'private', plan: null };
+  if (!g.sportId) throw new ActionError(400, 'Choose the sport.');
+  if (input.purpose === 'open') {
+    if (!g.capacity) throw new ActionError(400, 'How many players?');
+    if (g.circleId) {
+      const { data } = await svc.from('circle_members').select('removed_at').eq('circle_id', g.circleId).eq('user_id', userId).maybeSingle();
+      if (!data || (data as { removed_at: string | null }).removed_at) throw new ActionError(403, 'You can only share a game to a circle you are in.');
+    }
+  }
+  const kind = input.purpose === 'open' ? 'open' : 'private';
+  return { purpose: input.purpose, plan: { kind, sportId: g.sportId, ...(g.capacity ? { capacity: g.capacity } : {}), ...(kind === 'open' && g.circleId ? { circleId: g.circleId } : {}), ...common } };
+}
+
 /**
  * A player asks for a space, once or every week for N weeks. Weeks that are taken or closed are reported back first;
  * the player sends again with skipTaken to request only the free weeks.
@@ -916,13 +1078,16 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
   const venue = await loadVenueRow(svc, input.venueId);
   if (venue.status !== 'approved') throw new ActionError(409, 'This venue is not open for bookings yet.');
   await checkLinks(svc, userId, input);
+  const who = await planFor(svc, userId, input);
+  const teamId = who?.purpose === 'team' || !who ? (input.teamId ?? null) : null;
   const dates = weeklyDates(input.date, input.weeks);
   const free: string[] = [];
   const taken: string[] = [];
   for (const d of dates) {
     const av = await getAvailability(svc, venue.id, input.spaceId, d, deps);
     if (av.tee && !input.players) throw new ActionError(400, 'How many golfers?');
-    (fits(av, input.startTime, input.hours, input.players ?? 1) ? free : taken).push(d);
+    if (av.typed && !input.sessionId) throw new ActionError(400, 'Choose what you are booking.');
+    (fits(av, input.startTime, input.hours, input.players ?? 1, input.sessionId) ? free : taken).push(d);
   }
   if (free.length === 0) {
     if (dates.length > 1) throw new ActionError(409, 'None of those weeks are free at that time.');
@@ -932,21 +1097,18 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
   if (taken.length > 0 && !input.skipTaken) return { state: 'needs_confirm', free, taken };
 
   let groupId: string | null = null;
-  if (free.length > 1) {
-    const { data, error } = await svc
-      .from('booking_groups')
-      .insert({ venue_id: venue.id, requester_id: userId, weeks: free.length, note: input.note || null })
-      .select('id')
-      .single();
-    if (error) throw new ActionError(500, 'Could not save the booking.');
-    groupId = (data as { id: string }).id;
-  }
+  const group = free.length > 1 ? { id: crypto.randomUUID(), venue_id: venue.id, requester_id: userId, weeks: free.length, note: input.note || null } : null;
+  if (group) groupId = group.id;
   const { data: me } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
   const myName = (me as { name?: string | null } | null)?.name ?? 'A player';
 
   if (isLinked(venue)) {
     if (!input.name || !input.phone) throw new ActionError(400, 'Add your name and phone number for the venue.');
     const spaceName = (await listSpaces(svc, venue.id, deps)).spaces.find((s) => s.id === input.spaceId)?.name ?? 'Space';
+    if (group) {
+      const { error } = await svc.from('booking_groups').insert(group);
+      if (error) throw new ActionError(500, 'Could not save the booking.');
+    }
     const made: { id: string; date: string; status: string; checkoutUrl: string | null }[] = [];
     const failed: string[] = [];
     for (const d of free) {
@@ -962,10 +1124,11 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
               date: d,
               startTime: input.startTime,
               hours: input.hours,
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
               customerName: input.name,
               customerPhone: input.phone,
               chabukaUserId: userId,
-              partnerRef: { groupId, matchId: input.matchId ?? null, teamId: input.teamId ?? null, fixtureId: input.fixtureId ?? null, competitionId: input.competitionId ?? null },
+              partnerRef: { groupId, matchId: input.matchId ?? null, teamId, fixtureId: input.fixtureId ?? null, competitionId: input.competitionId ?? null },
               ...(input.note ? { note: input.note } : {}),
             },
           },
@@ -974,6 +1137,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
         const facility = (data['facility'] ?? {}) as { startsAt?: string; endsAt?: string };
         const deposit = (data['deposit'] ?? null) as { dueBy?: string } | null;
         const { startsAt, endsAt } = windowFor(d, input.startTime, input.hours);
+        const sessionName = typeof data['sessionName'] === 'string' ? (data['sessionName'] as string) : null;
         const status = data['status'] === 'accepted' ? 'accepted' : 'pending';
         const { data: saved } = await svc
           .from('waitapp_bookings')
@@ -981,7 +1145,8 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
             venue_id: venue.id,
             user_id: userId,
             match_id: input.matchId ?? null,
-            team_id: input.teamId ?? null,
+            team_id: teamId,
+            ...(who ? { purpose: who.purpose, plan: who.plan } : {}),
             fixture_id: input.fixtureId ?? null,
             competition_id: input.competitionId ?? null,
             group_id: groupId,
@@ -991,6 +1156,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
             booking_code: typeof data['bookingCode'] === 'string' ? data['bookingCode'] : null,
             space_id: input.spaceId,
             space_name: spaceName,
+            ...(sessionName ? { session_name: sessionName } : {}),
             starts_at: facility.startsAt ?? startsAt,
             ends_at: facility.endsAt ?? endsAt,
             total: typeof data['total'] === 'number' ? data['total'] : null,
@@ -1008,6 +1174,8 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
       }
     }
     if (made.length === 0) throw new ActionError(409, 'The venue could not take that booking. Try another time.');
+    // A free instant space is certain at once; anything else waits for the venue or the payment.
+    for (const m of made) if (m.id && m.status === 'accepted') await makeBookingGames(svc, 'waitapp_bookings', m.id).catch((err) => console.error('booking game', err instanceof Error ? err.message : 'unknown'));
     if (venue.owner_id) {
       await notifyUsers([venue.owner_id], 'booking_requested', { venueId: venue.id, title: venue.name, startsAt: windowFor(free[0]!, input.startTime, input.hours).startsAt, weeks: made.length, who: myName, groupId });
     }
@@ -1018,9 +1186,15 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
   const tee = isTee(space) ? space.tee : null;
   const players = tee ? (input.players ?? 1) : null;
   const teePrice = tee?.pricePerPlayer && players ? tee.pricePerPlayer * players : null;
+  // The price and length come from the venue's slot type, never from the request.
+  const type = !tee && space.sessions.length ? space.sessions.find((t) => t.id === input.sessionId) : undefined;
+  if (!tee && space.sessions.length && !type) throw new ActionError(409, 'That slot type has changed. Refresh and choose again.');
+  const hours = type ? type.minutes / 60 : input.hours;
+  const price = tee ? teePrice : type ? type.price || null : space.hourly_price != null && space.hourly_price > 0 ? space.hourly_price * hours : null;
   const rows = free.map((d) => {
-    const { startsAt, endsAt } = tee ? teeWindow(d, input.startTime, tee) : windowFor(d, input.startTime, input.hours);
+    const { startsAt, endsAt } = tee ? teeWindow(d, input.startTime, tee) : windowFor(d, input.startTime, hours);
     return {
+      id: crypto.randomUUID(),
       venue_id: venue.id,
       space_id: space.id,
       starts_at: startsAt,
@@ -1030,40 +1204,42 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
       status: 'requested',
       source: 'player',
       group_id: groupId,
-      team_id: input.teamId ?? null,
+      team_id: teamId,
+      ...(who ? { purpose: who.purpose, plan: who.plan } : {}),
       match_id: input.matchId ?? null,
       fixture_id: input.fixtureId ?? null,
       competition_id: input.competitionId ?? null,
       note: input.note || null,
-      pay_at_venue_amount: tee ? teePrice : space.hourly_price != null && space.hourly_price > 0 ? space.hourly_price * input.hours : null,
-      currency: tee ? (teePrice ? (space.currency ?? 'ZMW') : null) : space.hourly_price != null && space.hourly_price > 0 ? space.currency : null,
+      pay_at_venue_amount: price,
+      currency: price ? (space.currency ?? 'ZMW') : null,
+      ...(type ? { session_name: type.name } : {}),
       ...(players ? { players } : {}),
     };
   });
-  const { data, error } = await svc.from('bookings').insert(rows).select('id');
-  if (error) throw new ActionError(500, 'Could not send the request.');
   const managers = await managerIds(svc, venue);
-  await notifyUsers(managers, 'booking_requested', {
-    venueId: venue.id,
-    title: venue.name,
-    startsAt: rows[0]!.starts_at,
-    weeks: rows.length,
-    who: myName,
-    spaceName: space.name,
-    groupId,
+  await change(async () => {
+    const version = await versionOf(svc, 'venue_spaces', space.id);
+    // Pressing Send twice asks once.
+    const { data: mine } = await svc.from('bookings').select('id').eq('space_id', space.id).eq('requester_id', userId).eq('status', 'requested').in('starts_at', rows.map((r) => r.starts_at));
+    if ((mine ?? []).length) throw new ActionError(409, 'You have already asked for this time. The venue will answer.');
+    await commit(svc, {
+      checks: [{ table: 'venue_spaces', id: space.id, version, touch: true }],
+      event: {
+        entity: 'bookings',
+        entity_id: rows[0]!.id,
+        type: 'request',
+        actor_id: userId,
+        data: notes(null, [{ to: managers, type: 'booking_requested', payload: { venueId: venue.id, title: venue.name, startsAt: rows[0]!.starts_at, weeks: rows.length, who: myName, spaceName: space.name, groupId } }]),
+      },
+      writes: [...(group ? [{ op: 'insert' as const, table: 'booking_groups', row: group }] : []), { op: 'insert', table: 'bookings', rows }],
+    });
   });
-  return { state: 'requested', linked: false, groupId, made: ((data ?? []) as { id: string }[]).map((r, i) => ({ id: r.id, date: free[i]!, status: 'pending', checkoutUrl: null })), failed: [] };
+  return { state: 'requested', linked: false, groupId, made: rows.map((r, i) => ({ id: r.id, date: free[i]!, status: 'pending', checkoutUrl: null })), failed: [] };
 }
 
 async function managerIds(svc: SupabaseClient, venue: VenueRow): Promise<string[]> {
   const { data } = await svc.from('venue_staff').select('user_id').eq('venue_id', venue.id);
   return [...new Set([venue.owner_id, ...((data ?? []) as { user_id: string }[]).map((s) => s.user_id)].filter((x): x is string => !!x))];
-}
-
-async function issueTicket(svc: SupabaseClient, bookingId: string, userId: string): Promise<string> {
-  const code = `CHB-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
-  await svc.from('tickets').insert({ booking_id: bookingId, user_id: userId, code, status: 'issued' });
-  return code;
 }
 
 /** Owner or staff answer one request or a whole block. free_only confirms what still fits and declines the rest. */
@@ -1088,7 +1264,7 @@ export async function respondSpaceBooking(svc: SupabaseClient, userId: string, r
         await wa(svc, venue, `/bookings/${encodeURIComponent(id)}/respond`, { method: 'POST', body: { decision, ...(input.note ? { note: input.note } : {}) } }, deps);
         if (decision === 'accept') confirmed += 1;
         else declined += 1;
-        await svc.from('waitapp_bookings').update({ status: decision === 'accept' ? 'accepted' : 'declined', updated_at: new Date().toISOString() }).eq('waitapp_reservation_id', id);
+        await svc.from('waitapp_bookings').update({ status: decision === 'accept' ? 'accepted' : 'declined', updated_at: new Date().toISOString() }).eq('waitapp_reservation_id', id).eq('status', 'pending');
       } catch (err) {
         if (input.decision === 'confirm' && input.mode === 'free_only') {
           await wa(svc, venue, `/bookings/${encodeURIComponent(id)}/respond`, { method: 'POST', body: { decision: 'decline', note: 'That week is already taken.' } }, deps).catch(() => undefined);
@@ -1096,83 +1272,87 @@ export async function respondSpaceBooking(svc: SupabaseClient, userId: string, r
         } else throw err;
       }
     }
-    // WaitApp tells the player (with the payment link) and sends booking.* webhooks back to us.
+    // WaitApp tells the player (with the payment link) and sends booking.* webhooks back to us. With nothing to pay,
+    // its "accepted" is old news by then, so any game is made now.
+    if (confirmed > 0) {
+      const { data: done } = await svc.from('waitapp_bookings').select('id').in('waitapp_reservation_id', ids).eq('status', 'accepted');
+      for (const r of (done ?? []) as { id: string }[]) await makeBookingGames(svc, 'waitapp_bookings', r.id).catch((err) => console.error('booking game', err instanceof Error ? err.message : 'unknown'));
+    }
     return { state: 'answered', confirmed, declined };
   }
 
-  let rows: NativeBookingRow[] = [];
-  if (input.groupId) {
-    const { data } = await svc.from('bookings').select('*').eq('group_id', input.groupId).eq('venue_id', venue.id);
-    rows = (data ?? []) as NativeBookingRow[];
-  } else {
-    const { data } = await svc.from('bookings').select('*').eq('id', input.bookingId!).eq('venue_id', venue.id);
-    rows = (data ?? []) as NativeBookingRow[];
-  }
-  rows = rows.filter((r) => r.status === 'requested' && r.space_id && r.ends_at && new Date(r.ends_at) > now);
-  if (rows.length === 0) throw new ActionError(409, 'There is nothing waiting to answer here.');
-  const stamp = { decided_by: userId, decided_at: new Date().toISOString(), owner_note: input.note || null };
+  return change(async () => {
+    const q = svc.from('bookings').select('*').eq('venue_id', venue.id);
+    const { data } = await (input.groupId ? q.eq('group_id', input.groupId) : q.eq('id', input.bookingId!));
+    let rows = (data ?? []) as NativeBookingRow[];
+    rows = rows.filter((r) => r.status === 'requested' && r.space_id && r.ends_at && new Date(r.ends_at) > now);
+    if (rows.length === 0) throw new ActionError(409, 'There is nothing waiting to answer here.');
+    const spaceIds = [...new Set(rows.map((r) => r.space_id!))];
+    const checks = await Promise.all(spaceIds.map(async (id) => ({ table: 'venue_spaces', id, version: await versionOf(svc, 'venue_spaces', id), touch: true })));
+    const stamp = { decided_by: userId, decided_at: new Date().toISOString(), owner_note: input.note || null };
+    // Each one still has to be waiting when this saves: two staff answering together, only the first answer counts.
+    const answer = (r: NativeBookingRow, set: Record<string, unknown>): Write => ({ op: 'update', table: 'bookings', where: { id: r.id, status: 'requested' }, set: { ...stamp, ...set }, expect: 1 });
+    const told = (payload: Record<string, unknown>) => notes(userId, [{ to: [rows[0]!.requester_id], type: 'booking_answered', payload: { venueId: venue.id, title: venue.name, note: input.note ?? null, startsAt: rows[0]!.starts_at, ...payload } }]);
 
-  if (input.decision === 'decline') {
-    for (const r of rows) await svc.from('bookings').update({ status: 'declined', ...stamp }).eq('id', r.id);
-    await notifyUsers([rows[0]!.requester_id], 'booking_answered', { venueId: venue.id, title: venue.name, decision: 'decline', confirmed: 0, declined: rows.length, note: input.note ?? null, startsAt: rows[0]!.starts_at });
-    return { state: 'answered', confirmed: 0, declined: rows.length };
-  }
+    if (input.decision === 'decline') {
+      await commit(svc, {
+        event: { entity: 'bookings', entity_id: rows[0]!.id, type: 'decline', actor_id: userId, data: told({ decision: 'decline', confirmed: 0, declined: rows.length }) },
+        writes: rows.map((r) => answer(r, { status: 'declined' })),
+      });
+      return { state: 'answered', confirmed: 0, declined: rows.length };
+    }
 
-  const spaces = await nativeSpaces(svc, venue.id, true);
-  const plan: { row: NativeBookingRow; unit: string | null }[] = [];
-  for (const r of rows.sort((a, b) => a.starts_at!.localeCompare(b.starts_at!))) {
-    const space = spaces.find((s) => s.id === r.space_id);
-    if (space && isTee(space)) {
-      // A tee time holds up to playersPerSlot golfers across all its bookings (earlier confirmations in this batch count).
-      const already = await teePlayersAt(svc, venue, space.id, r.starts_at!, r.ends_at!, r.id);
-      const inBatch = plan.filter((p) => p.unit && p.row.space_id === space.id && p.row.starts_at === r.starts_at).reduce((n, p) => n + (p.row.players ?? 1), 0);
-      plan.push({ row: r, unit: already + inBatch + (r.players ?? 1) <= space.tee.playersPerSlot ? '1' : null });
-      continue;
+    const spaces = await nativeSpaces(svc, venue.id, true);
+    const plan: { row: NativeBookingRow; unit: string | null }[] = [];
+    for (const r of rows.sort((a, b) => a.starts_at!.localeCompare(b.starts_at!))) {
+      const space = spaces.find((s) => s.id === r.space_id);
+      if (space && isTee(space)) {
+        // A tee time holds up to playersPerSlot golfers across all its bookings (earlier confirmations in this batch count).
+        const already = await teePlayersAt(svc, venue, space.id, r.starts_at!, r.ends_at!, r.id);
+        const inBatch = plan.filter((p) => p.unit && p.row.space_id === space.id && p.row.starts_at === r.starts_at).reduce((n, p) => n + (p.row.players ?? 1), 0);
+        plan.push({ row: r, unit: already + inBatch + (r.players ?? 1) <= space.tee.playersPerSlot ? '1' : null });
+        continue;
+      }
+      plan.push({ row: r, unit: space ? await freeUnitNative(svc, venue, space, r.starts_at!, r.ends_at!, r.id) : null });
     }
-    plan.push({ row: r, unit: space ? await freeUnitNative(svc, venue, space, r.starts_at!, r.ends_at!, r.id) : null });
-  }
-  const clashing = plan.filter((p) => !p.unit);
-  if (clashing.length > 0 && input.mode === 'all') {
-    throw new ActionError(409, `${clashing.length} of these ${plan.length} times are no longer free. Accept the free ones instead, or decline.`);
-  }
-  let confirmed = 0;
-  for (const p of plan) {
-    if (p.unit) {
-      const { error } = await svc.from('bookings').update({ status: 'confirmed', unit_no: Number(p.unit), ...stamp }).eq('id', p.row.id);
-      if (error) throw new ActionError(500, 'Could not confirm the booking.');
-      await issueTicket(svc, p.row.id, p.row.requester_id);
-      confirmed += 1;
-    } else {
-      await svc.from('bookings').update({ status: 'declined', ...stamp, owner_note: input.note || 'That time is already taken.' }).eq('id', p.row.id);
+    const clashing = plan.filter((p) => !p.unit);
+    if (clashing.length > 0 && (input.mode === 'all' || clashing.length === plan.length)) {
+      throw new ActionError(409, plan.length === 1 ? 'That time is no longer free. Decline this request, or free the time first.' : `${clashing.length} of these ${plan.length} times are no longer free. Accept the free ones instead, or decline.`);
     }
-  }
-  await notifyUsers([rows[0]!.requester_id], 'booking_answered', {
-    venueId: venue.id,
-    title: venue.name,
-    decision: 'confirm',
-    confirmed,
-    declined: plan.length - confirmed,
-    note: input.note ?? null,
-    startsAt: rows[0]!.starts_at,
+    const confirmed = plan.length - clashing.length;
+    await commit(svc, {
+      checks,
+      event: { entity: 'bookings', entity_id: rows[0]!.id, type: 'confirm', actor_id: userId, data: told({ decision: 'confirm', confirmed, declined: clashing.length }) },
+      writes: plan.flatMap((p): Write[] =>
+        p.unit
+          ? [
+              answer(p.row, { status: 'confirmed', unit_no: Number(p.unit) }),
+              { op: 'insert', table: 'tickets', row: { id: crypto.randomUUID(), booking_id: p.row.id, user_id: p.row.requester_id, code: ticketCode(), status: 'issued' } },
+            ]
+          : [answer(p.row, { status: 'declined', owner_note: input.note || 'That time is already taken.' })],
+      ),
+    });
+    return { state: 'answered', confirmed, declined: clashing.length };
   });
-  return { state: 'answered', confirmed, declined: plan.length - confirmed };
 }
 
-async function cancelNative(svc: SupabaseClient, rows: NativeBookingRow[], actorId: string, reason: string | null, byVenue: boolean, venue: VenueRow) {
-  for (const r of rows) {
-    await svc.from('bookings').update({ status: 'cancelled', cancelled_reason: reason }).eq('id', r.id);
-    await svc.from('tickets').update({ status: 'cancelled' }).eq('booking_id', r.id).eq('status', 'issued');
-  }
-  if (byVenue) {
-    const byPlayer = new Map<string, NativeBookingRow[]>();
-    for (const r of rows.filter((x) => x.source !== 'owner')) byPlayer.set(r.requester_id, [...(byPlayer.get(r.requester_id) ?? []), r]);
-    for (const [player, list] of byPlayer) {
-      await notifyUsers([player], 'booking_cancelled_by_venue', { venueId: venue.id, title: venue.name, count: list.length, reason, startsAt: list[0]!.starts_at });
-    }
-  } else {
-    const managers = (await managerIds(svc, venue)).filter((m) => m !== actorId);
-    await notifyUsers(managers, 'booking_cancelled_by_player', { venueId: venue.id, title: venue.name, count: rows.length, startsAt: rows[0]?.starts_at ?? null });
-  }
+/** Calling bookings off: the writes, and who hears. Someone answering the same booking at this moment sends it round again. */
+async function cancelWork(svc: SupabaseClient, rows: NativeBookingRow[], reason: string | null, byVenue: boolean, venue: VenueRow): Promise<{ writes: Write[]; told: Told[] }> {
+  if (rows.length === 0) return { writes: [], told: [] };
+  const writes: Write[] = [
+    ...rows.map((r): Write => ({ op: 'update', table: 'bookings', where: { id: r.id, status: r.status }, set: { status: 'cancelled', cancelled_reason: reason }, expect: 1 })),
+    { op: 'update', table: 'tickets', where: { booking_id: rows.map((r) => r.id), status: 'issued' }, set: { status: 'cancelled' } },
+  ];
+  if (!byVenue) return { writes, told: [{ to: await managerIds(svc, venue), type: 'booking_cancelled_by_player', payload: { venueId: venue.id, title: venue.name, count: rows.length, startsAt: rows[0]?.starts_at ?? null } }] };
+  const byPlayer = new Map<string, NativeBookingRow[]>();
+  for (const r of rows.filter((x) => x.source !== 'owner')) byPlayer.set(r.requester_id, [...(byPlayer.get(r.requester_id) ?? []), r]);
+  return {
+    writes,
+    told: [
+      ...[...byPlayer].map(([player, list]) => ({ to: [player], type: 'booking_cancelled_by_venue', payload: { venueId: venue.id, title: venue.name, count: list.length, reason, startsAt: list[0]!.starts_at } })),
+      ...(await venueLost(svc, rows.flatMap((r) => (r.match_id ? [r.match_id] : [])), venue.name, null)),
+    ],
+  };
 }
 
 /** The player cancels a booking or the rest of a block; the venue can cancel too (the player is told why). */
@@ -1180,7 +1360,7 @@ export async function cancelSpaceBooking(svc: SupabaseClient, userId: string, ra
   const input = cancelSpaceBookingSchema.parse(raw);
   const now = deps.now ?? new Date();
   // Linked bookings live in waitapp_bookings; cancelling goes through WaitApp so refunds follow its rules.
-  type WaRow = { id: string; venue_id: string; user_id: string | null; waitapp_reservation_id: string; status: string; starts_at: string };
+  type WaRow = { id: string; venue_id: string; user_id: string | null; waitapp_reservation_id: string; status: string; starts_at: string; match_id?: string | null; plan?: BookingPlan | null };
   const isUuid = (s: string) => /^[0-9a-f-]{36}$/i.test(s);
   let waRows: WaRow[] = [];
   if (input.groupId) {
@@ -1209,12 +1389,24 @@ export async function cancelSpaceBooking(svc: SupabaseClient, userId: string, ra
     const mine = linkedRows.every((r) => r.user_id === userId);
     if (!mine && !(await isVenueManager(svc, venue, userId))) throw new ActionError(403, 'Only the person who booked or the venue can cancel it.');
     for (const r of linkedRows) {
-      await wa(svc, venue, `/bookings/${encodeURIComponent(r.waitapp_reservation_id)}/cancel`, { method: 'POST', body: { reason: input.reason ?? null, by: mine ? 'guest' : 'venue' } }, deps);
-      await svc.from('waitapp_bookings').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('id', r.id);
+      // Noted first: WaitApp's own message about this can arrive before its answer does.
+      await svc.from('waitapp_bookings').update({ cancelled_by: mine ? 'guest' : 'venue' }).eq('id', r.id);
+      try {
+        await wa(svc, venue, `/bookings/${encodeURIComponent(r.waitapp_reservation_id)}/cancel`, { method: 'POST', body: { reason: input.reason ?? null, by: mine ? 'guest' : 'venue' } }, deps);
+      } catch (err) {
+        await svc.from('waitapp_bookings').update({ cancelled_by: null }).eq('id', r.id);
+        throw err;
+      }
+      await svc.from('waitapp_bookings').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('id', r.id).in('status', ['pending', 'accepted', 'paid']);
+    }
+    if (mine && input.cancelGame) await cancelBookingGames(svc, userId, linkedRows);
+    if (!mine) {
+      for (const n of await venueLost(svc, linkedRows.flatMap((r) => (r.match_id ? [r.match_id] : [])), venue.name, userId)) await notifyUsers(n.to, n.type, n.payload);
     }
     return { state: 'cancelled', count: linkedRows.length };
   }
   if (!input.groupId && !isUuid(input.bookingId!)) throw new ActionError(404, 'Booking not found.');
+  const done = await change(async () => {
   const q = input.groupId ? svc.from('bookings').select('*').eq('group_id', input.groupId) : svc.from('bookings').select('*').eq('id', input.bookingId!);
   const { data } = await q;
   const rows = ((data ?? []) as NativeBookingRow[]).filter((r) => LIVE.includes(r.status) && (!r.starts_at || new Date(r.starts_at) > now));
@@ -1223,22 +1415,43 @@ export async function cancelSpaceBooking(svc: SupabaseClient, userId: string, ra
   const mine = rows.every((r) => r.requester_id === userId && r.source !== 'owner');
   const manager = await isVenueManager(svc, venue, userId);
   if (!mine && !manager) throw new ActionError(403, 'Only the person who booked or the venue can cancel it.');
-  await cancelNative(svc, rows, userId, input.reason ?? null, !mine, venue);
-  return { state: 'cancelled', count: rows.length };
+  const off = await cancelWork(svc, rows, input.reason ?? null, !mine, venue);
+  await commit(svc, { event: { entity: 'bookings', entity_id: rows[0]!.id, type: 'cancel', actor_id: userId, data: { count: rows.length, ...notes(userId, off.told) } }, writes: off.writes });
+  return { state: 'cancelled', count: rows.length, mine, rows };
+  });
+  if (done.mine && input.cancelGame) await cancelBookingGames(svc, userId, done.rows);
+  return { state: done.state, count: done.count };
+}
+
+/** Calls off the games these bookings made (never a game that existed before the booking). */
+async function cancelBookingGames(svc: SupabaseClient, userId: string, rows: { match_id?: string | null; plan?: BookingPlan | null }[]) {
+  for (const r of rows) {
+    if (!r.match_id || !r.plan) continue;
+    await changeMatch(svc, userId, { matchId: r.match_id, status: 'cancelled', reason: 'The booking was cancelled' }).catch((err) => console.error('cancel booking game', err instanceof Error ? err.message : 'unknown'));
+  }
 }
 
 export async function checkInSpaceBooking(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = checkInSpaceBookingSchema.parse(raw);
   const venue = await requireVenueManager(svc, input.venueId, userId);
   if (isLinked(venue)) throw new ActionError(409, 'This venue checks people in on WaitApp. Use the WaitApp scanner.');
+  return change(async () => {
+  const version = await versionOf(svc, 'bookings', input.bookingId);
   const { data } = await svc.from('bookings').select('id,venue_id,status,checked_in_at').eq('id', input.bookingId).maybeSingle();
   const b = data as { id: string; venue_id: string; status: string; checked_in_at: string | null } | null;
   if (!b || b.venue_id !== venue.id) throw new ActionError(404, 'Booking not found.');
   if (b.status !== 'confirmed') throw new ActionError(409, 'Only a confirmed booking can be checked in.');
   if (b.checked_in_at) return { state: 'already_checked_in' };
-  await svc.from('bookings').update({ checked_in_at: new Date().toISOString() }).eq('id', b.id);
-  await svc.from('tickets').update({ status: 'used' }).eq('booking_id', b.id).eq('status', 'issued');
+  await commit(svc, {
+    checks: [{ table: 'bookings', id: b.id, version }],
+    event: { entity: 'bookings', entity_id: b.id, type: 'check_in', actor_id: userId },
+    writes: [
+      { op: 'update', table: 'bookings', where: { id: b.id }, set: { checked_in_at: new Date().toISOString() } },
+      { op: 'update', table: 'tickets', where: { booking_id: b.id, status: 'issued' }, set: { status: 'used' } },
+    ],
+  });
   return { state: 'checked_in' };
+  });
 }
 
 // --- Staff --------------------------------------------------------------------------------
@@ -1336,6 +1549,7 @@ export async function myBookings(svc: SupabaseClient, userId: string) {
     currency: string | null;
     checkout_url: string | null;
     group_id: string | null;
+    match_id?: string | null;
   }[];
   for (const v of waList) if (!vNames.has(v.venue_id)) vNames.set(v.venue_id, '');
   const missing = waList.map((w) => w.venue_id).filter((id) => !vNames.get(id));
@@ -1359,10 +1573,12 @@ export async function myBookings(svc: SupabaseClient, userId: string) {
       amount: null as number | null,
       currency: null as string | null,
       checkoutUrl: null as string | null,
+      matchId: (r as { match_id?: string | null }).match_id ?? null,
     })),
     ...waList.map((w) => ({
       id: w.id,
       home: 'waitapp' as const,
+      matchId: w.match_id ?? null,
       venueId: w.venue_id,
       venueName: vNames.get(w.venue_id) ?? 'Venue',
       spaceName: w.space_name,
@@ -1409,6 +1625,9 @@ export async function copyVenueToWaitApp(svc: SupabaseClient, venue: VenueRow, d
             bookingMode: 'request',
             images: s.photos,
             isActive: s.active,
+            sessions: s.sessions,
+            minNoticeMinutes: s.min_notice_min,
+            maxDaysAhead: s.max_days_ahead,
           },
         },
         deps,
@@ -1453,6 +1672,10 @@ export async function copyVenueToWaitApp(svc: SupabaseClient, venue: VenueRow, d
             date: venueYmd(b.starts_at!),
             startTime: venueTime(b.starts_at!),
             hours,
+            // A slot-type booking keeps its own length and price.
+            ...(b.session_name
+              ? { minutes: Math.round((new Date(b.ends_at!).getTime() - new Date(b.starts_at!).getTime()) / 60_000), total: Number(b.pay_at_venue_amount ?? 0), sessionName: b.session_name }
+              : {}),
             customerName: b.source === 'owner' ? (b.guest_name ?? 'Guest') : (names.get(b.requester_id) ?? 'Chabuka player'),
             ...(b.guest_phone ? { customerPhone: b.guest_phone } : {}),
             note: 'Booked on Chabuka before the venue linked WaitApp. Pay at the venue.',
@@ -1500,6 +1723,9 @@ export async function pullVenueFromWaitApp(svc: SupabaseClient, venue: VenueRow,
       photos: view.photos.slice(0, 6),
       active: true,
       waitapp_type_id: s.id,
+      sessions: view.sessions,
+      min_notice_min: view.min_notice_min,
+      max_days_ahead: view.max_days_ahead,
       updated_at: new Date().toISOString(),
     };
     const existing = local.find((l) => l.waitapp_type_id === s.id);

@@ -4,7 +4,7 @@ import { presetFor } from '@chabuka/shared';
 import type { CourtKind, TieView } from '@chabuka/shared';
 import { ActionError } from './actions.js';
 import { recordTieGameForCourt, tieForCourt } from './ties.js';
-import { addScoreboardEvents, bundleOf, createScoreboard, finishScoreboard, loadBoard, undoLastEvent } from './scoreboard.js';
+import { addScoreboardEvents, bundleOf, createScoreboard, finishScoreboard, knockoutOf, loadBoard, undoLastEvent } from './scoreboard.js';
 import type { BoardBundle } from './scoreboard.js';
 
 // Scoring at the court with a code and no account. The organiser gives each court a short code (or a QR of it). Whoever
@@ -50,7 +50,7 @@ export interface CourtView {
   court: { id: string; label: string; kind: CourtKind; competition: string };
   match: CourtMatch | null;
   /** The scoring board for that match; null while there is no match, or this sport has no scoring screen yet. */
-  board: (BoardBundle & { id: string }) | null;
+  board: (BoardBundle & { id: string; knockout: boolean }) | null;
   /** A team match made of individual games: the games, scored one at a time instead of a live board. */
   tie?: TieView | null;
   note: string | null;
@@ -202,8 +202,9 @@ export async function courtView(svc: SupabaseClient, token: string | undefined):
   try {
     const b = await boardFor(svc, court, match);
     if (!b) return { court: summary, match, board: null, note: 'This match has no scoring screen yet. Tell the organiser the result.' };
-    const bundle = await bundleOf(svc, await loadBoard(svc, { id: b.id }));
-    return { court: summary, match, board: { ...bundle, id: b.id }, note: null };
+    const row = await loadBoard(svc, { id: b.id });
+    const [bundle, { knockout }] = await Promise.all([bundleOf(svc, row), knockoutOf(svc, row)]);
+    return { court: summary, match, board: { ...bundle, id: b.id, knockout }, note: null };
   } catch (err) {
     if (err instanceof ActionError && err.status === 400) {
       return { court: summary, match, board: null, note: 'This sport has no scoring screen yet. Tell the organiser the result.' };
@@ -214,8 +215,8 @@ export async function courtView(svc: SupabaseClient, token: string | undefined):
 
 /** The board this court is allowed to touch: only the one for the match on it now. */
 async function ownBoard(svc: SupabaseClient, session: CourtSession): Promise<string> {
-  const { data } = await svc.from('scoreboards').select('id,result_posted').eq('court_id', session.court.id).eq('result_posted', false);
-  const rows = (data ?? []) as { id: string }[];
+  const { data } = await svc.from('scoreboards').select('id,closed_reason').eq('court_id', session.court.id);
+  const rows = ((data ?? []) as { id: string; closed_reason?: string | null }[]).filter((r) => !r.closed_reason);
   const m = await currentMatch(svc, session.court);
   if (!m) throw new ActionError(409, 'Nothing is on this court right now.');
   const col = m.kind === 'pool' ? 'pool_match_id' : 'fixture_id';
@@ -235,9 +236,9 @@ export async function courtUndo(svc: SupabaseClient, token: string | undefined) 
   return undoLastEvent(svc, '', await ownBoard(svc, session), { sessionId: session.sessionId });
 }
 
-export async function courtFinish(svc: SupabaseClient, token: string | undefined) {
+export async function courtFinish(svc: SupabaseClient, token: string | undefined, winnerSide?: 'home' | 'away') {
   const session = await courtSession(svc, token);
-  return finishScoreboard(svc, '', await ownBoard(svc, session), {}, { sessionId: session.sessionId });
+  return finishScoreboard(svc, '', await ownBoard(svc, session), winnerSide ? { winnerSide } : {}, { sessionId: session.sessionId });
 }
 
 /** Enter one game of the team match on this court. */

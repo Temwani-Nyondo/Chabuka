@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { createCompetitionV2, isEventAdmin } from './competitions.js';
 import { submitCharityProof } from './orgs.js';
@@ -40,7 +40,7 @@ function world() {
   t['org_staff']!.set(`${PENDING_ORG}:${DIRECTOR}`, { org_id: PENDING_ORG, user_id: DIRECTOR, role: 'director' });
   t['platform_admins']!.set(ADMIN, { user_id: ADMIN, level: 'admin' });
   t['sports']!.set(SPORT, { id: SPORT, name: 'football' });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 const event = { name: 'Testing Day Cup', sportId: SPORT, kind: 'tournament' as const, format: 'round_robin' as const, category: 'charity' as const, area: 'Bauleni', startsOn: '2027-03-14', maxEntries: 8 };

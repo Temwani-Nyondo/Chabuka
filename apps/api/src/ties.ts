@@ -2,8 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { recordTieGameSchema, setTieLineupSchema, setTieTemplateSchema, tieGameSchema, tieGameWinner, tieScore } from '@chabuka/shared';
 import type { TieGame, TieGameView, TieView } from '@chabuka/shared';
 import { z } from 'zod';
-import { ActionError, recordFixtureResult } from './actions.js';
+import { ActionError } from './actions.js';
 import { isEventAdmin } from './competitions.js';
+import { recordFixture, reopenFixture } from './fixtures.js';
+import { moveGame } from './games.js';
+import { DbError, applyChange, change } from './lifecycle.js';
+import type { Check, Write } from './lifecycle.js';
 
 // Team fixtures made of individual games. The organiser sets a template on the competition; the first time anyone
 // looks at a fixture its games are made from it. Captains pick who plays each game; the fixture's score is games won.
@@ -21,6 +25,7 @@ interface FixtureRow {
   home_team_id: string | null;
   away_team_id: string | null;
   status: string;
+  stage?: string | null;
 }
 interface GameRow {
   id: string;
@@ -36,15 +41,16 @@ interface GameRow {
   away_score: number;
   winner_side: 'home' | 'away' | null;
   status: TieGameView['status'];
+  version?: number | null;
 }
 
 async function loadComp(svc: SupabaseClient, id: string): Promise<CompRow> {
-  const { data } = await svc.from('competitions').select('id,kind,organiser_id,org_id,ties').eq('id', id).maybeSingle();
+  const { data } = await svc.from('competitions').select('id,kind,organiser_id,org_id,league_id,ties').eq('id', id).maybeSingle();
   if (!data) throw new ActionError(404, 'Competition not found.');
   return data as CompRow;
 }
 async function loadFixture(svc: SupabaseClient, id: string): Promise<FixtureRow> {
-  const { data } = await svc.from('fixtures').select('id,competition_id,home_team_id,away_team_id,status').eq('id', id).maybeSingle();
+  const { data } = await svc.from('fixtures').select('id,competition_id,home_team_id,away_team_id,status,stage').eq('id', id).maybeSingle();
   if (!data) throw new ActionError(404, 'Match not found.');
   return data as FixtureRow;
 }
@@ -69,8 +75,14 @@ async function ensureGames(svc: SupabaseClient, f: FixtureRow, template: TieGame
   const { data } = await svc.from('fixture_games').select('*').eq('fixture_id', f.id).order('game_no', { ascending: true });
   const have = (data ?? []) as GameRow[];
   if (have.length > 0 || template.length === 0) return have;
+  if (f.status === 'cancelled') return [];
   const rows = template.map((g, i) => ({ fixture_id: f.id, game_no: i + 1, label: g.label, game: g.game ?? null, race_to: g.raceTo, players: g.players, home_players: [], away_players: [], home_score: 0, away_score: 0, winner_side: null, status: 'scheduled' }));
-  await svc.from('fixture_games').insert(rows);
+  try {
+    await applyChange(svc, { writes: [{ op: 'insert', table: 'fixture_games', rows }] });
+  } catch (err) {
+    // Two people opened the match at once: the other one's games are there now.
+    if (!(err instanceof DbError && err.code === '23505')) throw err;
+  }
   const { data: again } = await svc.from('fixture_games').select('*').eq('fixture_id', f.id).order('game_no', { ascending: true });
   return (again ?? []) as GameRow[];
 }
@@ -116,7 +128,7 @@ export async function tieView(svc: SupabaseClient, userId: string, fixtureId: st
   return {
     fixtureId, homeName: tn.get(f.home_team_id ?? '') ?? 'Home', awayName: tn.get(f.away_team_id ?? '') ?? 'Away', games: views,
     homeGames: score.home, awayGames: score.away, canPick: { home: admin || homeCap, away: admin || awayCap },
-    roster, canScore: admin || homeCap || awayCap, finished: f.status === 'finished',
+    roster, canScore: admin || homeCap || awayCap, canCorrect: admin, finished: f.status === 'finished',
   };
 }
 
@@ -137,7 +149,10 @@ export async function setTieLineup(svc: SupabaseClient, userId: string, raw: unk
     const { data } = await svc.from('team_members').select('user_id').eq('team_id', teamId ?? '').in('user_id', input.players);
     if (((data ?? []) as unknown[]).length !== input.players.length) throw new ActionError(400, 'Every player must be on that team.');
   }
-  await svc.from('fixture_games').update(input.side === 'home' ? { home_players: input.players } : { away_players: input.players }).eq('id', g.id);
+  await applyChange(svc, {
+    checks: [{ table: 'fixture_games', id: g.id, version: g.version }],
+    writes: [{ op: 'update', table: 'fixture_games', where: { id: g.id }, set: input.side === 'home' ? { home_players: input.players } : { away_players: input.players }, expect: 1 }],
+  });
   return { state: 'saved' };
 }
 
@@ -147,30 +162,47 @@ export async function recordTieGame(svc: SupabaseClient, userId: string, raw: un
   const c = await loadComp(svc, f.competition_id);
   const allowed = (await isEventAdmin(svc, c, userId)) || (await captainOf(svc, f.home_team_id, userId)) || (await captainOf(svc, f.away_team_id, userId));
   if (!allowed) throw new ActionError(403, 'Only a captain or the organiser can enter a game result.');
-  return applyTieGame(svc, f, c, input, userId);
+  return applyTieGame(svc, f.id, c, input, userId, await isEventAdmin(svc, c, userId));
 }
 
-/** Enter one game's score and, when every game is played, record the fixture. `by` is who the result is credited to. */
-async function applyTieGame(svc: SupabaseClient, f: FixtureRow, c: CompRow, input: { gameNo: number; homeScore: number; awayScore: number }, by: string) {
-  if (f.status === 'finished') throw new ActionError(409, 'This match is finished.');
-  if (!f.home_team_id || !f.away_team_id) throw new ActionError(409, 'Both teams are not known yet.');
-  const games = await ensureGames(svc, f, templateOf(c));
-  const g = games.find((x) => x.game_no === input.gameNo);
-  if (!g) throw new ActionError(404, 'Game not found.');
-  const race = g.race_to ?? 1;
-  const winner = tieGameWinner(input.homeScore, input.awayScore, race);
-  if (!winner) throw new ActionError(400, `It's a race to ${race}: one side must have exactly ${race} and the other fewer.`);
-  await svc.from('fixture_games').update({ home_score: input.homeScore, away_score: input.awayScore, winner_side: winner, status: 'finished' }).eq('id', g.id);
-  const after = games.map((x) => (x.id === g.id ? { ...x, winner_side: winner, status: 'finished' as const } : x));
-  const score = tieScore(after.map((x) => ({ winner: x.winner_side, status: x.status })));
-  if (!score.complete) return { state: 'game_saved', home: score.home, away: score.away };
-  const knockout = (await svc.from('fixtures').select('stage').eq('id', f.id).maybeSingle()).data as { stage?: string } | null;
-  if (score.home === score.away && knockout?.stage === 'knockout') {
-    return { state: 'level', home: score.home, away: score.away, note: 'The tie is level. Add a deciding game or settle it, then record the result.' };
-  }
-  const winnerTeam = score.home > score.away ? f.home_team_id : score.away > score.home ? f.away_team_id : undefined;
-  await recordFixtureResult(svc, f.id, score.home, score.away, by, winnerTeam);
-  return { state: 'finished', home: score.home, away: score.away };
+/**
+ * Enter one game's score. The last one also records the match, in the same change, so a tie is never left finished in its
+ * games but open in the table. `by` is who the result is credited to; only the organiser may change a game already played.
+ */
+async function applyTieGame(svc: SupabaseClient, fixtureId: string, c: CompRow, input: { gameNo: number; homeScore: number; awayScore: number }, by: string, organiser: boolean) {
+  return change(async () => {
+    const f = await loadFixture(svc, fixtureId);
+    if (f.status === 'cancelled') throw new ActionError(409, 'This match was cancelled.');
+    if (!f.home_team_id || !f.away_team_id) throw new ActionError(409, 'Both teams are not known yet.');
+    if (f.status === 'finished' && !organiser) throw new ActionError(409, 'This match is finished. Ask the organiser to correct it.');
+    const games = await ensureGames(svc, f, templateOf(c));
+    const g = games.find((x) => x.game_no === input.gameNo);
+    if (!g) throw new ActionError(404, 'Game not found.');
+    const race = g.race_to ?? 1;
+    const winner = tieGameWinner(input.homeScore, input.awayScore, race);
+    if (!winner) throw new ActionError(400, `It's a race to ${race}: one side must have exactly ${race} and the other fewer.`);
+    if (g.status === 'finished' && !organiser && (g.home_score !== input.homeScore || g.away_score !== input.awayScore)) {
+      throw new ActionError(409, `That game is in as ${g.home_score}-${g.away_score}. Ask the organiser to correct it.`);
+    }
+    const write: Write = { op: 'update', table: 'fixture_games', where: { id: g.id }, set: { home_score: input.homeScore, away_score: input.awayScore, winner_side: winner, status: 'finished' }, expect: 1 };
+    // Every game of the tie as it was read, so two scorers entering the last two games can't both think there is one to go.
+    const checks: Check[] = games.map((x) => ({ table: 'fixture_games', id: x.id, version: x.version }));
+    const after = games.map((x) => (x.id === g.id ? { ...x, winner_side: winner, status: 'finished' as const } : x));
+    const score = tieScore(after.map((x) => ({ winner: x.winner_side, status: x.status })));
+    const level = score.home === score.away;
+    if (!score.complete || (level && f.stage === 'knockout')) {
+      // A corrected game can leave a finished knockout tie level: its result comes back out until it is settled.
+      if (f.status === 'finished') await reopenFixture(svc, by, f.id, { writes: [write], checks });
+      else await moveGame(svc, { table: 'fixtures', id: f.id, actor: by }, () => ({ type: 'tie_game', set: {}, checks, writes: [write], data: { gameNo: g.game_no, home: input.homeScore, away: input.awayScore }, result: 'saved' }));
+      return score.complete
+        ? { state: 'level', home: score.home, away: score.away, note: 'The tie is level. Add a deciding game or settle it, then record the result.' }
+        : { state: 'game_saved', home: score.home, away: score.away };
+    }
+    const saved = await recordFixture(svc, by, f.id, { home: score.home, away: score.away, source: 'manual', endBoard: true, ...(organiser ? { replace: true } : {}), writes: [write], checks });
+    // The same total as before (a corrected game that changes nothing overall): only the game itself is saved.
+    if (!saved.changed) await applyChange(svc, { checks, writes: [write] });
+    return { state: 'finished', home: score.home, away: score.away };
+  });
 }
 
 /** What a court-code holder sees for a team match on their court: the games and their scores, no rosters. */
@@ -178,7 +210,7 @@ export async function tieForCourt(svc: SupabaseClient, fixtureId: string): Promi
   const f = await loadFixture(svc, fixtureId);
   const c = await loadComp(svc, f.competition_id);
   const v = await tieView(svc, c.organiser_id, fixtureId);
-  return v ? { ...v, roster: { home: [], away: [] }, canPick: { home: false, away: false }, canScore: true } : null;
+  return v ? { ...v, roster: { home: [], away: [] }, canPick: { home: false, away: false }, canScore: true, canCorrect: false } : null;
 }
 
 /** A game result entered with a court code. Credited to the organiser, like the rest of court scoring. */
@@ -186,5 +218,5 @@ export async function recordTieGameForCourt(svc: SupabaseClient, fixtureId: stri
   const input = recordTieGameSchema.omit({ fixtureId: true }).parse(raw);
   const f = await loadFixture(svc, fixtureId);
   const c = await loadComp(svc, f.competition_id);
-  return applyTieGame(svc, f, c, input, c.organiser_id);
+  return applyTieGame(svc, f.id, c, input, c.organiser_id, false);
 }

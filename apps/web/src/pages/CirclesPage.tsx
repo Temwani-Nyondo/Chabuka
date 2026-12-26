@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -64,6 +65,7 @@ export default function CirclesPage() {
     }
   }, [token]);
 
+  useDataChanged(load);
   useEffect(() => {
     void load();
     fetchSports().then(setSports).catch(() => setSports([]));

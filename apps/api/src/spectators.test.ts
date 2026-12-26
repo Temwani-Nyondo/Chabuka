@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 const sales: unknown[] = [];
@@ -28,7 +28,7 @@ function world() {
   const client = { from: (table: string) => new FakeQuery(t[table]!, keys[table] ?? ((x) => String(x['id']))) };
   t['competitions']!.set(COMP, { id: COMP, name: 'Testing Day Cup', kind: 'tournament', status: 'registration', organiser_id: ORGANISER, season_id: null, org_id: null, starts_on: '2027-03-14', area: 'Bauleni', location: 'Bauleni grounds', category: 'charity', visibility: 'public', banner_url: null, spectator_sale_id: null });
   t['competitions']!.set(RACE, { id: RACE, name: 'Fun run', kind: 'race', status: 'registration', organiser_id: ORGANISER, season_id: null });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 const tiers = [{ name: 'Day pass', price: 20 }, { name: 'Community (free)', price: 0, capacity: 200 }];

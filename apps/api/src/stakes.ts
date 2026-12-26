@@ -1,7 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { ActionError, notifyUsers } from './actions.js';
+import { ActionError } from './actions.js';
 import { isMinor } from './guardians.js';
+import { DbError, change, commit, versionOf } from './lifecycle.js';
+import type { Json, Write } from './lifecycle.js';
+import { notes } from './notes.js';
+import type { Told } from './notes.js';
 
 // Pool money games (phase 6), BUILT SWITCHED OFF.
 //
@@ -16,7 +20,7 @@ import { isMinor } from './guardians.js';
 export interface StakeProvider {
   /** Start a payment of `amount` from the player; returns a checkout link (paid later, by webhook) or an immediate reference. */
   collect(input: { userId: string; amount: number; currency: string; ref: string }): Promise<{ checkoutUrl?: string; providerRef?: string }>;
-  /** Send money to a player (winnings or a refund). */
+  /** Send money to a player (winnings or a refund). `ref` never changes for one payment: sending it again must not pay again. */
   payout(input: { userId: string; amount: number; currency: string; ref: string }): Promise<{ providerRef: string }>;
 }
 
@@ -124,6 +128,7 @@ export async function offerStake(svc: SupabaseClient, userId: string, raw: unkno
   const input = z.object({ matchId: z.string().uuid(), amount: z.number().positive().max(1_000_000) }).parse(raw);
   const now = deps.now ?? new Date();
   const cfg = config(deps);
+  const matchVersion = await versionOf(svc, 'pool_matches', input.matchId);
   const { data } = await svc.from('pool_matches').select('id,stage,status,player_a,player_b,winner_side').eq('id', input.matchId).maybeSingle();
   const m = data as MatchRow | null;
   if (!m || m.stage !== 'casual') throw new ActionError(404, 'Stakes are only for casual challenges.');
@@ -147,24 +152,35 @@ export async function offerStake(svc: SupabaseClient, userId: string, raw: unkno
     .map((x) => x.id);
   const { data: pairStakes } = pairIds.length ? await svc.from('pool_stakes').select('id').in('match_id', pairIds).gte('created_at', week) : { data: [] };
   const held = ((pairStakes ?? []) as unknown[]).length >= cfg.pairWeeklyLimit;
-  const { data: row, error } = await svc
-    .from('pool_stakes')
-    .insert({
-      match_id: m.id,
-      amount: input.amount,
-      currency: 'ZMW',
-      rake_pct: cfg.rakePct,
-      status: held ? 'held' : 'offered',
-      offered_by: userId,
-      hold_reason: held ? 'Same two players, many stakes this week' : null,
-      created_at: now.toISOString(),
-    })
-    .select('id')
-    .single();
-  if (error || !row) throw new ActionError(500, 'Could not offer the stake.');
+  const id = crypto.randomUUID();
   const opponent = userId === m.player_a ? m.player_b : m.player_a;
-  if (!held) await notifyUsers([opponent], 'pool_stake_offered', { matchId: m.id, amount: input.amount });
-  return { stakeId: (row as { id: string }).id, state: held ? 'held' : 'offered' };
+  try {
+    await commit(svc, {
+      checks: [{ table: 'pool_matches', id: m.id, version: matchVersion }],
+      event: { entity: 'pool_stakes', entity_id: id, type: 'offer', actor_id: userId, data: notes(userId, [!held && { to: [opponent], type: 'pool_stake_offered', payload: { matchId: m.id, amount: input.amount } }]) },
+      writes: [
+        {
+          op: 'insert',
+          table: 'pool_stakes',
+          row: {
+            id,
+            match_id: m.id,
+            amount: input.amount,
+            currency: 'ZMW',
+            rake_pct: cfg.rakePct,
+            status: held ? 'held' : 'offered',
+            offered_by: userId,
+            hold_reason: held ? 'Same two players, many stakes this week' : null,
+            created_at: now.toISOString(),
+          },
+        },
+      ],
+    });
+  } catch (err) {
+    if (err instanceof DbError && err.code === '23505') throw new ActionError(409, 'This match already has a stake.');
+    throw err;
+  }
+  return { stakeId: id, state: held ? 'held' : 'offered' };
 }
 
 /** A player pays their share in. Through the provider: a checkout link, confirmed later by recordDeposit. */
@@ -181,76 +197,115 @@ export async function payIn(svc: SupabaseClient, userId: string, raw: unknown, d
   if (stake.status !== 'offered' && stake.status !== 'funding') throw new ActionError(409, 'This stake is not taking payments.');
   const out = await provider.collect({ userId, amount: Number(stake.amount), currency: stake.currency, ref: `stake:${stake.id}${userId}` });
   if (out.providerRef) return recordDeposit(svc, { stakeId: stake.id, userId, providerRef: out.providerRef }, deps);
-  await svc.from('pool_stakes').update({ status: 'funding' }).eq('id', stake.id);
   return { state: 'pending', checkoutUrl: out.checkoutUrl ?? null };
 }
+
+/** One change to a stake: its status and its money rows together, against the stake as it was read. */
+async function saveStake(svc: SupabaseClient, s: { stake: StakeRow; version: number | null }, type: string, set: Json, rows: Json[], told: Told[] = []) {
+  const writes: Write[] = [{ op: 'update', table: 'pool_stakes', where: { id: s.stake.id }, set, expect: 1 }];
+  if (rows.length) writes.push({ op: 'insert', table: 'pool_stake_ledger', rows: rows.map((r) => ({ stake_id: s.stake.id, ...r })) });
+  await commit(svc, {
+    checks: [{ table: 'pool_stakes', id: s.stake.id, version: s.version, touch: true }],
+    event: { entity: 'pool_stakes', entity_id: s.stake.id, type, data: { matchId: s.stake.match_id, ...notes(null, told) } },
+    writes,
+  });
+}
+
+/**
+ * Send whatever the ledger says is owed and not yet sent. The row is written before the money moves, and carries the
+ * provider's reference once it has: if this stops halfway, running it again sends the same payment under the same ref.
+ */
+async function sendOwed(svc: SupabaseClient, stake: StakeRow, deps: Deps) {
+  const provider = deps.provider === undefined ? NO_PROVIDER : deps.provider;
+  const { data } = await svc.from('pool_stake_ledger').select('*').eq('stake_id', stake.id);
+  for (const l of (data ?? []) as { id: string; user_id: string | null; kind: string; amount: number | string; provider_ref: string | null }[]) {
+    if ((l.kind !== 'payout' && l.kind !== 'refund') || !l.user_id || l.provider_ref) continue;
+    const ref = l.kind === 'payout' ? `stake-win:${stake.id}` : `stake-refund:${stake.id}${l.user_id}`;
+    const sent = provider ? await provider.payout({ userId: l.user_id, amount: Number(l.amount), currency: stake.currency, ref }) : { providerRef: 'pending-manual' };
+    const { error } = await svc.from('pool_stake_ledger').update({ provider_ref: sent.providerRef }).eq('id', l.id);
+    if (error) throw new Error(`could not record a payment that was sent: ${error.message}`);
+  }
+}
+
+async function stakeNow(svc: SupabaseClient, id: string): Promise<{ stake: StakeRow; version: number | null } | null> {
+  const version = await versionOf(svc, 'pool_stakes', id);
+  const { data } = await svc.from('pool_stakes').select('*').eq('id', id).maybeSingle();
+  return data ? { stake: data as StakeRow, version } : null;
+}
+
+/** Everything paid in goes back. */
+const refundRows = (rows: { user_id: string | null; kind: string; amount: number | string }[]): Json[] =>
+  rows
+    .filter((l) => l.kind === 'deposit' && l.user_id && !rows.some((r) => r.kind === 'refund' && r.user_id === l.user_id))
+    .map((d) => ({ user_id: d.user_id, kind: 'refund', amount: Number(d.amount) }));
 
 /** A confirmed payment in (from the provider's webhook). Idempotent per player. Both in = the pot is locked. */
 export async function recordDeposit(svc: SupabaseClient, input: { stakeId: string; userId: string; providerRef: string }, deps: Deps = {}) {
   const now = deps.now ?? new Date();
-  const { data } = await svc.from('pool_stakes').select('*').eq('id', input.stakeId).maybeSingle();
-  const stake = data as StakeRow | null;
-  if (!stake) throw new ActionError(404, 'Stake not found.');
-  const rows = await ledger(svc, stake.id);
-  if (!rows.some((l) => l.kind === 'deposit' && l.user_id === input.userId)) {
-    await svc.from('pool_stake_ledger').insert({ stake_id: stake.id, user_id: input.userId, kind: 'deposit', amount: Number(stake.amount), provider_ref: input.providerRef, created_at: now.toISOString() });
-  }
-  // A payment that lands after the stake was called off goes straight back.
-  if (stake.status === 'cancelled' || stake.status === 'refunded') {
-    await refundAll(svc, stake, deps);
-    return { state: 'refunded' };
-  }
-  const deposits = new Set([...rows.filter((l) => l.kind === 'deposit').map((l) => l.user_id), input.userId]);
-  if (deposits.size >= 2) {
-    await svc.from('pool_stakes').update({ status: 'locked', locked_at: now.toISOString() }).eq('id', stake.id);
-    return { state: 'locked' };
-  }
-  await svc.from('pool_stakes').update({ status: 'funding' }).eq('id', stake.id);
-  return { state: 'funding' };
-}
-
-async function refundAll(svc: SupabaseClient, stake: StakeRow, deps: Deps) {
-  const provider = deps.provider === undefined ? NO_PROVIDER : deps.provider;
-  const rows = await ledger(svc, stake.id);
-  for (const d of rows.filter((l) => l.kind === 'deposit' && l.user_id)) {
-    if (rows.some((l) => l.kind === 'refund' && l.user_id === d.user_id)) continue;
-    const sent = provider ? await provider.payout({ userId: d.user_id!, amount: Number(d.amount), currency: stake.currency, ref: `stake-refund:${stake.id}${d.user_id}` }) : { providerRef: 'pending-manual' };
-    await svc.from('pool_stake_ledger').insert({ stake_id: stake.id, user_id: d.user_id, kind: 'refund', amount: Number(d.amount), provider_ref: sent.providerRef });
-  }
-  await svc.from('pool_stakes').update({ status: 'refunded' }).eq('id', stake.id);
+  const out = await change(async () => {
+    const s = await stakeNow(svc, input.stakeId);
+    if (!s) throw new ActionError(404, 'Stake not found.');
+    const { stake } = s;
+    const rows = await ledger(svc, stake.id);
+    const again = rows.some((l) => l.kind === 'deposit' && l.user_id === input.userId);
+    const closed = stake.status === 'cancelled' || stake.status === 'refunded';
+    if (again) return { stake, state: stake.status, closed };
+    const deposit = { user_id: input.userId, kind: 'deposit' as const, amount: Number(stake.amount), provider_ref: input.providerRef, created_at: now.toISOString() };
+    // A payment that lands after the stake was called off goes straight back.
+    if (closed) {
+      await saveStake(svc, s, 'deposit_late', {}, [deposit, ...refundRows([...rows, deposit])]);
+      return { stake, state: 'refunded', closed };
+    }
+    const both = new Set([...rows.filter((l) => l.kind === 'deposit').map((l) => l.user_id), input.userId]).size >= 2;
+    await saveStake(svc, s, 'deposit', both ? { status: 'locked', locked_at: now.toISOString() } : { status: 'funding' }, [deposit]);
+    return { stake, state: both ? 'locked' : 'funding', closed };
+  });
+  if (out.closed) await sendOwed(svc, out.stake, deps);
+  return { state: out.state };
 }
 
 /** The match is called off (cancelled, declined) or the stake never locked in time: everything paid in goes back. */
 export async function refundStake(svc: SupabaseClient, matchId: string, deps: Deps = {}) {
-  const stake = await loadStakeForMatch(svc, matchId);
-  if (!stake || stake.status === 'settled' || stake.status === 'refunded') return { state: stake?.status ?? 'none' };
-  if (!(await ledger(svc, stake.id)).some((l) => l.kind === 'deposit')) {
-    await svc.from('pool_stakes').update({ status: 'cancelled' }).eq('id', stake.id);
-    return { state: 'cancelled' };
-  }
-  await refundAll(svc, stake, deps);
-  return { state: 'refunded' };
+  const found = await loadStakeForMatch(svc, matchId);
+  if (!found) return { state: 'none' };
+  const out = await change(async () => {
+    const s = (await stakeNow(svc, found.id))!;
+    if (s.stake.status === 'settled' || s.stake.status === 'refunded' || s.stake.status === 'cancelled') return s.stake;
+    const rows = await ledger(svc, s.stake.id);
+    const status = rows.some((l) => l.kind === 'deposit') ? ('refunded' as const) : ('cancelled' as const);
+    await saveStake(svc, s, 'refund', { status }, refundRows(rows));
+    return { ...s.stake, status };
+  });
+  await sendOwed(svc, out, deps);
+  return { state: out.status };
 }
 
 /**
  * The result is final: pay the winner the pot minus Chabuka's cut. Only a locked pot is paid out; a match without a
- * stake (or one not fully paid in) settles nothing and refunds whatever was paid.
+ * stake (or one not fully paid in) settles nothing and refunds whatever was paid. Safe to run again: what is owed is
+ * decided once, and only what has not gone out is sent.
  */
 export async function settleStake(svc: SupabaseClient, matchId: string, winnerUserId: string | null, deps: Deps = {}) {
-  const stake = await loadStakeForMatch(svc, matchId);
-  if (!stake) return { state: 'none' };
-  if (stake.status !== 'locked') return refundStake(svc, matchId, deps);
-  if (!winnerUserId) throw new ActionError(409, 'No winner to pay.');
-  const provider = deps.provider === undefined ? NO_PROVIDER : deps.provider;
-  const { payout, rake } = splitPot(Number(stake.amount), Number(stake.rake_pct));
-  const rows = await ledger(svc, stake.id);
-  if (!rows.some((l) => l.kind === 'payout')) {
-    const sent = provider ? await provider.payout({ userId: winnerUserId, amount: payout, currency: stake.currency, ref: `stake-win:${stake.id}` }) : { providerRef: 'pending-manual' };
-    await svc.from('pool_stake_ledger').insert({ stake_id: stake.id, user_id: winnerUserId, kind: 'payout', amount: payout, provider_ref: sent.providerRef });
-    if (rake > 0) await svc.from('pool_stake_ledger').insert({ stake_id: stake.id, user_id: null, kind: 'rake', amount: rake });
-  }
-  await svc.from('pool_stakes').update({ status: 'settled', settled_at: (deps.now ?? new Date()).toISOString() }).eq('id', stake.id);
-  await notifyUsers([winnerUserId], 'pool_stake_won', { matchId, amount: payout });
+  const found = await loadStakeForMatch(svc, matchId);
+  if (!found) return { state: 'none' };
+  const { payout, rake } = splitPot(Number(found.amount), Number(found.rake_pct));
+  const settled = await change(async () => {
+    const s = (await stakeNow(svc, found.id))!;
+    if (s.stake.status === 'settled') return true;
+    if (s.stake.status !== 'locked') return false;
+    if (!winnerUserId) throw new ActionError(409, 'No winner to pay.');
+    await saveStake(
+      svc,
+      s,
+      'settle',
+      { status: 'settled', settled_at: (deps.now ?? new Date()).toISOString() },
+      [{ user_id: winnerUserId, kind: 'payout', amount: payout }, ...(rake > 0 ? [{ user_id: null, kind: 'rake', amount: rake }] : [])],
+      [{ to: [winnerUserId], type: 'pool_stake_won', payload: { matchId, amount: payout } }],
+    );
+    return true;
+  });
+  if (!settled) return refundStake(svc, matchId, deps);
+  await sendOwed(svc, found, deps);
   return { state: 'settled', payout, rake };
 }
 

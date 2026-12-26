@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError, joinCircle, notifyUsers } from './actions.js';
+import { commit } from './lifecycle.js';
+import { notes } from './notes.js';
 import { ageOn, childProfilesAllowed, createChildAccount, isMinor } from './guardians.js';
 import { checkSquadChange } from './seasons.js';
 
@@ -321,14 +323,15 @@ export async function transferDirector(svc: SupabaseClient, userId: string, raw:
   if (input.toUserId === userId) throw new ActionError(400, 'Pick someone else on the staff.');
   if (!(await staffRole(svc, input.orgId, input.toUserId))) throw new ActionError(404, 'They are not on the staff yet. Invite them first.');
   if (await isMinor(svc, input.toUserId)) throw new ActionError(403, 'A director must be an adult.');
-  await svc.from('org_staff').update({ role: 'director' }).eq('org_id', input.orgId).eq('user_id', input.toUserId);
-  await svc.from('org_staff').update({ role: 'admin' }).eq('org_id', input.orgId).eq('user_id', userId);
   const org = await loadOrg(svc, input.orgId);
-  try {
-    await notifyUsers([input.toUserId], 'org_director', { orgId: input.orgId, title: org.name });
-  } catch {
-    // best effort
-  }
+  // Both roles change together: there is always exactly one person handing over and one taking over.
+  await commit(svc, {
+    event: { entity: 'organisations', entity_id: input.orgId, type: 'director', actor_id: userId, data: { ...notes(userId, [{ to: [input.toUserId], type: 'org_director', payload: { orgId: input.orgId, title: org.name } }]) } },
+    writes: [
+      { op: 'update', table: 'org_staff', where: { org_id: input.orgId, user_id: userId, role: 'director' }, set: { role: 'admin' }, expect: 1 },
+      { op: 'update', table: 'org_staff', where: { org_id: input.orgId, user_id: input.toUserId }, set: { role: 'director' }, expect: 1 },
+    ],
+  });
   return { transferred: true };
 }
 

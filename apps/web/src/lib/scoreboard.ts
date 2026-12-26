@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { reduceScoreboard } from '@chabuka/shared';
 import type {
+  BoardCare,
   RosterPlayer,
   ScoreboardConfig,
   ScoreboardEventInput,
@@ -32,6 +33,12 @@ export interface PublicBoard {
   endedAt: string | null;
   serverNow: number;
   title: string | null;
+  /** open: being scored. quiet: nobody has scored for hours. stopped: too old to carry on. closed: the game is settled. */
+  care: BoardCare;
+  closedReason: string | null;
+  lastEventAt: string | null;
+  /** The game's own final score, which is the truth however it was entered. */
+  result: { home: number; away: number; confirmed: boolean } | null;
 }
 
 export interface BoardRoster {
@@ -57,13 +64,18 @@ export interface ControlBundle extends BoardBundle {
   canManage: boolean;
   fixtureId: string | null;
   matchId: string | null;
+  /** The tournament a fixture belongs to, for its result page. */
+  competitionId: string | null;
+  /** A level score needs a winner on penalties. */
+  knockout: boolean;
   candidates: { userId: string; name: string }[];
   pickup: boolean;
 }
 
 export interface TargetInfo {
   canCreate: boolean;
-  board: { id: string; shareCode: string; status: PublicBoard['status']; isOfficial: boolean; canManage: boolean } | null;
+  board: { id: string; shareCode: string; status: PublicBoard['status']; isOfficial: boolean; canManage: boolean;
+    homeName: string; awayName: string; homeScore: number; awayScore: number; care: BoardCare; lastEventAt: string | null } | null;
 }
 
 export class ScoreboardApiError extends Error {
@@ -106,7 +118,7 @@ export const fetchControlBoard = async (token: string, id: string): Promise<Cont
     const view = await call<CourtView>('/api/court/view', 'GET', token);
     if (!view.board) throw new ScoreboardApiError(view.note ?? 'Nothing is on this court yet.', 409);
     // Whoever holds the court code is the scorekeeper for this one board.
-    return { ...view.board, isOfficial: true, isTimekeeper: false, timekeeper: null, canManage: false, fixtureId: null, matchId: null, candidates: [], pickup: false };
+    return { ...view.board, isOfficial: true, isTimekeeper: false, timekeeper: null, canManage: false, fixtureId: null, matchId: null, competitionId: null, knockout: view.board.knockout ?? false, candidates: [], pickup: false };
   }
   return call<ControlBundle>(`/api/scoreboards/${id}`, 'GET', token);
 };
@@ -134,15 +146,24 @@ export const postEventsCall = (token: string, id: string, events: ScoreboardEven
     error: { index: number; message: string } | null;
     status: PublicBoard['status'];
     score: { home: number; away: number };
+    care: BoardCare;
+    /** The game was already settled: these taps are kept as history and change nothing. */
+    late?: { result: { home: number; away: number } | null };
   }>(isCourtToken(token) ? '/api/court/events' : `/api/scoreboards/${id}/events`, 'POST', token, { events });
 export const undoCall = (token: string, id: string) =>
   call<{ voidedSeq: number | null; status: PublicBoard['status'] }>(isCourtToken(token) ? '/api/court/undo' : `/api/scoreboards/${id}/undo`, 'POST', token, {});
-export const finishCall = (token: string, id: string, mvpPlayerId?: string) =>
+/** Pick a game up again after a long break. */
+export const continueCall = (token: string, id: string) => call<{ status: PublicBoard['status']; care: BoardCare }>(`/api/scoreboards/${id}/continue`, 'POST', token, {});
+
+/** "Sat 20 Dec, 14:05": when somebody last scored. */
+export const lastTouched = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+export const finishCall = (token: string, id: string, opts: { mvpPlayerId?: string; winnerSide?: 'home' | 'away' } = {}) =>
   call<{ homeScore: number; awayScore: number }>(
     isCourtToken(token) ? '/api/court/finish' : `/api/scoreboards/${id}/finish`,
     'POST',
     token,
-    mvpPlayerId && !isCourtToken(token) ? { mvpPlayerId } : {},
+    isCourtToken(token) ? { winnerSide: opts.winnerSide } : opts,
   );
 
 // --- Scoring at a court with a code (no account) ------------------------------------
@@ -165,7 +186,7 @@ export interface CourtMatchInfo {
 export interface CourtView {
   court: CourtInfo;
   match: CourtMatchInfo | null;
-  board: (BoardBundle & { id: string }) | null;
+  board: (BoardBundle & { id: string; knockout?: boolean }) | null;
   /** A team match of individual games: scored one game at a time. */
   tie?: TieView | null;
   note: string | null;

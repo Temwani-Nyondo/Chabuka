@@ -3,6 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { SPONSOR_TIERS } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
+import { change, commit } from './lifecycle.js';
+import { notes } from './notes.js';
 import { putOnSale, requireCompetitionAdmin, saleDate } from './billing.js';
 
 // Sponsorship (Chabuka for Organisations, phase 4). The organiser offers packages; a company picks one on the public
@@ -18,7 +20,7 @@ export const sponsorRef = (orderId: string) => `sponsor:${orderId}`;
 async function loadComp(svc: SupabaseClient, id: string): Promise<Comp> {
   const { data } = await svc
     .from('competitions')
-    .select('id,name,kind,status,organiser_id,season_id,org_id,starts_on,area,location,banner_url,visibility,sponsor_sale_id,sponsor_checkout_url,sponsor_event_id')
+    .select('id,name,kind,status,organiser_id,season_id,org_id,league_id,starts_on,area,location,banner_url,visibility,sponsor_sale_id,sponsor_checkout_url,sponsor_event_id')
     .eq('id', id)
     .maybeSingle();
   if (!data) throw new ActionError(404, 'Competition not found.');
@@ -165,6 +167,7 @@ export async function requestSponsorship(svc: SupabaseClient, raw: unknown) {
 
 // --- paid: on WaitApp, or confirmed by the organiser ---------------------------------------------------------------
 async function publish(svc: SupabaseClient, orderId: string, via: 'waitapp' | 'offline', pay: { paymentId?: string; amount?: number | null; currency?: string | null }) {
+  return change(async () => {
   const { data } = await svc.from('competition_sponsor_orders').select('*').eq('id', orderId).maybeSingle();
   const o = data as { id: string; competition_id: string; package_id: string; company: string; logo_url: string | null; website: string | null; status: string; sponsor_id: string | null } | null;
   if (!o) throw new ActionError(404, 'Order not found.');
@@ -172,22 +175,43 @@ async function publish(svc: SupabaseClient, orderId: string, via: 'waitapp' | 'o
   const { data: p } = await svc.from('competition_sponsor_packages').select('tier').eq('id', o.package_id).maybeSingle();
   const tier = (p as { tier?: string } | null)?.tier ?? 'supporter';
   const { data: existing } = await svc.from('competition_sponsors').select('id').eq('competition_id', o.competition_id);
-  const sponsorId = crypto.randomUUID();
-  await svc.from('competition_sponsors').insert({ id: sponsorId, competition_id: o.competition_id, name: o.company, logo_url: o.logo_url, url: o.website, tier, sort: ((existing ?? []) as unknown[]).length, created_at: new Date().toISOString() });
-  await svc
-    .from('competition_sponsor_orders')
-    .update({ status: 'paid', paid_via: via, payment_id: pay.paymentId ?? null, amount: pay.amount ?? null, currency: pay.currency ?? null, sponsor_id: sponsorId, paid_at: new Date().toISOString() })
-    .eq('id', o.id);
   const { data: comp } = await svc.from('competitions').select('organiser_id,name').eq('id', o.competition_id).maybeSingle();
   const cc = comp as { organiser_id: string; name: string } | null;
-  if (cc) {
-    try {
-      await notifyUsers([cc.organiser_id], 'sponsor_paid', { competitionId: o.competition_id, name: cc.name, company: o.company });
-    } catch {
-      // best effort
-    }
-  }
+  const sponsorId = crypto.randomUUID();
+  const at = new Date().toISOString();
+  // The logo goes up and the order is marked paid together.
+  await commit(svc, {
+    event: {
+      entity: 'competitions',
+      entity_id: o.competition_id,
+      type: 'sponsor_paid',
+      data: { orderId: o.id, ...notes(null, [cc && { to: [cc.organiser_id], type: 'sponsor_paid', payload: { competitionId: o.competition_id, name: cc.name, company: o.company } }]) },
+    },
+    writes: [
+      {
+        op: 'update',
+        table: 'competition_sponsor_orders',
+        where: { id: o.id, status: o.status },
+        set: { status: 'paid', paid_via: via, payment_id: pay.paymentId ?? null, amount: pay.amount ?? null, currency: pay.currency ?? null, sponsor_id: sponsorId, paid_at: at },
+        expect: 1,
+      },
+      { op: 'insert', table: 'competition_sponsors', row: { id: sponsorId, competition_id: o.competition_id, name: o.company, logo_url: o.logo_url, url: o.website, tier, sort: ((existing ?? []) as unknown[]).length, created_at: at } },
+    ],
+  });
   return { handled: true as const };
+  });
+}
+
+/** The logo comes down and the order is closed together. */
+async function takeDown(svc: SupabaseClient, competitionId: string, o: { id: string; status: string; sponsor_id: string | null }, actorId: string | null) {
+  if (o.status === 'cancelled') return;
+  await commit(svc, {
+    event: { entity: 'competitions', entity_id: competitionId, type: 'sponsor_cancelled', actor_id: actorId, data: { orderId: o.id } },
+    writes: [
+      { op: 'update', table: 'competition_sponsor_orders', where: { id: o.id, status: o.status }, set: { status: 'cancelled', sponsor_id: null }, expect: 1 },
+      ...(o.sponsor_id ? [{ op: 'delete' as const, table: 'competition_sponsors', where: { id: o.sponsor_id } }] : []),
+    ],
+  });
 }
 
 /** WaitApp says a sponsorship was paid (ref "sponsor:<orderId>"). The order must belong to that WaitApp event. */
@@ -211,8 +235,7 @@ export async function sponsorTicketsRefunded(svc: SupabaseClient, competitionId:
   const { data } = await svc.from('competition_sponsor_orders').select('id,payment_id,sponsor_id,status').eq('competition_id', competitionId);
   for (const o of (data ?? []) as { id: string; payment_id: string | null; sponsor_id: string | null; status: string }[]) {
     if (o.status === 'paid' && o.payment_id && paymentIds.includes(o.payment_id)) {
-      if (o.sponsor_id) await svc.from('competition_sponsors').delete().eq('id', o.sponsor_id);
-      await svc.from('competition_sponsor_orders').update({ status: 'cancelled', sponsor_id: null }).eq('id', o.id);
+      await takeDown(svc, competitionId, o, null);
     }
   }
   return { handled: true as const };
@@ -227,8 +250,7 @@ export async function decideOrder(svc: SupabaseClient, userId: string, raw: unkn
   const o = data as { id: string; competition_id: string; status: string; sponsor_id: string | null } | null;
   if (!o || o.competition_id !== c.id) throw new ActionError(404, 'Order not found.');
   if (input.decision === 'paid') return publish(svc, o.id, 'offline', { amount: input.amount ?? null });
-  if (o.sponsor_id) await svc.from('competition_sponsors').delete().eq('id', o.sponsor_id);
-  await svc.from('competition_sponsor_orders').update({ status: 'cancelled', sponsor_id: null }).eq('id', o.id);
+  await takeDown(svc, c.id, o, userId);
   return { handled: true as const };
 }
 

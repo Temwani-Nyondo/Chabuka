@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, Check, Inbox, Settings2, Sun, TrendingUp, X } from 'lucide-react';
@@ -10,6 +11,7 @@ import { fetchCalendar, fetchRequests, fetchStats, fetchToday, longDay } from '.
 import type { CalBooking, CalendarView, RequestCard, VenueStats } from '../lib/venueBooking';
 import VenueCalendar, { CalendarLegend } from '../components/VenueCalendar';
 import { ClosuresCard, HoursCard, SpacesCard, StaffCard, WaitAppCard } from '../components/VenueSetup';
+import { slotLength } from '../components/venue/SlotTypesEditor';
 import VenueEditor from '../components/VenueEditor';
 import { GolfCoursesCard } from '../components/golf/CourseEditor';
 import { Badge, Button, Card, EmptyState, ErrorNote, ListRow, Meter, PageHeader, Section, Segmented, Sheet, Skeleton, StatTile } from '../components/ui';
@@ -55,6 +57,7 @@ export default function VenueManagePage() {
   useEffect(() => {
     void load();
   }, [load]);
+  useDataChanged(load);
 
   const act = useCallback(
     async (fn: () => Promise<unknown>, ok: string) => {
@@ -193,9 +196,13 @@ function CalendarTab({
   );
 }
 
+const PURPOSE = { team: 'team booking', open: 'open game', private: 'private' } as const;
+
 function bookingLine(b: CalBooking, teams: Record<string, string>): string {
   return [
     `${venueTime(b.startsAt)} to ${venueTime(b.endsAt)}`,
+    b.sessionName || null,
+    b.purpose ? PURPOSE[b.purpose] : null,
     b.unitNo ? `unit ${b.unitNo}` : null,
     b.teamId && teams[b.teamId] ? teams[b.teamId] : null,
     b.source === 'walk_in' ? 'walk-in' : b.source === 'waitapp' ? 'booked on WaitApp' : null,
@@ -231,6 +238,9 @@ function CellSheet({
   const [guest, setGuest] = useState('');
   const [phone, setPhone] = useState('');
   const [hours, setHours] = useState(1);
+  // Slot-type spaces: the venue picks what and when; the type sets the length and price.
+  const [sessionId, setSessionId] = useState(space.sessions?.[0]?.id ?? '');
+  const [startAt, setStartAt] = useState(cell.start);
   const canBook = cell.state !== 'past' && cell.state !== 'closed' && cell.booked < cell.units;
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     if (await act(fn, ok)) onClose();
@@ -319,15 +329,32 @@ function CellSheet({
             <Field label="Phone (optional)">
               <input className={fieldCls} value={phone} maxLength={30} inputMode="tel" onChange={(e) => setPhone(e.target.value)} />
             </Field>
-            <Field label="Hours">
-              <select className={fieldCls} value={hours} onChange={(e) => setHours(Number(e.target.value))}>
-                {[1, 2, 3, 4].map((h) => (
-                  <option key={h} value={h}>
-                    {h} hour{h === 1 ? '' : 's'}
-                  </option>
-                ))}
-              </select>
-            </Field>
+            {space.sessions?.length ? (
+              <div className="grid grid-cols-[1fr_110px] gap-3">
+                <Field label="What">
+                  <select className={fieldCls} value={sessionId} onChange={(e) => setSessionId(e.target.value)}>
+                    {space.sessions.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({slotLength(t.minutes)}{t.price ? `, ${formatMoney(t.price, space.currency ?? 'ZMW')}` : ''})
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Starts">
+                  <input type="time" step={900} className={fieldCls} value={startAt} onChange={(e) => setStartAt(e.target.value)} />
+                </Field>
+              </div>
+            ) : (
+              <Field label="Hours">
+                <select className={fieldCls} value={hours} onChange={(e) => setHours(Number(e.target.value))}>
+                  {[1, 2, 3, 4].map((h) => (
+                    <option key={h} value={h}>
+                      {h} hour{h === 1 ? '' : 's'}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
             <Button
               variant="primary"
               block
@@ -337,7 +364,7 @@ function CellSheet({
                   () =>
                     runAction(
                       'walk_in_booking',
-                      { venueId, spaceId, date, startTime: cell.start, hours, guestName: guest.trim(), ...(phone.trim() ? { guestPhone: phone.trim() } : {}) },
+                      { venueId, spaceId, date, ...(space.sessions?.length ? { startTime: startAt, sessionId } : { startTime: cell.start, hours }), guestName: guest.trim(), ...(phone.trim() ? { guestPhone: phone.trim() } : {}) },
                       token,
                     ),
                   'Booked.',
@@ -387,10 +414,11 @@ function RequestsTab({
                   {r.team ? <span className="font-semibold text-muted"> for {r.team}</span> : null}
                 </p>
                 <p className="m-0 text-[14px]">
-                  {r.spaceName} · {block ? `${day}s` : longDay(r.dates[0]!)} {r.start} to {r.end}
+                  {r.spaceName}{r.sessionName ? `, ${r.sessionName}` : ''} · {block ? `${day}s` : longDay(r.dates[0]!)} {r.start} to {r.end}
                   {block ? ` · ${r.dates.length} weeks` : ''}
                 </p>
               </div>
+              {r.purpose ? <Badge tone={r.purpose === 'open' ? 'hl' : 'brand'}>{PURPOSE[r.purpose]}</Badge> : null}
               {r.source === 'waitapp' ? <Badge tone="muted">From WaitApp</Badge> : null}
             </div>
             {block ? <p className="m-0 text-[13px] text-muted">{r.dates.map((d) => longDay(d)).join(', ')}</p> : null}
@@ -433,6 +461,7 @@ function TodayTab({ venueId, token, act }: { venueId: string; token: string; act
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not load today's bookings."));
   }, [token, venueId]);
   useEffect(load, [load]);
+  useDataChanged(load);
   if (error) return <ErrorNote>{error}</ErrorNote>;
   if (!data) return <Skeleton className="h-40" />;
   const spaceName = new Map(data.spaces.map((s) => [s.id, s.name]));

@@ -3,6 +3,7 @@ import { useAuth } from '../auth/AuthContext';
 import { askGafferStream, transcribeVoiceNote } from '../lib/api';
 import { useLiveConversation } from '../lib/liveVoice';
 import { blobToDataUrl, recordingToWav } from '../lib/voice';
+import { hush } from '../native/speech';
 import { ChatComposer, ChatThread, GafferAvatar, GafferHeader, VoiceOrb, streamSink } from '../components/gaffer/gaffer';
 import type { GafferMessage } from '../components/gaffer/gaffer';
 
@@ -296,7 +297,7 @@ export default function GafferPage({ onClose }: { onClose?: () => void }) {
   const clearChat = () => {
     abortRef.current?.abort();
     if (live.active) live.stop();
-    window.speechSynthesis?.cancel();
+    hush();
     if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop();
     setMessages([]);
     setError(null);

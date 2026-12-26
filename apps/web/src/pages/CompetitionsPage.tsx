@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useDataChanged } from '../lib/dataChanged';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Plus, Trophy } from 'lucide-react';
 import { CATEGORY_LABELS, COMPETITION_CATEGORIES, competitionStatusLabel, formatLabel } from '@chabuka/shared';
@@ -26,7 +27,7 @@ export default function CompetitionsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const reload = useCallback(() => {
     if (!user) return;
     void Promise.all([
       fetchCompetitions(),
@@ -43,6 +44,8 @@ export default function CompetitionsPage() {
       .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load competitions.'))
       .finally(() => setLoading(false));
   }, [user]);
+  useEffect(reload, [reload]);
+  useDataChanged(reload);
 
   // Your next matches: ones your teams are in, with both sides known, soonest first.
   useEffect(() => {

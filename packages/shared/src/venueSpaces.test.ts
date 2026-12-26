@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   addClosureSchema,
+  dayLoad,
+  daySlots,
+  fromPrice,
+  openSlots,
+  openStatus,
+  slotTypeSchema,
   closuresAsBookings,
   computeSpaceSlots,
   firstFreeUnit,
@@ -12,6 +18,7 @@ import {
   venueTime,
   venueYmd,
   weeklyDates,
+  type SlotType,
 } from './venueSpaces';
 
 // Same cases as WaitApp's lib/utils/spaceSlots.test.ts, so both apps offer the same times.
@@ -149,5 +156,93 @@ describe('inputs and price', () => {
     expect(priceLine({ hourly_price: null }, 1, false)).toBe('Free');
     expect(priceLine({ hourly_price: 300, currency: 'ZMW' }, 2, false)).toBe('ZMW 600, pay at the venue');
     expect(priceLine({ hourly_price: 300, currency: 'ZMW' }, 1, true)).toBe('ZMW 300, paid through WaitApp');
+  });
+});
+
+// Slot types: the same cases as WaitApp's lib/utils/slotTypes.test.ts.
+const type = (over: Partial<SlotType>): SlotType => ({ id: 'a', name: 'Game', minutes: 60, price: 300, days: ['thu'], from: '08:00', to: '12:00', everyMin: 60, ...over });
+const taken = (unitId: string, from: string, to: string) => ({ unitId, startsAt: venueInstant(DATE, from).toISOString(), endsAt: venueInstant(DATE, to).toISOString() });
+const show = (slots: ReturnType<typeof daySlots>) => slots.map((s) => `${s.start}-${s.end} ${s.sessionId} ${s.state}`);
+
+describe('slot types', () => {
+  const base = { date: DATE, window: win, unitIds: ['1'], bookings: [], now: BEFORE };
+
+  it('runs back to back, or on the venue\'s grid, and never past closing', () => {
+    expect(show(daySlots({ ...base, types: [type({ minutes: 90, everyMin: 0, to: '24:00' })] }))).toEqual(['08:00-09:30 a free', '09:30-11:00 a free']);
+    expect(daySlots({ ...base, types: [type({ minutes: 90, everyMin: 30 })] }).map((s) => s.start)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00', '10:30']);
+  });
+
+  it('only runs on its days and inside opening hours', () => {
+    expect(daySlots({ ...base, types: [type({ days: ['fri'] })] })).toEqual([]);
+    expect(daySlots({ ...base, types: [type({ from: '06:00', to: '10:00' })] }).map((s) => s.start)).toEqual(['08:00', '09:00']);
+    expect(daySlots({ ...base, window: null, types: [type({})] })).toEqual([]);
+  });
+
+  it('lets two types share the time: booking one takes it from the other', () => {
+    const types = [type({ id: 'h' }), type({ id: 'n', minutes: 90, everyMin: 0 })];
+    const slots = daySlots({ ...base, types, bookings: [taken('1', '09:00', '10:00')] });
+    expect(show(slots)).toEqual([
+      '08:00-09:00 h free',
+      '08:00-09:30 n booked',
+      '09:00-10:00 h booked',
+      '09:30-11:00 n booked',
+      '10:00-11:00 h free',
+      '11:00-12:00 h free',
+    ]);
+  });
+
+  it('counts units, and says when one is left', () => {
+    const [first, second] = daySlots({ ...base, unitIds: ['1', '2'], types: [type({})], bookings: [taken('1', '08:00', '09:00')] });
+    expect([first!.state, first!.unitsFree, second!.state, second!.unitsFree]).toEqual(['last', 1, 'free', 2]);
+  });
+
+  it('marks closed, past, too soon and too far ahead', () => {
+    const closures = [{ startsAt: venueInstant(DATE, '10:00').toISOString(), endsAt: venueInstant(DATE, '11:00').toISOString(), reason: 'Maintenance' }];
+    const slots = daySlots({ ...base, types: [type({})], closures, now: venueInstant(DATE, '08:30'), minNoticeMin: 60 });
+    expect(slots.map((s) => s.state)).toEqual(['past', 'soon', 'closed', 'free']);
+    expect(slots[2]!.reason).toBe('Maintenance');
+    expect(daySlots({ ...base, types: [type({})], maxDaysAhead: 0 }).every((s) => s.state === 'far')).toBe(true);
+    expect(daySlots({ ...base, types: [type({})], maxDaysAhead: 1 }).every((s) => s.state === 'free')).toBe(true);
+  });
+
+  it('offers only what can be booked, with the slot\'s own price and length', () => {
+    const open = openSlots(daySlots({ ...base, types: [type({ minutes: 120, everyMin: 0 })], bookings: [taken('1', '08:00', '09:00')] }));
+    expect(open).toEqual([{ start: '10:00', startsAt: venueInstant(DATE, '10:00').toISOString(), end: '12:00', maxHours: 0, unitsFree: 1, sessionId: 'a', name: 'Game', minutes: 120, price: 300 }]);
+  });
+
+  it('says how free a day is', () => {
+    const day = (bookings: ReturnType<typeof taken>[]) => dayLoad(daySlots({ ...base, types: [type({})], bookings }));
+    expect(day([])).toBe('plenty');
+    expect(day([taken('1', '08:00', '10:00')])).toBe('some');
+    expect(day([taken('1', '08:00', '11:00')])).toBe('almost');
+    expect(day([taken('1', '08:00', '12:00')])).toBe('full');
+    expect(dayLoad([])).toBe('closed');
+    expect(dayLoad(daySlots({ ...base, types: [type({})], now: venueInstant(DATE, '13:00') }))).toBe('past');
+  });
+
+  it('refuses hours too short for one slot', () => {
+    expect(slotTypeSchema.safeParse(type({ minutes: 120, from: '10:00', to: '11:00' })).success).toBe(false);
+    expect(slotTypeSchema.safeParse(type({ from: '23:00', to: '00:00' })).success).toBe(true);
+  });
+
+  it('shows the cheapest price', () => {
+    expect(fromPrice({ sessions: [type({ price: 500 }), type({ id: 'b', price: 300 })] })).toBe(300);
+    expect(fromPrice({ sessions: [type({ price: null })], hourly_price: 100 })).toBeNull();
+    expect(fromPrice({ hourly_price: 250, sessions: [] })).toBe(250);
+  });
+});
+
+describe('openStatus', () => {
+  const hours = { thu: { open: '08:00', close: '22:00' }, fri: { open: '09:00', close: '00:00' } };
+  it('says open until closing, or when it next opens', () => {
+    expect(openStatus(hours, [], venueInstant(DATE, '10:00'))).toEqual({ open: true, always: false, closesAt: '22:00', next: null });
+    expect(openStatus(hours, [], venueInstant(DATE, '07:00')).next).toEqual({ ymd: DATE, time: '08:00' });
+    expect(openStatus(hours, [], venueInstant(DATE, '22:30')).next).toEqual({ ymd: '2026-11-20', time: '09:00' });
+    expect(openStatus({}, [], BEFORE)).toMatchObject({ open: true, always: true });
+  });
+  it('respects a venue-wide closure but not one space\'s', () => {
+    const closure = { space_id: null, starts_at: venueInstant(DATE, '08:00').toISOString(), ends_at: venueInstant(DATE, '12:00').toISOString() };
+    expect(openStatus(hours, [closure], venueInstant(DATE, '10:00')).next).toEqual({ ymd: DATE, time: '12:00' });
+    expect(openStatus(hours, [{ ...closure, space_id: 's' }], venueInstant(DATE, '10:00')).open).toBe(true);
   });
 });

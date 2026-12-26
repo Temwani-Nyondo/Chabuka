@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import * as o from './orgs.js';
 import * as a from './adminTools.js';
@@ -49,7 +49,7 @@ function world() {
   };
   for (const u of [DIRECTOR, COACH, PARENT, STRANGER, ADMIN, ADMIN2]) t['profiles']!.set(u, { id: u, account_kind: 'adult', birth_year: 1985 });
   t['sports']!.set(SPORT, { id: SPORT, name: 'netball' });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 afterEach(() => {

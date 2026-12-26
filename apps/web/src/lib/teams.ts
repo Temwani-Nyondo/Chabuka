@@ -283,7 +283,8 @@ export async function fetchOpenChallenges(userId: string): Promise<ChallengeList
     team: teamById.get(challenge.team_id) ?? null,
     opponent: challenge.opponent_team_id ? (teamById.get(challenge.opponent_team_id) ?? null) : null,
     sport: sportById.get(challenge.sport_id) ?? null,
-    myCaptainTeamIds,
+    // A challenge sent to one team is only that team's (or the poster's) to act on.
+    myCaptainTeamIds: challenge.target_team_id ? myCaptainTeamIds.filter((id) => id === challenge.target_team_id || id === challenge.team_id) : myCaptainTeamIds,
     myTeamIds,
   }));
 }

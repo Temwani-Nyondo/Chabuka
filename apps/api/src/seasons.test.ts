@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 vi.mock('./actions.js', async (importOriginal) => {
@@ -61,7 +61,7 @@ function world() {
   const squad = (team: string, ids: string[]) => ids.forEach((k) => t['team_members']!.set(`${team}:${k}`, { team_id: team, user_id: k, role: 'player' }));
   const comp = (rules: Record<string, unknown> | null, over: Record<string, unknown> = {}) =>
     t['competitions']!.set(COMP, { id: COMP, name: 'East U12 Girls', organiser_id: DIRECTOR, season_id: SEASON, zone_id: ZONE_EAST, rules, status: 'registration', ...over });
-  return { t, svc: client as never, squad, comp };
+  return { t, svc: withRpc(client) as never, squad, comp };
 }
 
 describe('organiser rules', () => {

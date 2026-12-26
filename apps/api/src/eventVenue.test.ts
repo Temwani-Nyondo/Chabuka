@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { ActionError } from './actions.js';
 
@@ -27,7 +27,7 @@ function world() {
   const t: Record<string, Map<string, Row>> = { competitions: new Map(), org_staff: new Map(), bookings: new Map(), waitapp_bookings: new Map() };
   const client = { from: (table: string) => new FakeQuery(t[table]!, (x) => String(x['id'])) };
   t['competitions']!.set(COMP, { id: COMP, name: 'Testing Day Cup', organiser_id: ORGANISER, org_id: null, venue_id: null });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 describe('booking the venue for the event', () => {

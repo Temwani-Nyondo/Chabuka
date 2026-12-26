@@ -22,10 +22,17 @@ import {
   updatePoolSettingsSchema,
 } from '@chabuka/shared';
 import type { DrawFormat, DrawTarget, PoolSettings } from '@chabuka/shared';
-import { advanceMoves, correctionBlockedBy, decidesEvent, planRows } from './drawStore.js';
+import { POOL_PLACES, movePlaces } from './drawPlaces.js';
+import type { PlaceRow } from './drawPlaces.js';
+import { decidesEvent, planRows } from './drawStore.js';
 import { ActionError, notifyUsers } from './actions.js';
 import { detailColumns } from './competitions.js';
 import { courtLabels } from './courts.js';
+import { boardInUse, moveGame } from './games.js';
+import type { GameBoard } from './games.js';
+import { DbError, StaleError, applyChange, change, commit, follows, versionOf } from './lifecycle.js';
+import { ENTRY_TRIES, cancelEntry, entriesRefunded, entryPaid, saveEntry } from './entries.js';
+import type { Check, Json, LifecycleEvent, Write } from './lifecycle.js';
 import { isMinor } from './guardians.js';
 import { refundStake, settleStake } from './stakes.js';
 import { waitappCall } from './waitapp.js';
@@ -228,6 +235,8 @@ export async function enterPool(svc: SupabaseClient, userId: string | null, raw:
   if (!parsed.success) throw new ActionError(400, parsed.error.issues[0]?.message ?? 'Check the entry.');
   const input = parsed.data;
   const now = deps.now ?? new Date();
+  return change(async () => {
+  const version = await versionOf(svc, 'competitions', input.competitionId);
   const g = await loadPool(svc, input.competitionId);
   const s = g.pool_settings;
   if (g.status !== 'registration') throw new ActionError(409, 'Entries for this tournament are closed.');
@@ -244,7 +253,8 @@ export async function enterPool(svc: SupabaseClient, userId: string | null, raw:
   }
   const id = crypto.randomUUID();
   const free = s.entryFee <= 0;
-  const { error } = await svc.from('pool_entries').insert({
+  if (!free && !g.waitapp_checkout_url) throw new ActionError(409, 'Paid entry for this tournament is not open yet. Check back soon.');
+  const row = {
     id,
     competition_id: g.id,
     user_id: userId,
@@ -254,38 +264,36 @@ export async function enterPool(svc: SupabaseClient, userId: string | null, raw:
     status: free ? 'confirmed' : 'pending_payment',
     ticket_ids: [],
     created_at: now.toISOString(),
-  });
-  if (error) throw new ActionError(500, 'Could not save the entry.');
-  if (free) {
-    await notifyUsers([userId], 'pool_entry_confirmed', { competitionId: g.id, title: g.name, player: input.playerName });
-    return { state: 'confirmed', entryId: id, checkoutUrl: null };
-  }
-  if (!g.waitapp_checkout_url) {
-    await svc.from('pool_entries').update({ status: 'cancelled' }).eq('id', id);
-    throw new ActionError(409, 'Paid entry for this tournament is not open yet. Check back soon.');
-  }
-  const sep = g.waitapp_checkout_url.includes('?') ? '&' : '?';
+  };
+  await saveEntry(svc, 'pool_entries', { id: g.id, version }, userId, row, free ? { told: [{ to: [userId], type: 'pool_entry_confirmed', payload: { competitionId: g.id, title: g.name, player: input.playerName } }] } : {});
+  if (free) return { state: 'confirmed', entryId: id, checkoutUrl: null };
+  const sep = g.waitapp_checkout_url!.includes('?') ? '&' : '?';
   return {
     state: 'pending_payment',
     entryId: id,
     checkoutUrl: `${g.waitapp_checkout_url}${sep}cref=${encodeURIComponent(`pool:${id}`)}&qty=1`,
     holdMinutes: PENDING_HOLD_MS / 60_000,
   };
+  }, ENTRY_TRIES);
 }
 
 /** ticket.issued with ref "pool:<entryId>": the entry is paid. Idempotent on the payment id. */
 export async function confirmPoolFromTicket(svc: SupabaseClient, t: { eventId: string; paymentId: string; ticketIds: string[]; ref: string }): Promise<{ handled: boolean }> {
   const entryId = /^pool:([0-9a-f-]{36})$/i.exec(t.ref)?.[1];
   if (!entryId) return { handled: false };
-  const { data } = await svc.from('pool_entries').select('*').eq('id', entryId).maybeSingle();
-  const entry = data as EntryRow | null;
-  if (!entry) return { handled: false };
-  const g = await loadPool(svc, entry.competition_id);
-  if (g.waitapp_event_id !== t.eventId) throw new ActionError(400, 'That payment is for another event.');
-  if (entry.paid_ref === t.paymentId || entry.status === 'refunded') return { handled: true };
-  await svc.from('pool_entries').update({ paid_ref: t.paymentId, ticket_ids: t.ticketIds, status: 'confirmed' }).eq('id', entry.id);
-  await notifyUsers([entry.user_id], 'pool_entry_confirmed', { competitionId: g.id, title: g.name, player: entry.player_name });
-  return { handled: true };
+  return entryPaid<EntryRow>(
+    svc,
+    'pool_entries',
+    entryId,
+    t,
+    (e) => e.player_name,
+    async (e) => {
+      const g = await loadPool(svc, e.competition_id);
+      if (g.waitapp_event_id !== t.eventId) throw new ActionError(400, 'That payment is for another event.');
+      return g;
+    },
+    async (entry, g) => ({ told: [{ to: [entry.user_id], type: 'pool_entry_confirmed', payload: { competitionId: g.id, title: g.name, player: entry.player_name } }] }),
+  );
 }
 
 export async function poolEventForEvent(svc: SupabaseClient, eventId: string): Promise<PoolRow | null> {
@@ -296,27 +304,19 @@ export async function poolEventForEvent(svc: SupabaseClient, eventId: string): P
 
 export async function poolTicketsRefunded(svc: SupabaseClient, g: PoolRow, ticketIds: string[]) {
   const hit = (await entriesOf(svc, g.id)).filter((e) => (e.ticket_ids ?? []).some((t) => ticketIds.includes(t)) && e.status !== 'refunded');
-  for (const e of hit) {
-    await svc.from('pool_entries').update({ status: 'refunded' }).eq('id', e.id);
-    await notifyUsers([e.user_id], 'pool_entry_refunded', { competitionId: g.id, title: g.name, player: e.player_name });
-  }
-  return { handled: true };
+  return entriesRefunded(svc, 'pool_entries', hit, 'pool_entry_refunded', (e) => ({ competitionId: g.id, title: g.name, player: e.player_name }));
 }
 
 export async function cancelPoolEntry(svc: SupabaseClient, userId: string, raw: unknown) {
   const { entryId } = poolEntryIdSchema.parse(raw);
-  const { data } = await svc.from('pool_entries').select('*').eq('id', entryId).maybeSingle();
-  const entry = data as EntryRow | null;
-  if (!entry) throw new ActionError(404, 'Entry not found.');
-  const g = await loadPool(svc, entry.competition_id);
-  const organiser = g.organiser_id === userId;
-  if (entry.user_id !== userId && !organiser) throw new ActionError(403, 'Only the player who entered or the organiser can cancel.');
-  if (entry.status === 'cancelled' || entry.status === 'refunded') return { state: entry.status };
-  if (g.status !== 'registration') throw new ActionError(409, 'The draw is made. Ask the organiser.');
-  if (entry.paid_ref && !organiser) throw new ActionError(409, 'This entry is paid. Ask the organiser: refunds are handled on WaitApp under their policy.');
-  await svc.from('pool_entries').update({ status: 'cancelled' }).eq('id', entry.id);
-  if (organiser && entry.user_id !== userId) await notifyUsers([entry.user_id], 'pool_entry_cancelled', { competitionId: g.id, title: g.name, player: entry.player_name });
-  return { state: 'cancelled' };
+  return cancelEntry<EntryRow>(svc, 'pool_entries', userId, entryId, () => new ActionError(404, 'Entry not found.'), async (entry) => {
+    const g = await loadPool(svc, entry.competition_id);
+    const organiser = g.organiser_id === userId;
+    if (entry.user_id !== userId && !organiser) throw new ActionError(403, 'Only the player who entered or the organiser can cancel.');
+    if (g.status !== 'registration' && entry.status !== 'cancelled' && entry.status !== 'refunded') throw new ActionError(409, 'The draw is made. Ask the organiser.');
+    if (entry.paid_ref && !organiser && entry.status === 'confirmed') throw new ActionError(409, 'This entry is paid. Ask the organiser: refunds are handled on WaitApp under their policy.');
+    return { told: organiser ? { to: [entry.user_id], type: 'pool_entry_cancelled', payload: { competitionId: g.id, title: g.name, player: entry.player_name } } : null };
+  });
 }
 
 /** For WaitApp's entry form (entering from Discover without leaving WaitApp). */
@@ -381,9 +381,8 @@ function matchRow(g: PoolRow & { pool_settings: PoolSettings }, m: Partial<Match
  * The whole draw from seeds, from the shared plan: every match exists from the start with its number, bracket and where
  * its winner and loser go, so "Loser to #13" is always true and the deciding match ends the event.
  */
-async function insertKnockout(svc: SupabaseClient, g: PoolRow & { pool_settings: PoolSettings }, seeds: string[], format: DrawFormat) {
-  const s = g.pool_settings;
-  const rows = planRows({ format, thirdPlace: s.thirdPlace, untilLast: s.secondChanceUntil }, seeds).map((p) =>
+const knockoutRows = (g: PoolRow & { pool_settings: PoolSettings }, seeds: string[], format: DrawFormat): Record<string, unknown>[] =>
+  planRows({ format, thirdPlace: g.pool_settings.thirdPlace, untilLast: g.pool_settings.secondChanceUntil }, seeds).map((p) =>
     matchRow(g, {
       stage: 'knockout',
       round: p.round,
@@ -397,11 +396,8 @@ async function insertKnockout(svc: SupabaseClient, g: PoolRow & { pool_settings:
       entry_b: p.b,
     }),
   );
-  if (rows.length) {
-    const { error } = await svc.from('pool_matches').insert(rows);
-    if (error) throw new ActionError(500, 'Could not save the draw.');
-  }
-}
+const seedWrites = (order: string[]): Write[] => order.map((id, i) => ({ op: 'update', table: 'pool_entries', where: { id }, set: { seed: i + 1 } }));
+const versionIn = (g: PoolRow) => (g['version'] as number | undefined) ?? null;
 
 /** The draw the organiser would get now, without saving it. Random draws are made again on confirm. */
 export async function previewPoolDraw(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -428,65 +424,92 @@ export async function setPoolSeeds(svc: SupabaseClient, userId: string, raw: unk
   if ((await matchesOf(svc, g.id)).length > 0) throw new ActionError(409, 'The draw is made: redo it from the draw screen.');
   const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed').map((e) => e.id);
   const order = orderSeeds(confirmed, 'manual', { manual: input.order });
-  for (const [i, id] of order.entries()) await svc.from('pool_entries').update({ seed: i + 1 }).eq('id', id);
-  if (g.pool_settings.seedingMethod !== 'manual') {
-    await svc.from('competitions').update({ pool_settings: { ...g.pool_settings, seedingMethod: 'manual' } }).eq('id', g.id);
-  }
+  await applyChange(svc, {
+    checks: [{ table: 'competitions', id: g.id, version: versionIn(g) }],
+    writes: [...seedWrites(order), { op: 'update', table: 'competitions', where: { id: g.id }, set: { pool_settings: { ...g.pool_settings, seedingMethod: 'manual' } } }],
+  });
   return { state: 'saved' };
 }
 
-/** Makes the draw from confirmed entries, by the organiser's format. Can be redone until a match is played. */
+/** Makes the draw from confirmed entries, by the organiser's format. Can be redone until a match is played. The old draw goes and the new one arrives in one change. */
 export async function drawPool(svc: SupabaseClient, userId: string, raw: unknown) {
   const { competitionId } = poolCompetitionIdSchema.parse(raw);
-  const g = await loadPool(svc, competitionId);
-  requireOrganiser(g, userId);
-  const existing = await matchesOf(svc, g.id);
-  if (existing.some((m) => m.status === 'finished' || m.status === 'awaiting_confirmation')) throw new ActionError(409, 'Matches have been played: the draw is final.');
-  const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed');
-  if (confirmed.length < 2) throw new ActionError(409, 'At least two confirmed players are needed for a draw.');
-  await svc.from('pool_matches').delete().eq('competition_id', g.id);
-  const seeds = await seedEntries(svc, confirmed, g.pool_settings);
-  for (const [i, id] of seeds.entries()) await svc.from('pool_entries').update({ seed: i + 1 }).eq('id', id);
-  const s = g.pool_settings;
-  if (isDrawFormat(s.format)) {
-    await insertKnockout(svc, g, seeds, s.format);
-  } else if (s.format === 'round_robin') {
-    const rows = leagueRounds(seeds).map((p, i) => matchRow(g, { stage: 'league', round: p.round, slot: i + 1, entry_a: p.home, entry_b: p.away }));
-    await svc.from('pool_matches').insert(rows);
-  } else {
-    const groups = groupDraw(seeds, Math.max(1, Math.round(seeds.length / s.groupSize)));
-    const rows: Record<string, unknown>[] = [];
-    for (const [label, ids] of groups) {
-      leagueRounds(ids).forEach((p, i) => rows.push(matchRow(g, { stage: 'group', group_label: label, round: p.round, slot: i + 1, entry_a: p.home, entry_b: p.away })));
+  return change(async () => {
+    const g = await loadPool(svc, competitionId);
+    requireOrganiser(g, userId);
+    if (g.status === 'cancelled' || g.status === 'finished') throw new ActionError(409, 'This tournament is over.');
+    const existing = await matchesOf(svc, g.id);
+    if (existing.some((m) => ['finished', 'awaiting_confirmation', 'disputed'].includes(m.status))) throw new ActionError(409, 'Matches have been played: the draw is final.');
+    if (existing.length) {
+      const { data: boards } = await svc.from('scoreboards').select('*').in('pool_match_id', existing.map((m) => m.id));
+      if (((boards ?? []) as GameBoard[]).some((b) => boardInUse(b))) throw new ActionError(409, 'A match is being scored right now: the draw is final.');
     }
-    await svc.from('pool_matches').insert(rows);
-  }
-  await svc.from('competitions').update({ status: 'live' }).eq('id', g.id);
-  const userIds = confirmed.map((e) => e.user_id);
-  await notifyUsers(userIds, 'pool_draw_made', { competitionId: g.id, title: g.name });
-  return { state: 'drawn', players: confirmed.length };
+    const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed');
+    if (confirmed.length < 2) throw new ActionError(409, 'At least two confirmed players are needed for a draw.');
+    const seeds = await seedEntries(svc, confirmed, g.pool_settings);
+    const s = g.pool_settings;
+    let rows: Record<string, unknown>[] = [];
+    if (isDrawFormat(s.format)) {
+      rows = knockoutRows(g, seeds, s.format);
+    } else if (s.format === 'round_robin') {
+      rows = leagueRounds(seeds).map((p, i) => matchRow(g, { stage: 'league', round: p.round, slot: i + 1, entry_a: p.home, entry_b: p.away }));
+    } else {
+      for (const [label, ids] of groupDraw(seeds, Math.max(1, Math.round(seeds.length / s.groupSize)))) {
+        leagueRounds(ids).forEach((p, i) => rows.push(matchRow(g, { stage: 'group', group_label: label, round: p.round, slot: i + 1, entry_a: p.home, entry_b: p.away })));
+      }
+    }
+    await commit(svc, {
+      checks: [{ table: 'competitions', id: g.id, version: versionIn(g), touch: true }],
+      event: { entity: 'competitions', entity_id: g.id, type: 'pool_draw', actor_id: userId, data: { redrawn: existing.length > 0, matches: rows.length } },
+      writes: [
+        ...(existing.length ? ([{ op: 'delete', table: 'pool_matches', where: { competition_id: g.id } }] satisfies Write[]) : []),
+        ...seedWrites(seeds),
+        { op: 'insert', table: 'pool_matches', rows },
+        ...(g.status === 'registration' ? ([{ op: 'update', table: 'competitions', where: { id: g.id }, set: { status: 'live' }, expect: 1 }] satisfies Write[]) : []),
+      ],
+    });
+    return { state: 'drawn', players: confirmed.length };
+  });
 }
+
+follows('competitions:pool_draw', [
+  {
+    name: 'people',
+    run: async (svc, e) => {
+      const g = await loadPool(svc, e.entity_id);
+      await notifyUsers((await entriesOf(svc, g.id)).filter((x) => x.status === 'confirmed').map((x) => x.user_id), 'pool_draw_made', { competitionId: g.id, title: g.name });
+    },
+  },
+]);
 
 /** Groups then knockout: once every group match is finished, the top players go into the knockout. */
 export async function startPoolKnockout(svc: SupabaseClient, userId: string, raw: unknown) {
   const { competitionId } = poolCompetitionIdSchema.parse(raw);
-  const g = await loadPool(svc, competitionId);
-  requireOrganiser(g, userId);
-  if (g.pool_settings.format !== 'groups_knockout') throw new ActionError(409, 'This tournament has no group stage.');
-  const matches = await matchesOf(svc, g.id);
-  if (matches.some((m) => m.stage === 'knockout')) throw new ActionError(409, 'The knockout has started.');
-  const groupMatches = matches.filter((m) => m.stage === 'group');
-  if (!groupMatches.length || groupMatches.some((m) => m.status !== 'finished')) throw new ActionError(409, 'Finish every group match first.');
-  const labels = [...new Set(groupMatches.map((m) => m.group_label ?? 'A'))].sort();
-  const tables = new Map<string, string[]>();
-  for (const label of labels) {
-    const ms = groupMatches.filter((m) => (m.group_label ?? 'A') === label);
-    const ids = [...new Set(ms.flatMap((m) => [m.entry_a, m.entry_b]).filter((x): x is string => !!x))];
-    const table = poolStandings(ids, ms.map((m) => ({ a: m.entry_a, b: m.entry_b, framesA: m.frames_a, framesB: m.frames_b, winner: m.winner_side })));
-    tables.set(label, table.map((r) => r.id));
-  }
-  await insertKnockout(svc, g, qualifiersToSeeds(tables, g.pool_settings.advancePerGroup), 'knockout');
-  return { state: 'knockout_started' };
+  return change(async () => {
+    const g = await loadPool(svc, competitionId);
+    requireOrganiser(g, userId);
+    if (g.pool_settings.format !== 'groups_knockout') throw new ActionError(409, 'This tournament has no group stage.');
+    if (g.status !== 'live') throw new ActionError(409, 'This tournament is not running.');
+    const matches = await matchesOf(svc, g.id);
+    if (matches.some((m) => m.stage === 'knockout')) throw new ActionError(409, 'The knockout has started.');
+    const groupMatches = matches.filter((m) => m.stage === 'group');
+    if (!groupMatches.length || groupMatches.some((m) => m.status !== 'finished')) throw new ActionError(409, 'Finish every group match first.');
+    const labels = [...new Set(groupMatches.map((m) => m.group_label ?? 'A'))].sort();
+    const tables = new Map<string, string[]>();
+    for (const label of labels) {
+      const ms = groupMatches.filter((m) => (m.group_label ?? 'A') === label);
+      const ids = [...new Set(ms.flatMap((m) => [m.entry_a, m.entry_b]).filter((x): x is string => !!x))];
+      const table = poolStandings(ids, ms.map((m) => ({ a: m.entry_a, b: m.entry_b, framesA: m.frames_a, framesB: m.frames_b, winner: m.winner_side })));
+      tables.set(label, table.map((r) => r.id));
+    }
+    const rows = knockoutRows(g, qualifiersToSeeds(tables, g.pool_settings.advancePerGroup), 'knockout');
+    await commit(svc, {
+      checks: [{ table: 'competitions', id: g.id, version: versionIn(g), touch: true }],
+      event: { entity: 'competitions', entity_id: g.id, type: 'pool_knockout', actor_id: userId, data: { matches: rows.length } },
+      writes: [{ op: 'insert', table: 'pool_matches', rows }],
+    });
+    return { state: 'knockout_started' };
+  });
 }
 
 // --- results ------------------------------------------------------------------------------------------------------
@@ -511,111 +534,196 @@ async function organiserOf(svc: SupabaseClient, m: MatchRow): Promise<string | n
   return (data as { organiser_id?: string } | null)?.organiser_id ?? null;
 }
 
-async function applyRatings(svc: SupabaseClient, winnerId: string, loserId: string) {
-  const r = await ratingsOf(svc, [winnerId, loserId]);
-  const w = r.get(winnerId) ?? { rating: 1200, played: 0, won: 0 };
-  const l = r.get(loserId) ?? { rating: 1200, played: 0, won: 0 };
-  const change = poolRatingChange(w, l);
-  const at = new Date().toISOString();
-  await svc.from('pool_ratings').upsert({ user_id: winnerId, rating: w.rating + change.winner, played: w.played + 1, won: w.won + 1, updated_at: at }, { onConflict: 'user_id' });
-  await svc.from('pool_ratings').upsert({ user_id: loserId, rating: l.rating + change.loser, played: l.played + 1, won: l.won, updated_at: at }, { onConflict: 'user_id' });
-}
-
-/**
- * A result is final: record it, move ratings, and move the winner (and in double elimination or second chance, the
- * loser) on through the draw, or finish the tournament. A correction re-routes the draw but leaves ratings alone.
- */
-async function finish(svc: SupabaseClient, m: MatchRow, framesA: number, framesB: number, winner: 'a' | 'b', by: string, correction = false) {
-  await svc
-    .from('pool_matches')
-    .update({ frames_a: framesA, frames_b: framesB, winner_side: winner, status: 'finished', confirmed_by: by })
-    .eq('id', m.id);
-  if (!correction) {
+/** What a match did to the two players' ratings, kept in step with its result: applied once, and taken back when the result changes. */
+async function keepRatings(svc: SupabaseClient, matchId: string): Promise<void> {
+  await change(async () => {
+    const m = await loadMatch(svc, matchId);
     const sides = await sidesOf(svc, m);
     const singles = !m.competition_id || (await loadPool(svc, m.competition_id)).pool_settings.play === 'singles';
-    const winnerUser = winner === 'a' ? sides.a : sides.b;
-    const loserUser = winner === 'a' ? sides.b : sides.a;
-    if (singles && winnerUser && loserUser) await applyRatings(svc, winnerUser, loserUser);
-    // A casual match with a money stake (switched off until the legal checks are done): pay out the pot.
-    if (!m.competition_id) await settleStake(svc, m.id, winnerUser);
-  }
-  if (!m.competition_id || m.stage !== 'knockout') return;
-  const g = await loadPool(svc, m.competition_id);
-  const knockout = (await matchesOf(svc, g.id)).filter((x) => x.stage === 'knockout');
-  const winnerEntry = winner === 'a' ? m.entry_a : m.entry_b;
-  const loserEntry = winner === 'a' ? m.entry_b : m.entry_a;
-  if (winnerEntry) {
-    for (const mv of advanceMoves(m, knockout, winnerEntry, loserEntry)) {
-      await svc.from('pool_matches').update({ [mv.side === 'a' ? 'entry_a' : 'entry_b']: mv.entrant }).eq('id', mv.id);
+    const winner = m.status === 'finished' && singles ? (m.winner_side === 'a' ? sides.a : sides.b) : null;
+    const loser = m.status === 'finished' && singles ? (m.winner_side === 'a' ? sides.b : sides.a) : null;
+    const { data } = await svc.from('pool_rating_events').select('*').eq('match_id', matchId).maybeSingle();
+    const old = data as { winner_id: string; loser_id: string; winner_change: number; loser_change: number } | null;
+    const counts = !!winner && !!loser && winner !== loser;
+    if (old ? counts && old.winner_id === winner && old.loser_id === loser : !counts) return;
+    const people = [...new Set([old?.winner_id, old?.loser_id, winner, loser].filter((x): x is string => !!x))];
+    const { data: rows } = await svc.from('pool_ratings').select('*').in('user_id', people);
+    const read = new Map(((rows ?? []) as { user_id: string; rating: number; played: number; won: number }[]).map((r) => [r.user_id, r]));
+    const now = new Map(people.map((u) => [u, { rating: read.get(u)?.rating ?? 1200, played: read.get(u)?.played ?? 0, won: read.get(u)?.won ?? 0 }]));
+    const writes: Write[] = [];
+    if (old) {
+      const w = now.get(old.winner_id)!;
+      const l = now.get(old.loser_id)!;
+      Object.assign(w, { rating: w.rating - old.winner_change, played: Math.max(0, w.played - 1), won: Math.max(0, w.won - 1) });
+      Object.assign(l, { rating: l.rating - old.loser_change, played: Math.max(0, l.played - 1) });
+      writes.push({ op: 'delete', table: 'pool_rating_events', where: { match_id: matchId }, expect: 1 });
     }
-    // Both players of a next match are known: tell them who they play.
+    if (counts) {
+      const w = now.get(winner!)!;
+      const l = now.get(loser!)!;
+      const moved = poolRatingChange(w, l);
+      Object.assign(w, { rating: w.rating + moved.winner, played: w.played + 1, won: w.won + 1 });
+      Object.assign(l, { rating: l.rating + moved.loser, played: l.played + 1 });
+      writes.push({ op: 'insert', table: 'pool_rating_events', row: { match_id: matchId, winner_id: winner, loser_id: loser, winner_change: moved.winner, loser_change: moved.loser } });
+    }
+    const at = new Date().toISOString();
+    for (const u of people) {
+      const was = read.get(u);
+      writes.push(
+        was
+          ? { op: 'update', table: 'pool_ratings', where: { user_id: u, rating: was.rating, played: was.played }, set: { ...now.get(u)!, updated_at: at }, expect: 1 }
+          : { op: 'insert', table: 'pool_ratings', row: { user_id: u, ...now.get(u)!, updated_at: at } },
+      );
+    }
     try {
-      for (const id of new Set(advanceMoves(m, knockout, winnerEntry, loserEntry).map((mv) => mv.id))) {
-        const next = await loadMatch(svc, id);
-        if (!next.entry_a || !next.entry_b || next.status !== 'scheduled') continue;
-        const { data: es } = await svc.from('pool_entries').select('id,user_id,player_name').in('id', [next.entry_a, next.entry_b]);
-        const rows = (es ?? []) as { id: string; user_id: string | null; player_name: string }[];
-        const nm = (eid: string) => rows.find((r) => r.id === eid)?.player_name ?? '';
-        await notifyUsers(rows.map((r) => r.user_id).filter((u): u is string => !!u), 'next_opponent', { competitionId: g.id, matchId: next.id, pool: true, matchNo: next.match_no, a: nm(next.entry_a), b: nm(next.entry_b) });
-      }
-    } catch {
-      /* a notification must never undo a result */
+      await applyChange(svc, { writes });
+    } catch (err) {
+      // Two first matches of the same player at once: both tried to start their rating.
+      if (err instanceof DbError && err.code === '23505') throw new StaleError();
+      throw err;
     }
-  }
-  if (decidesEvent(m) && !correction) {
-    await svc.from('competitions').update({ status: 'finished' }).eq('id', g.id);
-    const { data: champion } = winnerEntry ? await svc.from('pool_entries').select('player_name,partner_name').eq('id', winnerEntry).maybeSingle() : { data: null };
-    const c = champion as { player_name: string; partner_name: string | null } | null;
-    const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed').map((e) => e.user_id);
-    await notifyUsers([g.organiser_id, ...confirmed], 'pool_tournament_won', {
-      competitionId: g.id,
-      title: g.name,
-      winner: c ? (c.partner_name ? `${c.player_name} & ${c.partner_name}` : c.player_name) : 'The winner',
-    });
-  }
+  });
 }
 
-/** A match scored on a court board is over: record the frames as final (the organiser's word, no confirmation wait). */
-export async function finishPoolFromBoard(svc: SupabaseClient, matchId: string, framesA: number, framesB: number, by: string) {
-  const m = await loadMatch(svc, matchId);
-  if (m.status === 'finished') throw new ActionError(409, 'This match already has a result.');
-  const winner = poolWinner(framesA, framesB, m.race_to);
-  if (!winner) throw new ActionError(409, `It's a race to ${m.race_to}: the match is not decided yet.`);
-  await finish(svc, m, framesA, framesB, winner, by);
+interface FramesResult {
+  a: number;
+  b: number;
+  source: 'manual' | 'scoreboard' | 'auto';
+  replace?: boolean;
+  endBoard?: boolean;
+  boardVersion?: number | null;
+  /** Looks again at the match as it is when it is saved; throws to refuse. */
+  guard?: (m: MatchRow) => void;
+}
+
+const OPEN_FOR_RESULT = ['scheduled', 'awaiting_confirmation', 'disputed'];
+const notDecided = (raceTo: number) => `It's a race to ${raceTo}: one side must have exactly ${raceTo} frames and the other fewer.`;
+
+interface PoolEvent {
+  g: PoolRow & { pool_settings: PoolSettings };
+  version: number | null;
+  matches: (MatchRow & { version?: number | null })[];
+}
+async function poolEvent(svc: SupabaseClient, m: MatchRow): Promise<PoolEvent | null> {
+  if (!m.competition_id) return null;
+  const g = await loadPool(svc, m.competition_id);
+  return { g, version: (g['version'] as number | undefined) ?? null, matches: await matchesOf(svc, g.id) };
+}
+const placeRow = (m: MatchRow & { version?: number | null }): PlaceRow => ({ ...m, a: m.entry_a, b: m.entry_b, version: m.version ?? null, reported: m.status !== 'scheduled' });
+const winnerEntry = (m: MatchRow) => (m.status !== 'finished' ? null : m.winner_side === 'a' ? m.entry_a : m.entry_b);
+const movePlayers = (svc: SupabaseClient, e: PoolEvent, m: MatchRow, was: string | null, now: string | null) =>
+  movePlaces(svc, POOL_PLACES, placeRow(m), e.matches.filter((x) => x.stage === 'knockout').map(placeRow), was, now);
+
+/** Is the tournament decided once `mine` stands as given? */
+function poolOver(e: PoolEvent, mine: MatchRow): boolean {
+  const rows = e.matches.map((x) => (x.id === mine.id ? mine : x));
+  const knockout = rows.filter((x) => x.stage === 'knockout');
+  if (knockout.length) return knockout.some((x) => decidesEvent(x) && x.status === 'finished');
+  return e.g.pool_settings.format === 'round_robin' && rows.every((x) => x.status === 'finished' || x.status === 'cancelled');
+}
+const poolStatus = (e: PoolEvent, isOver: boolean): Write[] =>
+  isOver && e.g.status === 'live'
+    ? [{ op: 'update', table: 'competitions', where: { id: e.g.id }, set: { status: 'finished' }, expect: 1 }]
+    : !isOver && e.g.status === 'finished'
+      ? [{ op: 'update', table: 'competitions', where: { id: e.g.id }, set: { status: 'live' }, expect: 1 }]
+      : [];
+
+/**
+ * The one way a pool match gets its final result: the frames, the places it fills in the draw, its scoreboard and the
+ * end of the tournament are one change. Ratings and any stake follow from it, once.
+ */
+export async function recordFrames(svc: SupabaseClient, actor: string | null, matchId: string, r: FramesResult) {
+  return moveGame(svc, { table: 'pool_matches', id: matchId, actor }, async (row, board) => {
+    const m = row as unknown as MatchRow;
+    r.guard?.(m);
+    const winner = poolWinner(r.a, r.b, m.race_to);
+    if (!winner) throw new ActionError(400, notDecided(m.race_to));
+    const e = await poolEvent(svc, m);
+    if (e?.g.status === 'cancelled') throw new ActionError(409, 'This tournament was cancelled.');
+    if (e && (!m.entry_a || !m.entry_b)) throw new ActionError(409, 'Both players are not known yet.');
+    const had = m.status === 'finished';
+    if (had && m.frames_a === r.a && m.frames_b === r.b) return null;
+    if (had && (!e || r.source !== 'manual' || !r.replace)) throw new ActionError(409, `This match already has a result: ${m.frames_a}-${m.frames_b}.`);
+    if (!had && !OPEN_FOR_RESULT.includes(m.status)) throw new ActionError(409, 'This match is not open for a result.');
+    if (r.source === 'manual' && boardInUse(board) && !r.endBoard && (board.home_score !== r.a || board.away_score !== r.b)) {
+      throw new ActionError(409, `The scoreboard for this match says ${board.home_score}-${board.away_score}. Use that score, or say yours replaces it.`);
+    }
+    const set = { frames_a: r.a, frames_b: r.b, winner_side: winner, status: 'finished' as const, confirmed_by: actor };
+    const after = { ...m, ...set };
+    const places = e && m.stage === 'knockout' ? await movePlayers(svc, e, m, winnerEntry(m), winnerEntry(after)) : { checks: [], writes: [], matches: [] };
+    const isOver = !!e && poolOver(e, after);
+    return {
+      type: had ? 'correct' : 'finish',
+      set,
+      board: !board || (had && board.closed_reason) ? null : { to: 'closed', reason: r.source === 'manual' ? 'manual_result' : 'result' },
+      boardVersion: r.boardVersion,
+      checks: [...(e ? [{ table: 'competitions', id: e.g.id, version: e.version, touch: true }] : []), ...places.checks],
+      writes: [...places.writes, ...(e ? poolStatus(e, isOver) : [])],
+      data: { home: r.a, away: r.b, source: r.source, next: places.matches, ...(had ? { oldHome: m.frames_a, oldAway: m.frames_b } : {}), ...(isOver && e?.g.status === 'live' ? { over: true } : {}) },
+      result: 'finished' as const,
+    };
+  });
+}
+
+/** Withdraw a result (a scoreboard undone after it was confirmed, or the organiser taking it back). */
+export async function reopenFrames(svc: SupabaseClient, actor: string | null, matchId: string, opts: { boardSet?: Json; boardVersion?: number | null; writes?: Write[]; checks?: Check[] } = {}) {
+  return moveGame(svc, { table: 'pool_matches', id: matchId, actor }, async (row, board) => {
+    const m = row as unknown as MatchRow;
+    if (m.status !== 'finished') throw new ActionError(409, 'This match has no result to withdraw.');
+    const e = await poolEvent(svc, m);
+    if (!e) throw new ActionError(409, 'Both players agreed this result, so it stands.');
+    if (m.stage === 'group' && e.matches.some((x) => x.stage === 'knockout')) throw new ActionError(409, 'The knockout has been drawn from these results. Correct the score instead.');
+    const places = m.stage === 'knockout' ? await movePlayers(svc, e, m, winnerEntry(m), null) : { checks: [], writes: [] };
+    return {
+      type: 'reopen',
+      set: { status: 'scheduled', frames_a: 0, frames_b: 0, winner_side: null, confirmed_by: null, reported_by: null, reported_at: null },
+      board: board ? { to: 'unposted', set: opts.boardSet ?? {} } : null,
+      boardVersion: opts.boardVersion,
+      checks: [{ table: 'competitions', id: e.g.id, version: e.version, touch: true }, ...places.checks, ...(opts.checks ?? [])],
+      writes: [...places.writes, ...poolStatus(e, false), ...(opts.writes ?? [])],
+      data: { oldHome: m.frames_a, oldAway: m.frames_b },
+      result: 'reopened' as const,
+    };
+  });
+}
+
+/** The organiser takes a tournament result back. */
+export async function withdrawFrames(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { matchId } = poolMatchIdSchema.parse(raw);
+  if ((await organiserOf(svc, await loadMatch(svc, matchId))) !== userId) throw new ActionError(403, 'Only the organiser can withdraw a result.');
+  await reopenFrames(svc, userId, matchId);
+  return { state: 'scheduled' };
 }
 
 /** A player in the match (or the organiser) reports the frames. The organiser's word is final; a player's waits for the opponent. */
 export async function reportFrames(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = reportFramesSchema.parse(raw);
-  const m = await loadMatch(svc, input.matchId);
-  const organiserId = await organiserOf(svc, m);
-  // The organiser can correct a finished tournament result while the matches it fed are unplayed.
-  if (m.status === 'finished' && m.competition_id && organiserId === userId) {
-    const winnerFix = poolWinner(input.framesA, input.framesB, m.race_to);
-    if (!winnerFix) throw new ActionError(400, `It's a race to ${m.race_to}: one side must have exactly ${m.race_to} frames and the other fewer.`);
-    const blocked = correctionBlockedBy(m, (await matchesOf(svc, m.competition_id)).filter((x) => x.stage === 'knockout'));
-    if (m.stage === 'knockout' && blocked != null) throw new ActionError(409, `Match #${blocked} is already played; this result can no longer change.`);
-    await finish(svc, m, input.framesA, input.framesB, winnerFix, userId, true);
-    return { state: 'finished' };
-  }
-  if (!['scheduled', 'awaiting_confirmation', 'disputed'].includes(m.status)) throw new ActionError(409, 'This match is not open for a result.');
-  if (m.competition_id && (!m.entry_a || !m.entry_b)) throw new ActionError(409, 'Both players are not known yet.');
-  const winner = poolWinner(input.framesA, input.framesB, m.race_to);
-  if (!winner) throw new ActionError(400, `It's a race to ${m.race_to}: one side must have exactly ${m.race_to} frames and the other fewer.`);
-  const sides = await sidesOf(svc, m);
-  const organiser = await organiserOf(svc, m);
+  const first = await loadMatch(svc, input.matchId);
+  const [organiser, sides] = await Promise.all([organiserOf(svc, first), sidesOf(svc, first)]);
   if (organiser === userId) {
-    await finish(svc, m, input.framesA, input.framesB, winner, userId);
+    await recordFrames(svc, userId, first.id, { a: input.framesA, b: input.framesB, source: 'manual', ...(input.replace ? { replace: true } : {}), ...(input.endBoard ? { endBoard: true } : {}) });
     return { state: 'finished' };
   }
   if (userId !== sides.a && userId !== sides.b) throw new ActionError(403, 'Only the players or the organiser can report this result.');
   const opponent = userId === sides.a ? sides.b : sides.a;
-  // No account on the other side (a guest entry): the organiser confirms instead.
-  await svc
-    .from('pool_matches')
-    .update({ frames_a: input.framesA, frames_b: input.framesB, winner_side: winner, status: 'awaiting_confirmation', reported_by: userId, reported_at: new Date().toISOString() })
-    .eq('id', m.id);
-  await notifyUsers([opponent ?? organiser], 'pool_result_to_confirm', { matchId: m.id, competitionId: m.competition_id, score: `${input.framesA}-${input.framesB}` });
+  const out = await moveGame<'awaiting_confirmation' | 'agreed'>(svc, { table: 'pool_matches', id: first.id, actor: userId }, (row, board) => {
+    const m = row as unknown as MatchRow;
+    if (!OPEN_FOR_RESULT.includes(m.status)) throw new ActionError(409, 'This match is not open for a result.');
+    if (m.competition_id && (!m.entry_a || !m.entry_b)) throw new ActionError(409, 'Both players are not known yet.');
+    const winner = poolWinner(input.framesA, input.framesB, m.race_to);
+    if (!winner) throw new ActionError(400, notDecided(m.race_to));
+    if (boardInUse(board)) throw new ActionError(409, `This match is being scored on its table (${board.home_score}-${board.away_score}). The result comes from there.`);
+    // The other player already reported exactly this: they agree, so it is final.
+    if (m.status === 'awaiting_confirmation' && m.reported_by === opponent && opponent && m.frames_a === input.framesA && m.frames_b === input.framesB) return { type: 'agree', set: {}, result: 'agreed' as const };
+    return {
+      type: 'report',
+      set: { frames_a: input.framesA, frames_b: input.framesB, winner_side: winner, status: 'awaiting_confirmation', reported_by: userId, reported_at: new Date().toISOString() },
+      // No account on the other side (a guest entry): the organiser confirms instead.
+      data: { home: input.framesA, away: input.framesB, tell: opponent ?? organiser },
+      result: 'awaiting_confirmation' as const,
+    };
+  });
+  if (out.result === 'agreed') return confirmFrames(svc, userId, { matchId: first.id });
   return { state: 'awaiting_confirmation' };
 }
 
@@ -627,22 +735,105 @@ export async function confirmFrames(svc: SupabaseClient, userId: string, raw: un
   const organiser = await organiserOf(svc, m);
   const opponent = m.reported_by === sides.a ? sides.b : sides.a;
   if (userId !== organiser && (userId === m.reported_by || userId !== opponent)) throw new ActionError(403, 'The other player (or the organiser) confirms the result.');
-  await finish(svc, m, m.frames_a, m.frames_b, m.winner_side, userId);
+  await recordFrames(svc, userId, m.id, {
+    a: m.frames_a,
+    b: m.frames_b,
+    source: 'manual',
+    endBoard: true,
+    guard: (now) => {
+      if (now.status !== 'awaiting_confirmation' || now.frames_a !== m.frames_a || now.frames_b !== m.frames_b) throw new ActionError(409, 'The reported score has changed. Check it again.');
+    },
+  });
   return { state: 'finished' };
 }
 
 export async function disputeFrames(svc: SupabaseClient, userId: string, raw: unknown) {
   const { matchId } = poolMatchIdSchema.parse(raw);
-  const m = await loadMatch(svc, matchId);
-  if (m.status !== 'awaiting_confirmation') throw new ActionError(409, 'There is no result waiting for confirmation.');
-  const sides = await sidesOf(svc, m);
-  const opponent = m.reported_by === sides.a ? sides.b : sides.a;
-  if (userId !== opponent) throw new ActionError(403, 'Only the other player can dispute the result.');
-  await svc.from('pool_matches').update({ status: 'disputed' }).eq('id', m.id);
-  const organiser = await organiserOf(svc, m);
-  await notifyUsers([organiser ?? m.reported_by], 'pool_result_disputed', { matchId: m.id, competitionId: m.competition_id });
+  const sides = await sidesOf(svc, await loadMatch(svc, matchId));
+  await moveGame(svc, { table: 'pool_matches', id: matchId, actor: userId }, (row) => {
+    const m = row as unknown as MatchRow;
+    if (m.status !== 'awaiting_confirmation') throw new ActionError(409, 'There is no result waiting for confirmation.');
+    if (userId !== (m.reported_by === sides.a ? sides.b : sides.a)) throw new ActionError(403, 'Only the other player can dispute the result.');
+    return { type: 'dispute', set: { status: 'disputed' }, data: { reportedBy: m.reported_by }, result: 'disputed' as const };
+  });
   return { state: 'disputed' };
 }
+
+const poolNow = async (svc: SupabaseClient, e: LifecycleEvent): Promise<MatchRow | null> => {
+  const { data } = await svc.from('pool_matches').select('*').eq('id', e.entity_id).maybeSingle();
+  return (data as MatchRow | null) ?? null;
+};
+
+const poolRatings = { name: 'ratings', run: (svc: SupabaseClient, e: LifecycleEvent) => keepRatings(svc, e.entity_id) };
+
+follows(['pool_matches:finish', 'pool_matches:correct'], [
+  poolRatings,
+  {
+    // A casual match with a money stake (switched off until the legal checks are done): pay out the pot.
+    name: 'stake',
+    run: async (svc, e) => {
+      const m = await poolNow(svc, e);
+      if (!m || m.competition_id || m.status !== 'finished') return;
+      const sides = await sidesOf(svc, m);
+      await settleStake(svc, m.id, m.winner_side === 'a' ? sides.a : sides.b);
+    },
+  },
+  {
+    // Both players of a later match are now known: tell them who they play.
+    name: 'next',
+    run: async (svc, e) => {
+      for (const id of (e.data['next'] as string[] | undefined) ?? []) {
+        const next = await loadMatch(svc, id);
+        if (!next.entry_a || !next.entry_b || next.status !== 'scheduled') continue;
+        const { data: es } = await svc.from('pool_entries').select('id,user_id,player_name').in('id', [next.entry_a, next.entry_b]);
+        const rows = (es ?? []) as { id: string; user_id: string | null; player_name: string }[];
+        const nm = (eid: string) => rows.find((r) => r.id === eid)?.player_name ?? '';
+        await notifyUsers(rows.map((r) => r.user_id), 'next_opponent', { competitionId: next.competition_id, matchId: next.id, pool: true, matchNo: next.match_no, a: nm(next.entry_a), b: nm(next.entry_b) });
+      }
+    },
+  },
+  {
+    name: 'over',
+    run: async (svc, e) => {
+      const m = e.data['over'] ? await poolNow(svc, e) : null;
+      if (!m?.competition_id) return;
+      const g = await loadPool(svc, m.competition_id);
+      if (g.status !== 'finished') return;
+      const all = await matchesOf(svc, g.id);
+      const decider = all.find((x) => x.stage === 'knockout' && decidesEvent(x) && x.status === 'finished');
+      const champion = decider
+        ? winnerEntry(decider)
+        : poolStandings([...new Set(all.flatMap((x) => [x.entry_a, x.entry_b]).filter((x): x is string => !!x))], all.map((x) => ({ a: x.entry_a, b: x.entry_b, framesA: x.frames_a, framesB: x.frames_b, winner: x.winner_side })))[0]?.id;
+      const confirmed = (await entriesOf(svc, g.id)).filter((x) => x.status === 'confirmed');
+      const c = confirmed.find((x) => x.id === champion);
+      await notifyUsers([g.organiser_id, ...confirmed.map((x) => x.user_id)], 'pool_tournament_won', {
+        competitionId: g.id,
+        title: g.name,
+        winner: c ? (c.partner_name ? `${c.player_name} & ${c.partner_name}` : c.player_name) : 'The winner',
+      });
+    },
+  },
+]);
+follows('pool_matches:reopen', [poolRatings]);
+follows('pool_matches:report', [
+  {
+    name: 'people',
+    run: async (svc, e) => {
+      const m = await poolNow(svc, e);
+      if (m?.status === 'awaiting_confirmation') await notifyUsers([e.data['tell'] as string | null], 'pool_result_to_confirm', { matchId: m.id, competitionId: m.competition_id, score: `${String(e.data['home'])}-${String(e.data['away'])}` });
+    },
+  },
+]);
+follows('pool_matches:dispute', [
+  {
+    // In a tournament the organiser settles it; the player who reported it hears either way.
+    name: 'people',
+    run: async (svc, e) => {
+      const m = await poolNow(svc, e);
+      if (m) await notifyUsers([await organiserOf(svc, m), e.data['reportedBy'] as string | null], 'pool_result_disputed', { matchId: m.id, competitionId: m.competition_id });
+    },
+  },
+]);
 
 // --- casual challenges --------------------------------------------------------------------------------------------
 export async function challengePlayer(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -735,26 +926,37 @@ export async function poolOpponents(svc: SupabaseClient, userId: string) {
 
 export async function respondChallenge(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = poolMatchIdSchema.extend({ accept: z.boolean() }).parse(raw);
-  const m = await loadMatch(svc, input.matchId);
-  if (m.stage !== 'casual' || m.status !== 'proposed') throw new ActionError(409, 'This challenge is no longer open.');
-  if (m.player_b !== userId) throw new ActionError(403, 'Only the player challenged can answer.');
-  await svc.from('pool_matches').update({ status: input.accept ? 'scheduled' : 'declined' }).eq('id', m.id);
-  if (!input.accept) await refundStake(svc, m.id);
-  await notifyUsers([m.player_a], input.accept ? 'pool_challenge_accepted' : 'pool_challenge_declined', { matchId: m.id });
+  await moveGame(svc, { table: 'pool_matches', id: input.matchId, actor: userId }, (row) => {
+    const m = row as unknown as MatchRow;
+    if (m.stage !== 'casual' || m.status !== 'proposed') throw new ActionError(409, 'This challenge is no longer open.');
+    if (m.player_b !== userId) throw new ActionError(403, 'Only the player challenged can answer.');
+    return { type: input.accept ? 'accept' : 'decline', set: { status: input.accept ? 'scheduled' : 'declined' }, data: { tell: m.player_a }, result: 'answered' };
+  });
   return { state: input.accept ? 'scheduled' : 'declined' };
 }
 
 export async function cancelChallenge(svc: SupabaseClient, userId: string, raw: unknown) {
   const { matchId } = poolMatchIdSchema.parse(raw);
-  const m = await loadMatch(svc, matchId);
-  if (m.stage !== 'casual') throw new ActionError(409, 'Tournament matches are run by the organiser.');
-  if (m.player_a !== userId && m.player_b !== userId) throw new ActionError(403, 'Not your match.');
-  if (m.status === 'finished') throw new ActionError(409, 'This match is finished.');
-  await svc.from('pool_matches').update({ status: 'cancelled' }).eq('id', m.id);
-  await refundStake(svc, m.id);
-  await notifyUsers([m.player_a === userId ? m.player_b : m.player_a], 'pool_challenge_cancelled', { matchId: m.id });
+  await moveGame(svc, { table: 'pool_matches', id: matchId, actor: userId }, (row, board) => {
+    const m = row as unknown as MatchRow;
+    if (m.stage !== 'casual') throw new ActionError(409, 'Tournament matches are run by the organiser.');
+    if (m.player_a !== userId && m.player_b !== userId) throw new ActionError(403, 'Not your match.');
+    if (m.status === 'finished') throw new ActionError(409, 'This match is finished.');
+    if (m.status === 'cancelled') return null;
+    // Someone has said how it ended: settle that first, rather than making the result disappear.
+    if (m.status === 'awaiting_confirmation' && m.reported_by !== userId) throw new ActionError(409, 'A result has been reported. Confirm or dispute it.');
+    return { type: 'cancel', set: { status: 'cancelled' }, board: board ? { to: 'closed', reason: 'cancelled' } : null, data: { tell: m.player_a === userId ? m.player_b : m.player_a }, result: 'cancelled' };
+  });
   return { state: 'cancelled' };
 }
+
+follows(['pool_matches:accept', 'pool_matches:decline', 'pool_matches:cancel'], [
+  { name: 'stake', run: async (svc, e) => void (e.type === 'accept' || (await refundStake(svc, e.entity_id))) },
+  {
+    name: 'people',
+    run: (_svc, e) => notifyUsers([e.data['tell'] as string | null], e.type === 'accept' ? 'pool_challenge_accepted' : e.type === 'decline' ? 'pool_challenge_declined' : 'pool_challenge_cancelled', { matchId: e.entity_id }),
+  },
+]);
 
 // --- views --------------------------------------------------------------------------------------------------------
 async function namesOf(svc: SupabaseClient, ids: string[]): Promise<Map<string, string>> {

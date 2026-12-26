@@ -97,7 +97,9 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
               : 'Your booking was confirmed'
             : decision === 'decline'
               ? 'Your booking was declined'
-              : 'Your booking was answered',
+              : decision === 'expired'
+                ? 'The venue did not answer in time'
+                : 'Your booking was answered',
         body: [text(p.title), when(p.startsAt), text(p.note)].filter(Boolean).join(' - '),
         href: text(p.venueId) ? `/venues/${text(p.venueId)}` : '/explore',
       };
@@ -107,6 +109,20 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
         title: `${text(p.runner) || 'You'} ${text(p.runner) ? 'is' : 'are'} in: bib ${text(p.bib)}`,
         body: [text(p.title), text(p.distance)].filter(Boolean).join(' - '),
         href: text(p.competitionId) ? `/races/${text(p.competitionId)}` : '/competitions',
+      };
+    case 'race_bibs_out':
+      return { title: `${text(p.distance)} has run out of bib numbers`, body: `${text(p.runner)} is in but has no number. Extend the range in ${text(p.title)}.`, href: text(p.competitionId) ? `/races/${text(p.competitionId)}` : '/competitions' };
+    case 'entry_refund_due':
+      return {
+        title: `${text(p.who) || 'Someone'} needs a refund`,
+        body: `${text(p.title)}: ${text(p.why) === 'twice' ? 'they paid twice for the same entry' : 'their payment arrived after the event was over or called off'}. Refund it from WaitApp.`,
+        href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}` : '/competitions',
+      };
+    case 'entry_payment_late':
+      return {
+        title: text(p.why) === 'twice' ? 'You paid twice' : 'Your payment arrived too late',
+        body: `${text(p.title)}: the organiser has been asked to refund ${text(p.why) === 'twice' ? 'the second payment' : 'you'}.`,
+        href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}` : '/competitions',
       };
     case 'race_entry_refunded':
       return { title: 'Your race entry was refunded', body: [text(p.title), text(p.runner)].filter(Boolean).join(' - '), href: text(p.competitionId) ? `/races/${text(p.competitionId)}` : '/competitions' };
@@ -156,7 +172,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
     case 'venue_new_game':
       return {
         title: `New game at ${text(p.title)}`,
-        body: [text(p.game), text(p.startsAt) ? fmtDateTime(text(p.startsAt)) : ''].filter(Boolean).join(' - '),
+        body: [text(p.game), text(p.startsAt) ? fmtDateTime(text(p.startsAt)) : '', Number(p.weeks ?? 1) > 1 ? `weekly for ${text(p.weeks)} weeks` : ''].filter(Boolean).join(' - '),
         href: text(p.matchId) ? `/games/${text(p.matchId)}` : '/explore',
       };
     case 'free_tonight_game':
@@ -198,6 +214,37 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
         title: text(p.role) === 'finish' ? 'You are on the finish line' : 'You are on race-pack check-in',
         body: text(p.title),
         href: text(p.competitionId) ? `/races/${text(p.competitionId)}?tab=manage` : '/competitions',
+      };
+    case 'booking_moved':
+      return { title: 'The time you asked for has moved', body: [text(p.title), when(p.startsAt)].filter(Boolean).join(' - '), href: text(p.venueId) ? `/venues/${text(p.venueId)}` : '/explore' };
+    case 'challenge_accepted':
+      return { title: 'Challenge accepted: it’s a game', body: [text(p.title), when(p.startsAt)].filter(Boolean).join(' - '), href: `/games/${encodeURIComponent(text(p.matchId))}` };
+    case 'challenge_time_proposed':
+      return { title: `${text(p.teamName) || 'A team'} wants to play you at another time`, body: when(p.startsAt), href: text(p.teamId) ? `/teams/${text(p.teamId)}` : '/teams' };
+    case 'challenge_time_withdrawn':
+      return { title: `${text(p.teamName) || 'The other team'} took back their proposed time`, body: 'Your challenge is open to other teams again.', href: text(p.teamId) ? `/teams/${text(p.teamId)}` : '/teams' };
+    case 'challenge_declined':
+      return p.turnedDown
+        ? { title: `${text(p.teamName) || 'The other team'} turned down your challenge`, body: 'Your booking and your game stay as they are.', href: '/teams' }
+        : { title: `${text(p.teamName) || 'The other team'} called off their challenge`, body: '', href: '/teams' };
+    case 'challenge_expired':
+      return { title: 'Your challenge has run out', body: 'No team took it up in time. Post a new one when you’re ready.', href: text(p.teamId) ? `/teams/${text(p.teamId)}` : '/teams' };
+    case 'team_booking': {
+      const dates = Array.isArray(p.dates) ? (p.dates as string[]) : [];
+      const what = p.kind === 'match' ? 'match' : 'training';
+      return {
+        title: `${text(p.teamName)} ${what}: are you in?`,
+        body: [text(p.venue), dates.length > 1 ? `${dates.length} weeks: ${dates.map((d) => fmtDateTime(d)).join(', ')}` : when(p.startsAt)].filter(Boolean).join(' - '),
+        href: text(p.matchId) ? `/games/${text(p.matchId)}` : '/teams',
+      };
+    }
+    case 'team_challenged':
+      return { title: `${text(p.teamName) || 'A team'} challenged you to a match`, body: [text(p.venue), when(p.startsAt)].filter(Boolean).join(' - '), href: '/explore?tab=teams' };
+    case 'booking_game_unvenued':
+      return {
+        title: Number(p.count ?? 1) > 1 ? `${text(p.count)} games need a new venue` : 'Your game needs a new venue',
+        body: [text(p.title), `${text(p.venue)} cancelled the booking`, when(p.startsAt)].filter(Boolean).join(' - '),
+        href: text(p.matchId) ? `/games/${text(p.matchId)}` : '/explore',
       };
     case 'booking_cancelled_by_venue':
       return {
@@ -249,10 +296,40 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       };
     case 'scoreboard_replaced':
       return { title: 'Someone else is now running the scoreboard', body: text(p.title), href: null };
+    case 'game_result_corrected':
+      return {
+        title: 'Score corrected',
+        body: `${text(p.homeName)} ${text(p.home)} - ${text(p.away)} ${text(p.awayName)}`,
+        href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
+      };
+    case 'game_needs_result': {
+      if (text(p.competitionId)) {
+        const n = Number(p.count ?? 1);
+        return { title: n === 1 ? 'A result is missing' : `${n} results are missing`, body: text(p.title), href: `/competitions/${text(p.competitionId)}?tab=fixtures` };
+      }
+      const scored = p.home != null && p.away != null;
+      return {
+        title: 'How did it finish?',
+        body: scored ? `${text(p.title)}: the scoreboard stopped at ${text(p.home)}-${text(p.away)}.` : `${text(p.title)} has no result yet.`,
+        href: `/games/${encodeURIComponent(text(p.matchId))}`,
+      };
+    }
+    case 'late_taps':
+      return {
+        title: 'Late scores from a scorer’s phone',
+        body: `${text(p.title)}: their taps arrived after the result and would make it ${text(p.home)}-${text(p.away)}. The result has not changed.`,
+        href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : null,
+      };
+    case 'player_left':
+      return {
+        title: text(p.playerName) ? `${text(p.playerName)} dropped out` : 'A player dropped out',
+        body: text(p.title) ? `${text(p.title)} has a place free.` : 'Your game has a place free.',
+        href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
+      };
     case 'game_result':
       return {
         title: 'Final score',
-        body: `${text(p.homeName)} ${text(p.home)} - ${text(p.away)} ${text(p.awayName)}`,
+        body: `${text(p.homeName)} ${text(p.home)} - ${text(p.away)} ${text(p.awayName)}${p.auto ? '. Taken from the scoreboard, as nobody confirmed it. The host can correct it.' : ''}`,
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
       };
     case 'game_venue_booked':
@@ -383,7 +460,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
         href: `/competitions/${text(p.competitionId)}`,
       };
     case 'entry_withdrawn':
-      return { title: `A team withdrew from ${text(p.name)}`, body: '', href: `/competitions/${text(p.competitionId)}?tab=manage` };
+      return { title: `${text(p.teamName) || 'A team'} withdrew from ${text(p.name)}`, body: '', href: `/competitions/${text(p.competitionId)}?tab=manage` };
     case 'competition_started':
       return { title: `${text(p.name)}: the fixtures are out`, body: '', href: `/competitions/${text(p.competitionId)}?tab=fixtures` };
     case 'knockout_drawn':
@@ -405,11 +482,33 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
     case 'result_disputed':
       return { title: 'A result is disputed', body: text(p.name), href: `/competitions/${text(p.competitionId)}?tab=manage` };
     case 'game_result_final':
-      return { title: 'Result confirmed', body: `${text(p.name)}: ${String(p.home ?? '')}–${String(p.away ?? '')}`, href: `/competitions/${text(p.competitionId)}?tab=fixtures` };
+      return { title: p.corrected ? 'Result corrected' : 'Result confirmed', body: `${text(p.name)}: ${String(p.home ?? '')}–${String(p.away ?? '')}`, href: `/competitions/${text(p.competitionId)}?tab=fixtures` };
     case 'series_game_added':
       return { title: `You’re in next week: ${text(p.title)}`, body: 'As a regular you’re added to each new game.', href: text(p.matchId) ? `/games/${text(p.matchId)}` : null };
+    case 'follow_kickoff':
+      return { title: `${text(p.home)} v ${text(p.away)}`, body: `${text(p.name)}, ${when(p.startsAt)}`, href: `/competitions/${text(p.competitionId)}?tab=fixtures` };
+    case 'league_weekly':
+      return { title: `${text(p.name)}: this week`, body: text(p.summary), href: `/leagues/${text(p.leagueId)}` };
+    case 'league_listed_team':
+      return { title: `${text(p.teamName)} is in ${text(p.name)}`, body: 'The organiser added your team. See its fixtures and table.', href: `/competitions/${text(p.competitionId)}` };
+    case 'points_adjusted':
+      return { title: `${text(p.teamName)}: ${Number(p.points) > 0 ? '+' : ''}${text(p.points)} points`, body: `${text(p.name)}. ${text(p.reason)}`, href: `/competitions/${text(p.competitionId)}` };
+    case 'team_left_league':
+      return { title: `${text(p.teamName)} left ${text(p.name)}`, body: p.mode === 'walkover' ? 'Their remaining games are walkovers.' : 'Their games are cancelled and their results no longer count.', href: `/competitions/${text(p.competitionId)}` };
+    case 'team_claim_requested':
+      return { title: `${text(p.person) || 'Someone'} says they run ${text(p.teamName)}`, body: 'Check who they are, then approve or decline.', href: text(p.leagueId) ? `/leagues/${text(p.leagueId)}?tab=teams` : `/teams/${text(p.teamId)}` };
+    case 'team_claim_answered':
+      return p.approved === true
+        ? { title: `${text(p.teamName)} is yours`, body: 'You are its captain. Invite your players.', href: `/teams/${text(p.teamId)}` }
+        : { title: `Your claim on ${text(p.teamName)} was declined`, body: 'Ask the league organiser if this looks wrong.', href: `/teams/${text(p.teamId)}` };
+    case 'team_claim_reversed':
+      return { title: `${text(p.teamName)} was taken back`, body: 'The league organiser says the claim was a mistake. Contact them if you disagree.', href: `/teams/${text(p.teamId)}` };
+    case 'team_merge_requested':
+      return { title: `Merge ${text(p.dropName)} into ${text(p.keepName)}?`, body: 'A captain says these are the same team.', href: '/admin/venues' };
+    case 'team_merge_answered':
+      return { title: p.approved === true ? `${text(p.keepName)} is now one team` : 'The merge was declined', body: p.approved === true ? 'Both histories are together.' : `${text(p.dropName)} and ${text(p.keepName)} stay separate.`, href: text(p.teamId) ? `/teams/${text(p.teamId)}` : '/teams' };
     case 'result_posted':
-      return { title: 'New result in a competition you follow', body: '', href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}?tab=fixtures` : '/competitions' };
+      return { title: text(p.home) && text(p.away) ? `${text(p.home)} ${text(p.homeScore)}–${text(p.awayScore)} ${text(p.away)}` : 'New result in a competition you follow', body: text(p.name), href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}?tab=fixtures` : '/competitions' };
     case 'pool_challenge':
       return { title: 'Pool challenge', body: `Someone challenged you: ${text(p.game)}, race to ${text(p.raceTo)}.`, href: '/pool' };
     case 'pool_challenge_accepted':

@@ -215,6 +215,18 @@ export interface TableRow {
   points: number;
 }
 
+/** Added to a team's row: totals carried over from before Chabuka, or points given or taken by the organiser. */
+export interface TableAdjustment {
+  team_id: string;
+  played?: number;
+  won?: number;
+  drawn?: number;
+  lost?: number;
+  goals_for?: number;
+  goals_against?: number;
+  points?: number;
+}
+
 export interface PointsRule {
   win: number;
   draw: number;
@@ -232,6 +244,7 @@ export function leagueTable(
   points: PointsRule = { win: 3, draw: 1, loss: 0 },
   /** The order tie-breaks are applied in. Defaults to points, goal difference, goals scored, head to head. */
   order: readonly string[] | null = null,
+  adjustments: readonly TableAdjustment[] = [],
 ): TableRow[] {
   const rows = new Map<string, TableRow>(
     teamIds.map((teamId) => [teamId, { teamId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, goalDifference: 0, points: 0 }]),
@@ -263,6 +276,17 @@ export function leagueTable(
       h.points += points.draw;
       a.points += points.draw;
     }
+  }
+  for (const adj of adjustments) {
+    const r = rows.get(adj.team_id);
+    if (!r) continue;
+    r.played += adj.played ?? 0;
+    r.won += adj.won ?? 0;
+    r.drawn += adj.drawn ?? 0;
+    r.lost += adj.lost ?? 0;
+    r.goalsFor += adj.goals_for ?? 0;
+    r.goalsAgainst += adj.goals_against ?? 0;
+    r.points += adj.points ?? 0;
   }
   for (const r of rows.values()) r.goalDifference = r.goalsFor - r.goalsAgainst;
   const headToHead = (x: string, y: string): number => {
@@ -460,6 +484,10 @@ export const reportResultSchema = z.object({
   awayScore: z.number().int().min(0).max(999),
   /** Knockout tie that ends level: who won the shoot-out. */
   winnerTeamId: uuid.optional(),
+  /** Shown the result this replaces, and changing it on purpose. */
+  replace: z.boolean().optional(),
+  /** Shown the running scoreboard, and ending it with this score. */
+  endBoard: z.boolean().optional(),
 });
 export type ReportResultInput = z.infer<typeof reportResultSchema>;
 
@@ -486,4 +514,5 @@ export const createSeriesSchema = z.object({
 });
 export type CreateSeriesInput = z.infer<typeof createSeriesSchema>;
 export const seriesIdSchema = z.object({ seriesId: uuid });
+export const endSeriesSchema = z.object({ seriesId: uuid, cancelGames: z.boolean().optional() });
 export const skipOccurrenceSchema = z.object({ matchId: uuid, reason: optText(200) });

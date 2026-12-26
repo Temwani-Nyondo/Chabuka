@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import * as g from './guardians.js';
 
@@ -47,7 +47,7 @@ function world() {
       },
     },
   };
-  return { t, created, svc: client as never };
+  return { t, created, svc: withRpc(client) as never };
 }
 
 afterEach(() => {

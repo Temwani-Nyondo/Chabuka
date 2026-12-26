@@ -53,6 +53,7 @@ export function statusBadge(l: MatchListing): { label: string; tone: 'live' | 'h
   if (m.status === 'cancelled') return { label: 'Cancelled', tone: 'live' };
   if (m.status === 'postponed') return { label: 'Postponed', tone: 'hl' };
   if (m.status === 'finished') return { label: 'Finished', tone: 'muted' };
+  if (m.status === 'no_result') return { label: 'No result', tone: 'muted' };
   const startedAgo = Date.now() - new Date(m.starts_at).getTime();
   if (startedAgo > 4 * 3600 * 1000) return { label: 'Awaiting result', tone: 'muted' };
   if (startedAgo >= 0) return { label: 'Under way', tone: 'live' };

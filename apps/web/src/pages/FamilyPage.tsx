@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, Copy, KeyRound, Plus, Shield, Smartphone, Trash2, UserPlus, Users } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
@@ -114,6 +115,7 @@ function ChildSheet({ child, token, onClose, onChanged }: { child: Child; token:
     fam.childDashboard(token, child.id).then(setWeek).catch((e: Error) => setError(e.message));
   }, [token, child.id]);
   useEffect(loadWeek, [loadWeek]);
+  useDataChanged(loadWeek);
 
   const run = async (fn: () => Promise<unknown>, after?: () => void) => {
     setBusy(true);
@@ -325,6 +327,7 @@ export default function FamilyPage() {
     fam.fetchFamily(token).then(setData).catch((e: Error) => setError(e.message));
   }, [token]);
   useEffect(load, [load]);
+  useDataChanged(load);
 
   const add = async () => {
     setBusy(true);

@@ -299,16 +299,16 @@ export async function readSportFeed(
   if (venueErr) throw new Error(venueErr.message);
   const venues = (venueRows ?? []) as { id: string; name: string; area: string | null; lat: number | null; lng: number | null; sports: string[] | null; photos: string[] | null; price_note: string | null }[];
   const venueIds = venues.map((v) => v.id);
-  const spaceMin = new Map<string, { price: number | null; currency: string | null }>();
+  const spaceMin = new Map<string, { price: number | null; currency: string | null; perHour: boolean }>();
   // Golf venues selling tee times: priced per player, paid at the course.
   const teeVenues = new Map<string, { price: number | null; currency: string | null }>();
   const booking = new Map<string, string>();
   if (venueIds.length) {
     const [{ data: spaces }, { data: links }] = await Promise.all([
-      svc.from('venue_spaces').select('venue_id,hourly_price,currency,active,booking_kind,tee').in('venue_id', venueIds),
+      svc.from('venue_spaces').select('venue_id,hourly_price,currency,active,booking_kind,tee,sessions').in('venue_id', venueIds),
       svc.from('venue_waitapp_links').select('venue_id,booking_page').in('venue_id', venueIds),
     ]);
-    for (const s of (spaces ?? []) as { venue_id: string; hourly_price: number | string | null; currency: string | null; active: boolean; booking_kind?: string | null; tee?: { pricePerPlayer?: number | null } | null }[]) {
+    for (const s of (spaces ?? []) as { venue_id: string; hourly_price: number | string | null; currency: string | null; active: boolean; booking_kind?: string | null; tee?: { pricePerPlayer?: number | null } | null; sessions?: { price?: number | null }[] | null }[]) {
       if (!s.active) continue;
       if (s.booking_kind === 'tee') {
         const p = s.tee?.pricePerPlayer ?? null;
@@ -316,9 +316,11 @@ export async function readSportFeed(
         continue;
       }
       const cur = spaceMin.get(s.venue_id);
-      const p = s.hourly_price == null ? null : Number(s.hourly_price);
-      if (!cur) spaceMin.set(s.venue_id, { price: p, currency: s.currency });
-      else if (p != null && (cur.price == null || p < cur.price)) spaceMin.set(s.venue_id, { price: p, currency: s.currency });
+      // Slot types price the whole slot, not the hour.
+      const slots = (s.sessions ?? []).flatMap((t) => (t.price ? [Number(t.price)] : []));
+      const perHour = !s.sessions?.length;
+      const p = !perHour ? (slots.length ? Math.min(...slots) : null) : s.hourly_price == null ? null : Number(s.hourly_price);
+      if (!cur || (p != null && (cur.price == null || p < cur.price))) spaceMin.set(s.venue_id, { price: p, currency: s.currency, perHour });
     }
     for (const l of (links ?? []) as { venue_id: string; booking_page: string | null }[]) if (l.booking_page) booking.set(l.venue_id, l.booking_page);
   }
@@ -360,7 +362,7 @@ export async function readSportFeed(
         lat: v.lat,
         lng: v.lng,
         startsAt: null,
-        priceLabel: space.price != null && space.price > 0 ? `From ${money(space.price, space.currency)} an hour` : v.price_note,
+        priceLabel: space.price != null && space.price > 0 ? `From ${money(space.price, space.currency)}${space.perHour ? ' an hour' : ''}` : v.price_note,
         spotsLeft: null,
         image: v.photos?.[0] ?? null,
         chabukaUrl: `${base}/venues/${v.id}`,

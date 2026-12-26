@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blankCard } from '@chabuka/shared';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { deleteCourse, deleteRound, getCourse, logRound, myGolf, pickableCourses, saveCourse, venueCourses } from './golf.js';
 
@@ -28,7 +28,7 @@ function world(sports = ['golf']) {
       throw new Error(`unexpected table ${table}`);
     },
   };
-  return { t, client: client as never };
+  return { t, client: withRpc(client) as never };
 }
 
 const card18 = () => blankCard(18).map((h) => (h.holeNo === 3 ? { ...h, par: 3 } : h.holeNo === 7 ? { ...h, par: 5 } : h));

@@ -38,6 +38,11 @@ import {
   type RoutePoint,
   TSHIRT_SIZES,
 } from '@chabuka/shared';
+import { change, commit, versionOf } from './lifecycle.js';
+import type { Check, Write } from './lifecycle.js';
+import { ENTRY_TRIES, cancelEntry, entriesRefunded, entryNow, entryPaid, saveEntry } from './entries.js';
+import { notes } from './notes.js';
+import type { Told } from './notes.js';
 import { ActionError, notifyUsers } from './actions.js';
 import { detailColumns } from './competitions.js';
 import { waitappCall } from './waitapp.js';
@@ -428,22 +433,19 @@ export async function openRaceEntries(svc: SupabaseClient, userId: string, raw: 
 
 // --- Entering ---------------------------------------------------------------------------------
 
-async function assignBib(svc: SupabaseClient, entry: EntryRow, distance: DistanceRow): Promise<number> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const { data } = await svc.from('race_entries').select('bib').eq('competition_id', entry.competition_id);
-    const taken = new Set(((data ?? []) as { bib: number | null }[]).map((r) => r.bib).filter((b): b is number => b != null));
-    const { data: fresh } = await svc.from('race_distances').select('next_bib').eq('id', distance.id).maybeSingle();
-    const bib = nextBib(distance.bib_from, distance.bib_to, (fresh as { next_bib: number | null } | null)?.next_bib ?? distance.next_bib, taken);
-    if (bib == null) throw new ActionError(409, `${distance.name} has run out of bib numbers. The organiser needs to extend the range.`);
-    const { error } = await svc.from('race_entries').update({ bib, status: 'confirmed' }).eq('id', entry.id);
-    if (!error) {
-      await svc.from('race_distances').update({ next_bib: bib + 1 }).eq('id', distance.id);
-      return bib;
-    }
-    // Lost a race for that number (unique index): try the next one.
-  }
-  throw new ActionError(409, 'Could not give out a bib number. Try again.');
+/** The next free number for a distance, or null when its range is used up. The database refuses a number given twice. */
+async function freeBib(svc: SupabaseClient, raceId: string, distance: DistanceRow): Promise<{ bib: number; version: number | null } | null> {
+  const version = await versionOf(svc, 'race_distances', distance.id);
+  const { data } = await svc.from('race_entries').select('bib').eq('competition_id', raceId);
+  const taken = new Set(((data ?? []) as { bib: number | null }[]).map((r) => r.bib).filter((b): b is number => b != null));
+  const { data: fresh } = await svc.from('race_distances').select('next_bib').eq('id', distance.id).maybeSingle();
+  const bib = nextBib(distance.bib_from, distance.bib_to, (fresh as { next_bib: number | null } | null)?.next_bib ?? distance.next_bib, taken);
+  return bib == null ? null : { bib, version };
 }
+/** Giving a number out moves the counter in the same step. */
+const bibWork = (distance: DistanceRow, b: { bib: number; version: number | null } | null): { checks: Check[]; writes: Write[] } =>
+  b ? { checks: [{ table: 'race_distances', id: distance.id, version: b.version }], writes: [{ op: 'update', table: 'race_distances', where: { id: distance.id }, set: { next_bib: b.bib + 1 } }] } : { checks: [], writes: [] };
+const noBibs = (d: DistanceRow) => new ActionError(409, `${d.name} has run out of bib numbers. The organiser needs to extend the range.`);
 
 /**
  * Enter a runner. `userId` is the Chabuka account entering; null for a guest entry made on WaitApp, which carries
@@ -452,6 +454,9 @@ async function assignBib(svc: SupabaseClient, entry: EntryRow, distance: Distanc
 export async function enterRace(svc: SupabaseClient, userId: string | null, raw: unknown, deps: Deps & { guestEmail?: string } = {}) {
   const input = enterRaceSchema.parse(raw);
   const now = deps.now ?? new Date();
+  await expireStalePending(svc, input.competitionId, now);
+  return change(async () => {
+  const version = await versionOf(svc, 'competitions', input.competitionId);
   const race = await loadRace(svc, input.competitionId);
   if (race.status !== 'registration') throw new ActionError(409, 'Entries for this race are closed.');
   if (race.visibility === 'private' && race.organiser_id !== userId) throw new ActionError(409, 'This race is not open for entries yet.');
@@ -469,7 +474,6 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
     chosenGroup = settings.ageBands.find((b) => b.label === (input.ageGroup ?? '').trim())?.label ?? null;
     if (!chosenGroup) throw new ActionError(400, 'Pick your age group.');
   }
-  await expireStalePending(svc, race.id, now);
   const entries = await entriesOf(svc, race.id);
   const live = entries.filter((e) => e.distance_id === distance.id && holding(e, now));
   if (live.length >= distance.field_limit) throw new ActionError(409, `The ${distance.name} is full.`);
@@ -486,6 +490,10 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
   for (const q of required) {
     if (!input.answers.find((a) => a.label === q.label && a.answer.trim())) throw new ActionError(400, `Answer: ${q.label}`);
   }
+  const free = distance.price <= 0;
+  if (!free && !race.waitapp_checkout_url) throw new ActionError(409, 'Paid entry for this race is not open yet. Check back soon.');
+  const number = free ? await freeBib(svc, race.id, distance) : null;
+  if (free && !number) throw noBibs(distance);
   const id = crypto.randomUUID();
   const row = {
     id,
@@ -501,21 +509,21 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
     expected_minutes: input.expectedMinutes ?? null,
     wave: waveFor(input.expectedMinutes, settings.waves),
     tshirt: settings.tshirts ? (input.tshirt ?? null) : null,
-    status: 'pending_payment' as const,
+    status: free ? 'confirmed' : 'pending_payment',
+    ...(number ? { bib: number.bib } : {}),
     answers: input.answers,
     waiver_accepted_at: now.toISOString(),
     created_at: now.toISOString(),
   };
-  const { error } = await svc.from('race_entries').insert(row);
-  if (error) throw new ActionError(500, 'Could not save the entry.');
-  await svc.from('race_entry_private').insert({
-    entry_id: id,
-    phone: input.phone,
-    emergency_name: input.emergencyName,
-    emergency_phone: input.emergencyPhone,
-    medical_note: input.medicalNote || null,
+  const work = bibWork(distance, number);
+  await saveEntry(svc, 'race_entries', { id: race.id, version }, userId, row, {
+    checks: work.checks,
+    writes: [
+      { op: 'insert', table: 'race_entry_private', row: { entry_id: id, phone: input.phone, emergency_name: input.emergencyName, emergency_phone: input.emergencyPhone, medical_note: input.medicalNote || null } },
+      ...work.writes,
+    ],
+    ...(number ? { told: [{ to: [userId], type: 'race_entry_confirmed', payload: { competitionId: race.id, title: race.name, distance: distance.name, bib: number.bib, runner: input.runnerName } }] } : {}),
   });
-  const entry = { ...row, bib: null, paid_ref: null, ticket_ids: [], checked_in_at: null } as EntryRow;
   // Entering themselves and happy to keep it: fill in what their profile is missing, so the next entry does not ask.
   if (userId && input.forSelf && input.saveToProfile) {
     const { data: p } = await svc.from('profiles').select('gender').eq('id', userId).maybeSingle();
@@ -525,20 +533,13 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
     if (Object.keys(patch).length) await svc.from('profiles').update(patch).eq('id', userId);
   }
 
-  if (distance.price <= 0) {
-    const bib = await assignBib(svc, entry, distance);
-    await notifyUsers([userId], 'race_entry_confirmed', { competitionId: race.id, title: race.name, distance: distance.name, bib, runner: input.runnerName });
-    return { state: 'confirmed', entryId: id, bib, checkoutUrl: null };
-  }
-  if (!race.waitapp_checkout_url) {
-    await svc.from('race_entries').update({ status: 'cancelled' }).eq('id', id);
-    throw new ActionError(409, 'Paid entry for this race is not open yet. Check back soon.');
-  }
-  const sep = race.waitapp_checkout_url.includes('?') ? '&' : '?';
+  if (number) return { state: 'confirmed', entryId: id, bib: number.bib, checkoutUrl: null };
+  const sep = race.waitapp_checkout_url!.includes('?') ? '&' : '?';
   // One ticket, the right ticket type preselected, and the entry reference WaitApp sends back when it is paid.
   const tier = distance.waitapp_tier_id ? `&tier=${encodeURIComponent(distance.waitapp_tier_id)}` : '';
   const checkoutUrl = `${race.waitapp_checkout_url}${sep}cref=${encodeURIComponent(`race:${id}`)}${tier}&qty=1`;
   return { state: 'pending_payment', entryId: id, bib: null, checkoutUrl, holdMinutes: PENDING_HOLD_MS / 60_000 };
+  }, ENTRY_TRIES);
 }
 
 /** ticket.issued with ref "race:<entryId>": the entry is paid. Idempotent on the payment id. */
@@ -548,30 +549,37 @@ export async function confirmRaceFromTicket(
 ): Promise<{ handled: boolean }> {
   const entryId = /^race:([0-9a-f-]{36})$/i.exec(t.ref)?.[1];
   if (!entryId) return { handled: false };
-  const { data } = await svc.from('race_entries').select('*').eq('id', entryId).maybeSingle();
-  const entry = data as EntryRow | null;
-  if (!entry) return { handled: false };
-  const race = await loadRace(svc, entry.competition_id);
-  if (race.waitapp_event_id !== t.eventId) throw new ActionError(400, 'That payment is for another event.');
-  if (entry.paid_ref === t.paymentId) return { handled: true };
-  if (entry.status === 'refunded') return { handled: true };
-  await svc.from('race_entries').update({ paid_ref: t.paymentId, ticket_ids: t.ticketIds }).eq('id', entry.id);
-  // Paid means in, even if the hold had lapsed: WaitApp's tier capacity already stopped overselling.
-  let { distance } = await loadDistance(svc, entry.distance_id);
-  // The runner bought a different ticket type than the distance they filled in: they get the distance they paid for.
-  if (t.tierName && distance.waitapp_tier_name && t.tierName !== distance.waitapp_tier_name) {
-    const paidFor = (await distancesOf(svc, race.id)).find((d) => d.waitapp_tier_name === t.tierName);
-    if (!paidFor) {
-      await notifyUsers([race.organiser_id], 'race_payment_mismatch', { competitionId: race.id, title: race.name, runner: entry.runner_name, tier: t.tierName });
-      return { handled: true };
-    }
-    await svc.from('race_entries').update({ distance_id: paidFor.id }).eq('id', entry.id);
-    entry.distance_id = paidFor.id;
-    distance = paidFor;
-  }
-  const bib = entry.bib ?? (await assignBib(svc, { ...entry, paid_ref: t.paymentId }, distance));
-  await notifyUsers([entry.user_id], 'race_entry_confirmed', { competitionId: race.id, title: race.name, distance: distance.name, bib, runner: entry.runner_name });
-  return { handled: true };
+  return entryPaid<EntryRow>(
+    svc,
+    'race_entries',
+    entryId,
+    t,
+    (e) => e.runner_name,
+    async (e) => {
+      const race = await loadRace(svc, e.competition_id);
+      if (race.waitapp_event_id !== t.eventId) throw new ActionError(400, 'That payment is for another event.');
+      return race;
+    },
+    async (entry, race) => {
+      let { distance } = await loadDistance(svc, entry.distance_id);
+      const extra: Told[] = [];
+      // The runner bought a different ticket type than the distance they filled in: they get the distance they paid for.
+      if (t.tierName && distance.waitapp_tier_name && t.tierName !== distance.waitapp_tier_name) {
+        const paidFor = (await distancesOf(svc, race.id)).find((d) => d.waitapp_tier_name === t.tierName);
+        if (paidFor) distance = paidFor;
+        // A ticket type Chabuka doesn't know: they are in for what they filled in, and the organiser is asked to look.
+        else extra.push({ to: [race.organiser_id], type: 'race_payment_mismatch', payload: { competitionId: race.id, title: race.name, runner: entry.runner_name, tier: t.tierName } });
+      }
+      const number = entry.bib == null || distance.id !== entry.distance_id ? await freeBib(svc, race.id, distance) : null;
+      const bib = number?.bib ?? (distance.id === entry.distance_id ? entry.bib : null);
+      if (bib == null) extra.push({ to: [race.organiser_id], type: 'race_bibs_out', payload: { competitionId: race.id, title: race.name, distance: distance.name, runner: entry.runner_name } });
+      return {
+        set: { distance_id: distance.id, bib },
+        ...bibWork(distance, number),
+        told: [{ to: [entry.user_id], type: 'race_entry_confirmed', payload: { competitionId: race.id, title: race.name, distance: distance.name, bib: bib ?? '', runner: entry.runner_name } }, ...extra],
+      };
+    },
+  );
 }
 
 /** The WaitApp event behind a race, if `eventId` is one. */
@@ -584,49 +592,59 @@ export async function raceForEvent(svc: SupabaseClient, eventId: string): Promis
 /** ticket.refunded for a race: the entry is refunded and its place freed. The bib is never reused. */
 export async function raceTicketsRefunded(svc: SupabaseClient, race: RaceRow, ticketIds: string[]) {
   const hit = (await entriesOf(svc, race.id)).filter((e) => (e.ticket_ids ?? []).some((t) => ticketIds.includes(t)) && e.status !== 'refunded');
-  for (const e of hit) {
-    await svc.from('race_entries').update({ status: 'refunded' }).eq('id', e.id);
-    await notifyUsers([e.user_id], 'race_entry_refunded', { competitionId: race.id, title: race.name, runner: e.runner_name });
-  }
-  return { handled: true };
+  return entriesRefunded(svc, 'race_entries', hit, 'race_entry_refunded', (e) => ({ competitionId: race.id, title: race.name, runner: e.runner_name }));
 }
 
 export async function cancelRaceEntry(svc: SupabaseClient, userId: string, raw: unknown) {
   const { entryId } = raceEntryIdSchema.parse(raw);
-  const { data } = await svc.from('race_entries').select('*').eq('id', entryId).maybeSingle();
-  const entry = data as EntryRow | null;
-  if (!entry) throw new ActionError(404, 'Entry not found.');
-  const race = await loadRace(svc, entry.competition_id);
-  const organiser = race.organiser_id === userId;
-  if (entry.user_id !== userId && !organiser) throw new ActionError(403, 'Only the runner who entered or the organiser can cancel.');
-  if (entry.status === 'cancelled' || entry.status === 'refunded') return { state: entry.status };
-  if (entry.paid_ref && !organiser) {
-    throw new ActionError(409, 'This entry is paid. Ask the organiser to cancel it: refunds are handled on WaitApp under their policy.');
-  }
-  await svc.from('race_entries').update({ status: 'cancelled' }).eq('id', entry.id);
-  if (organiser && entry.user_id !== userId) {
-    await notifyUsers([entry.user_id], 'race_entry_cancelled', { competitionId: race.id, title: race.name, runner: entry.runner_name });
-  }
-  return { state: 'cancelled' };
+  return cancelEntry<EntryRow>(svc, 'race_entries', userId, entryId, () => new ActionError(404, 'Entry not found.'), async (entry) => {
+    const race = await loadRace(svc, entry.competition_id);
+    const organiser = race.organiser_id === userId;
+    if (entry.user_id !== userId && !organiser) throw new ActionError(403, 'Only the runner who entered or the organiser can cancel.');
+    if (entry.paid_ref && !organiser && entry.status === 'confirmed') {
+      throw new ActionError(409, 'This entry is paid. Ask the organiser to cancel it: refunds are handled on WaitApp under their policy.');
+    }
+    return { told: organiser ? { to: [entry.user_id], type: 'race_entry_cancelled', payload: { competitionId: race.id, title: race.name, runner: entry.runner_name } } : null };
+  });
 }
 
 export async function moveRaceEntry(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = moveRaceEntrySchema.parse(raw);
-  const { data } = await svc.from('race_entries').select('*').eq('id', input.entryId).maybeSingle();
-  const entry = data as EntryRow | null;
-  if (!entry) throw new ActionError(404, 'Entry not found.');
-  const race = await loadRace(svc, entry.competition_id);
-  requireOrganiser(race, userId);
-  const { distance } = await loadDistance(svc, input.distanceId);
-  if (distance.competition_id !== race.id) throw new ActionError(400, 'That distance belongs to another race.');
-  if (distance.id === entry.distance_id) return { state: 'unchanged' };
-  const live = (await entriesOf(svc, race.id)).filter((e) => e.distance_id === distance.id && holding(e, new Date()));
-  if (live.length >= distance.field_limit) throw new ActionError(409, `The ${distance.name} is full.`);
-  await svc.from('race_entries').update({ distance_id: distance.id, bib: null }).eq('id', entry.id);
-  await svc.from('race_results').delete().eq('entry_id', entry.id);
-  const bib = entry.status === 'confirmed' ? await assignBib(svc, { ...entry, distance_id: distance.id }, distance) : null;
-  await notifyUsers([entry.user_id], 'race_entry_moved', { competitionId: race.id, title: race.name, distance: distance.name, bib, runner: entry.runner_name });
-  return { state: 'moved', bib };
+  return change(async () => {
+    const now = await entryNow<EntryRow>(svc, 'race_entries', input.entryId);
+    if (!now) throw new ActionError(404, 'Entry not found.');
+    const { entry } = now;
+    const raceVersion = await versionOf(svc, 'competitions', entry.competition_id);
+    const race = await loadRace(svc, entry.competition_id);
+    requireOrganiser(race, userId);
+    const { distance } = await loadDistance(svc, input.distanceId);
+    if (distance.competition_id !== race.id) throw new ActionError(400, 'That distance belongs to another race.');
+    if (distance.id === entry.distance_id) return { state: 'unchanged' };
+    if (entry.status === 'cancelled' || entry.status === 'refunded') throw new ActionError(409, 'This entry is no longer in the race.');
+    const live = (await entriesOf(svc, race.id)).filter((e) => e.distance_id === distance.id && holding(e, new Date()));
+    if (live.length >= distance.field_limit) throw new ActionError(409, `The ${distance.name} is full.`);
+    const number = entry.status === 'confirmed' ? await freeBib(svc, race.id, distance) : null;
+    if (entry.status === 'confirmed' && !number) throw noBibs(distance);
+    const bib = number?.bib ?? null;
+    const work = bibWork(distance, number);
+    await commit(svc, {
+      checks: [{ table: 'race_entries', id: entry.id, version: now.version }, { table: 'competitions', id: race.id, version: raceVersion, touch: true }, ...work.checks],
+      event: {
+        entity: 'race_entries',
+        entity_id: entry.id,
+        type: 'move',
+        actor_id: userId,
+        data: notes(null, [{ to: [entry.user_id], type: 'race_entry_moved', payload: { competitionId: race.id, title: race.name, distance: distance.name, bib, runner: entry.runner_name } }]),
+      },
+      writes: [
+        { op: 'update', table: 'race_entries', where: { id: entry.id }, set: { distance_id: distance.id, bib }, expect: 1 },
+        // A time belongs to the distance it was run over.
+        { op: 'delete', table: 'race_results', where: { entry_id: entry.id } },
+        ...work.writes,
+      ],
+    });
+    return { state: 'moved', bib };
+  }, ENTRY_TRIES);
 }
 
 export async function checkInRunner(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -655,7 +673,7 @@ export async function startGun(svc: SupabaseClient, userId: string, raw: unknown
   }
   const at = input.at ?? (deps.now ?? new Date()).toISOString();
   await svc.from('race_distances').update({ gun_started_at: at }).eq('id', distance.id);
-  if (race.status === 'registration') await svc.from('competitions').update({ status: 'live' }).eq('id', race.id);
+  if (race.status === 'registration') await svc.from('competitions').update({ status: 'live' }).eq('id', race.id).eq('status', 'registration');
   // Changing the start time re-times every finish so far.
   await retimeDistance(svc, { ...distance, gun_started_at: at });
   return { state: 'started', at };
@@ -833,8 +851,11 @@ export async function setResult(svc: SupabaseClient, userId: string, raw: unknow
 /** Ranks a distance's results (overall, gender, age group) and shows them to everyone; runners hear their time. */
 export async function publishResults(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = publishResultsSchema.parse(raw);
+  return change(async () => {
+  const version = await versionOf(svc, 'race_distances', input.distanceId);
   const { distance, race } = await loadDistance(svc, input.distanceId);
   requireOrganiser(race, userId);
+  if (race.status === 'cancelled') throw new ActionError(409, 'This race was cancelled.');
   if (!input.publish) {
     await svc.from('race_distances').update({ results_published: false }).eq('id', distance.id);
     return { state: 'hidden' };
@@ -851,33 +872,53 @@ export async function publishResults(svc: SupabaseClient, userId: string, raw: u
       seconds: num(r.chip_seconds) ?? num(r.gun_seconds),
     })),
   );
-  for (const [entryId, pos] of ranks) {
-    await svc.from('race_results').update({ overall_pos: pos.overall, gender_pos: pos.gender, age_pos: pos.age }).eq('entry_id', entryId);
-  }
   const firstTime = !distance.results_published;
-  await svc.from('race_distances').update({ results_published: true }).eq('id', distance.id);
   const finishers = results.filter((r) => r.status === 'finished').length;
-  if (firstTime) {
-    for (const r of results) {
-      const e = entries.get(r.entry_id);
-      if (!e) continue;
-      const pos = ranks.get(r.entry_id);
-      await notifyUsers([e.user_id], 'race_result', {
-        competitionId: race.id,
-        title: race.name,
-        distance: distance.name,
-        runner: e.runner_name,
-        time: formatDuration(num(r.chip_seconds) ?? num(r.gun_seconds)),
-        position: pos?.overall ?? null,
-        of: finishers,
-        status: r.status,
-      });
-    }
-  }
-  if (firstTime) await eventNewsToCircle(svc, race.id, `${race.name}: ${distance.name} results are out (${finishers} finishers).`);
   const allDone = (await distancesOf(svc, race.id)).every((d) => d.id === distance.id || d.results_published);
-  if (allDone) await svc.from('competitions').update({ status: 'finished' }).eq('id', race.id);
+  await commit(svc, {
+    checks: [{ table: 'race_distances', id: distance.id, version }],
+    event: {
+      entity: 'competitions',
+      entity_id: race.id,
+      type: 'race_results',
+      actor_id: userId,
+      data: {
+        distanceId: distance.id,
+        ...notes(
+          null,
+          firstTime
+            ? results.map((r) => {
+                const e = entries.get(r.entry_id);
+                return (
+                  e && {
+                    to: [e.user_id],
+                    type: 'race_result',
+                    payload: {
+                      competitionId: race.id,
+                      title: race.name,
+                      distance: distance.name,
+                      runner: e.runner_name,
+                      time: formatDuration(num(r.chip_seconds) ?? num(r.gun_seconds)),
+                      position: ranks.get(r.entry_id)?.overall ?? null,
+                      of: finishers,
+                      status: r.status,
+                    },
+                  }
+                );
+              })
+            : [],
+        ),
+      },
+    },
+    writes: [
+      ...[...ranks].map(([entryId, pos]) => ({ op: 'update' as const, table: 'race_results', where: { entry_id: entryId }, set: { overall_pos: pos.overall, gender_pos: pos.gender, age_pos: pos.age } })),
+      { op: 'update', table: 'race_distances', where: { id: distance.id }, set: { results_published: true } },
+      ...(allDone && race.status !== 'finished' ? [{ op: 'update' as const, table: 'competitions', where: { id: race.id }, set: { status: 'finished' } }] : []),
+    ],
+  });
+  if (firstTime) await eventNewsToCircle(svc, race.id, `${race.name}: ${distance.name} results are out (${finishers} finishers).`);
   return { state: 'published', finishers };
+  });
 }
 
 // --- Reads ------------------------------------------------------------------------------------

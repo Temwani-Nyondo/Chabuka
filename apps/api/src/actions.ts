@@ -1,5 +1,9 @@
 import * as vb from './venueBooking.js';
 import { sendPush } from './push.js';
+import { MoveError, StaleError, change, commit, currentEvent, versionOf } from './lifecycle.js';
+import type { Write } from './lifecycle.js';
+import { notes } from './notes.js';
+import * as games from './games.js';
 import * as races from './races.js';
 import * as social from './social.js';
 import * as records from './records.js';
@@ -9,6 +13,7 @@ import * as golf from './golf.js';
 import * as golfDays from './golfDays.js';
 import {
   acceptChallengeSchema,
+  describeNote,
   addDisciplineSchema,
   addPlaceSchema,
   announcementSchema,
@@ -59,6 +64,7 @@ import {
   reportResultSchema,
   reviewEntrySchema,
   scheduleFixtureSchema,
+  endSeriesSchema,
   seriesIdSchema,
   skipOccurrenceSchema,
   sponsorInputSchema,
@@ -69,7 +75,6 @@ import {
   reportUserSchema,
   requestBookingSchema,
   respondBookingSchema,
-  roundRobinPairings,
   setAvailabilitySchema,
   setGameTypesSchema,
   setPositionSchema,
@@ -87,7 +92,6 @@ import {
   venueSlotSchema,
 } from '@chabuka/shared';
 import {
-  advanceKnockout,
   cancelCompetition,
   confirmResult,
   createCompetitionV2,
@@ -100,17 +104,19 @@ import {
   leaveSeries,
   registerTeam,
   addEntryTeam,
+  adjustmentsOf,
   captainLinks,
+  leagueRole,
   removeSponsor,
   reportResult,
   reviewEntry,
   scheduleFixture,
   skipOccurrence,
   startKnockout,
-  topUpSeries,
   updateCompetition,
   upsertSponsor,
   withdrawEntry,
+  withdrawResult,
 } from './competitions.js';
 import type {
   UpdateMatchInput,
@@ -161,7 +167,7 @@ import type {
   Venue,
   VenueSlot,
 } from '@chabuka/shared';
-import { availableActions, availableChallengeActions } from '@chabuka/shared';
+import { availableActions, pollIsOpen } from '@chabuka/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from './supabase.js';
 import { guardiansFor, refuseIfMinor } from './guardians.js';
@@ -194,22 +200,6 @@ async function joinedCount(db: SupabaseClient, matchId: string): Promise<number>
     .eq('status', 'joined');
   if (error) throw dbError(error);
   return count ?? 0;
-}
-
-async function participantStatus(
-  db: SupabaseClient,
-  matchId: string,
-  userId: string,
-): Promise<'joined' | 'withdrawn' | null> {
-  const { data, error } = await db
-    .from('match_participants')
-    .select('status')
-    .eq('match_id', matchId)
-    .eq('user_id', userId)
-    .maybeSingle();
-  if (error) throw dbError(error);
-  const status = (data as { status?: unknown } | null)?.status;
-  return status === 'joined' || status === 'withdrawn' ? status : null;
 }
 
 function resultFor(
@@ -261,37 +251,39 @@ export async function createMatch(
       );
     }
   }
-  const { data, error } = await db
-    .from('matches')
-    .insert({
-      organiser_id: userId,
-      sport_id: input.sportId,
-      title: input.title,
-      starts_at: input.startsAt,
-      venue_id: input.venueId ?? null,
-      place_id: input.placeId ?? null,
-      venue_name: input.venueName ?? null,
-      lat: input.lat ?? null,
-      lng: input.lng ?? null,
-      area: input.area,
-      format: input.format ?? null,
-      capacity: input.capacity,
-      level: input.level,
-      kind: 'players',
-      visibility: input.visibility,
-      status: 'open',
-      notes: input.notes ?? null,
-      circle_id: input.circleId ?? null,
-    })
-    .select('id')
-    .single();
-  if (error) throw dbError(error);
-  const matchId = (data as { id: string }).id;
-
-  const { error: joinErr } = await db
-    .from('match_participants')
-    .insert({ match_id: matchId, user_id: userId, status: 'joined' });
-  if (joinErr) throw dbError(joinErr);
+  // The game and its host's place are saved together: a game never exists without its host.
+  const matchId = crypto.randomUUID();
+  await commit(privilegedClient(db), {
+    event: { entity: 'matches', entity_id: matchId, type: 'create', actor_id: userId },
+    writes: [
+      {
+        op: 'insert',
+        table: 'matches',
+        row: {
+          id: matchId,
+          organiser_id: userId,
+          sport_id: input.sportId,
+          title: input.title,
+          starts_at: input.startsAt,
+          venue_id: input.venueId ?? null,
+          place_id: input.placeId ?? null,
+          venue_name: input.venueName ?? null,
+          lat: input.lat ?? null,
+          lng: input.lng ?? null,
+          area: input.area,
+          format: input.format ?? null,
+          capacity: input.capacity,
+          level: input.level,
+          kind: 'players',
+          visibility: input.visibility,
+          status: 'open',
+          notes: input.notes ?? null,
+          circle_id: input.circleId ?? null,
+        },
+      },
+      { op: 'insert', table: 'match_participants', row: { match_id: matchId, user_id: userId, status: 'joined' } },
+    ],
+  });
 
   // Asking the venue for the slot ties the game to its booking. A refused request
   // never blocks the game itself: the organiser can retry from the venue page.
@@ -324,20 +316,6 @@ export async function createMatch(
   return { matchId, ...resultFor(match, userId, true, count, 'organiser'), ...(booking ? { booking } : {}) };
 }
 
-// A game that sells tickets is joined by buying one and left by refunding it,
-// both on WaitApp. Letting the free buttons through would either oversell the
-// game or leave a paid-for spot with nobody on it.
-async function refuseIfTicketed(db: SupabaseClient, matchId: string, what: 'join' | 'withdraw'): Promise<void> {
-  const { data } = await db.from('match_ticketing').select('match_id').eq('match_id', matchId).maybeSingle();
-  if (!data) return;
-  throw new ActionError(
-    409,
-    what === 'join'
-      ? 'This game sells tickets. Buy a ticket to join.'
-      : 'This game sells tickets. Ask for a refund through WaitApp to give up your spot.',
-  );
-}
-
 /** A player's first name from their public card, or null. Never fails the caller. */
 export async function firstNameOf(db: SupabaseClient, userId: string): Promise<string | null> {
   try {
@@ -364,28 +342,12 @@ export async function joinMatch(
   if (new Date(match.starts_at).getTime() < Date.now()) {
     throw new ActionError(409, 'This game has already started or finished.');
   }
-  await refuseIfTicketed(db, matchId, 'join');
   await refuseIfMinor(privilegedClient(db), userId, "Under-18s don't join open pickup games on Chabuka. They play through their team, school or club.");
-  const existing = await participantStatus(db, matchId, userId);
-  const before = await joinedCount(db, matchId);
-  if (existing === 'joined') {
-    // Already in (the organiser always is): a clear state, so Gaffer and the app don't report a fresh join.
-    return resultFor(match, userId, true, before, match.organiser_id === userId ? 'already_organiser' : 'already_joined');
-  }
-  if (before >= match.capacity) {
-    throw new ActionError(409, 'This match is full.');
-  }
-  const { error } = await db
-    .from('match_participants')
-    .upsert({ match_id: matchId, user_id: userId, status: 'joined' }, { onConflict: 'match_id,user_id' });
-  if (error) throw dbError(error);
-  if (match.organiser_id !== userId) {
-    // The joiner's first name, so the organiser reads "Mutale joined" (they see the same name on the roster).
-    const playerName = await firstNameOf(db, userId);
-    await notifyUsers([match.organiser_id], 'player_joined', { matchId, title: match.title, ...(playerName ? { playerName } : {}) });
-  }
+  const taken = await games.takePlace(privilegedClient(db), userId, matchId);
   const after = await joinedCount(db, matchId);
-  return resultFor(match, userId, true, after, 'joined');
+  // Already in (the organiser always is): a clear state, so Gaffer and the app don't report a fresh join.
+  const state = taken.changed ? 'joined' : match.organiser_id === userId ? 'already_organiser' : 'already_joined';
+  return resultFor({ ...match, status: taken.game.status as Match['status'] }, userId, true, after, state);
 }
 
 export async function withdrawMatch(
@@ -394,25 +356,11 @@ export async function withdrawMatch(
   matchId: string,
 ): Promise<ActionResult> {
   const match = await loadMatch(db, matchId);
-  await refuseIfTicketed(db, matchId, 'withdraw');
-  const existing = await participantStatus(db, matchId, userId);
-  if (existing !== 'joined') {
-    const count = await joinedCount(db, matchId);
-    const state = match.organiser_id === userId ? 'organiser' : 'not_joined';
-    return resultFor(match, userId, false, count, state);
-  }
-  const { error } = await db
-    .from('match_participants')
-    .update({ status: 'withdrawn' })
-    .eq('match_id', matchId)
-    .eq('user_id', userId);
-  if (error) throw dbError(error);
+  const left = await games.leavePlace(privilegedClient(db), userId, matchId);
   const count = await joinedCount(db, matchId);
   const state = match.organiser_id === userId ? 'organiser' : 'not_joined';
-  return resultFor(match, userId, false, count, state);
+  return resultFor({ ...match, status: left.game.status as Match['status'] }, userId, false, count, state);
 }
-
-// --- Teams + challenges ---
 
 async function loadTeam(db: SupabaseClient, teamId: string): Promise<Team> {
   const { data, error } = await db.from('teams').select('*').eq('id', teamId).maybeSingle();
@@ -493,6 +441,7 @@ export async function postChallenge(
   if (new Date(input.windowEnd).getTime() <= new Date(input.windowStart).getTime()) {
     throw new ActionError(400, 'The window must end after it starts.');
   }
+  if (new Date(input.windowEnd).getTime() < Date.now()) throw new ActionError(400, 'That time has already passed.');
   const { data, error } = await db
     .from('challenges')
     .insert({
@@ -527,6 +476,22 @@ function privilegedClient(db: SupabaseClient): SupabaseClient {
   }
 }
 
+/** A challenge as it is now, with the version a change must still find when it saves. */
+async function challengeNow(svc: SupabaseClient, id: string): Promise<{ challenge: Challenge; version: number | null }> {
+  const version = await versionOf(svc, 'challenges', id);
+  return { challenge: await loadChallenge(svc, id), version };
+}
+
+/** After this nobody can answer it any more: the time offered has passed. */
+const challengeEnds = (c: Challenge) => new Date(c.proposed_starts_at ?? c.window_end).getTime();
+
+const leaders = async (svc: SupabaseClient, teamIds: (string | null | undefined)[]) => {
+  const ids = teamIds.filter((t): t is string => !!t);
+  if (!ids.length) return [];
+  const { data } = await svc.from('team_members').select('user_id,role').in('team_id', ids).in('role', ['owner', 'captain']);
+  return ((data ?? []) as { user_id: string }[]).map((m) => m.user_id);
+};
+
 export async function acceptChallenge(
   db: SupabaseClient,
   userId: string,
@@ -534,78 +499,121 @@ export async function acceptChallenge(
   opponentTeamId: string,
   startsAt?: string,
 ): Promise<unknown> {
-  const challenge = await loadChallenge(db, challengeId);
-  const acceptingOwnProposal = challenge.status === 'reschedule_proposed';
-  if (challenge.status !== 'open' && !acceptingOwnProposal) {
-    throw new ActionError(409, 'This challenge is no longer open.');
-  }
-  // Open: the opponent captain accepts. Reschedule proposed: the posting
-  // captain accepts the proposed time.
-  const actingTeamId = acceptingOwnProposal ? challenge.team_id : opponentTeamId;
-  const opponentId = acceptingOwnProposal ? challenge.opponent_team_id : opponentTeamId;
-  if (!opponentId) throw new ActionError(409, 'No opponent team on this challenge.');
-  if (!acceptingOwnProposal && opponentId === challenge.team_id) {
-    throw new ActionError(409, 'A team cannot accept its own challenge.');
-  }
-  await requireCaptain(db, actingTeamId, userId);
-  const home = await loadTeam(db, challenge.team_id);
-  const away = await loadTeam(db, opponentId);
-  const starts = challenge.proposed_starts_at ?? startsAt ?? challenge.window_start;
-  // Both writes land on rows the accepter does not own (the poster's match
-  // and challenge), so RLS would refuse them on the caller's client. The
-  // authorization above already ran — captains on the acting side only —
-  // so the service client finishes the agreed writes, same as notifications.
-  const service = privilegedClient(db);
-  const { data: matchRow, error: matchErr } = await service
-    .from('matches')
-    .insert({
-      organiser_id: challenge.created_by,
-      sport_id: challenge.sport_id,
-      title: `${home.name} vs ${away.name}`,
-      starts_at: starts,
-      area: challenge.area,
-      format: challenge.format,
-      capacity: 22,
-      level: challenge.level,
-      kind: 'team-vs-team',
-      visibility: 'public',
-      status: 'open',
-    })
-    .select('id')
-    .single();
-  if (matchErr) throw dbError(matchErr);
-  const matchId = (matchRow as { id: string }).id;
-  const { error: updErr } = await service
-    .from('challenges')
-    .update({ status: 'accepted', opponent_team_id: opponentId, match_id: matchId })
-    .eq('id', challenge.id);
-  if (updErr) throw dbError(updErr);
-  const updated = await loadChallenge(db, challenge.id);
-  return { state: 'accepted', actions: ['directions'], challenge: updated, matchId };
+  // The game and the challenge belong to other people too, so the service client saves them; the captain checks are here.
+  const svc = privilegedClient(db);
+  const matchId = await change(async () => {
+    const { challenge, version } = await challengeNow(svc, challengeId);
+    const acceptingOwnProposal = challenge.status === 'reschedule_proposed';
+    if (challenge.status !== 'open' && !acceptingOwnProposal) {
+      throw new ActionError(409, challenge.status === 'accepted' ? 'This challenge has already been accepted.' : 'This challenge is no longer open.');
+    }
+    // Open: the opponent captain accepts. Another time proposed: the posting captain accepts that time.
+    const actingTeamId = acceptingOwnProposal ? challenge.team_id : opponentTeamId;
+    const opponentId = acceptingOwnProposal ? challenge.opponent_team_id : opponentTeamId;
+    if (!opponentId) throw new ActionError(409, 'No opponent team on this challenge.');
+    if (challenge.target_team_id && opponentId !== challenge.target_team_id) throw new ActionError(403, 'This challenge was sent to another team.');
+    if (!acceptingOwnProposal && opponentId === challenge.team_id) {
+      throw new ActionError(409, 'A team cannot accept its own challenge.');
+    }
+    await requireCaptain(svc, actingTeamId, userId);
+    const [home, away] = await Promise.all([loadTeam(svc, challenge.team_id), loadTeam(svc, opponentId)]);
+    if (home.sport_id !== away.sport_id) throw new ActionError(409, 'That team plays a different sport.');
+    // Taken up part-way through the window: the game starts from now, not in the past.
+    // Sent with a booked pitch: the game is already in the calendar, at that time.
+    const booked = challenge.target_team_id ? challenge.match_id : null;
+    if (booked) {
+      const { data } = await svc.from('matches').select('status').eq('id', booked).maybeSingle();
+      if (!data || (data as { status: string }).status === 'cancelled') throw new ActionError(409, 'That game was called off.');
+    }
+    const wanted = challenge.proposed_starts_at ?? (booked ? undefined : startsAt) ?? challenge.window_start;
+    const inWindow = !challenge.proposed_starts_at && !startsAt && new Date(challenge.window_end).getTime() > Date.now();
+    const starts = new Date(wanted).getTime() < Date.now() && inWindow ? new Date().toISOString() : wanted;
+    if (new Date(starts).getTime() < Date.now() - 60_000) throw new ActionError(409, 'That time has already passed. Agree a new one.');
+    const id = booked ?? crypto.randomUUID();
+    const title = `${home.name} vs ${away.name}`;
+    await commit(svc, {
+      checks: [{ table: 'challenges', id: challenge.id, version }],
+      event: {
+        entity: 'challenges',
+        entity_id: challenge.id,
+        type: 'accept',
+        actor_id: userId,
+        data: { matchId: id, ...notes(userId, [{ to: await leaders(svc, [home.id, away.id]), type: 'challenge_accepted', payload: { matchId: id, title, startsAt: starts } }]) },
+      },
+      writes: [
+        booked
+          ? { op: 'update', table: 'matches', where: { id }, set: { title, kind: 'team-vs-team', visibility: 'public', capacity: 22 }, expect: 1 }
+          : {
+              op: 'insert',
+              table: 'matches',
+              row: {
+                id,
+                organiser_id: challenge.created_by,
+                sport_id: challenge.sport_id,
+                title,
+                starts_at: starts,
+                area: challenge.area ?? null,
+                format: challenge.format ?? null,
+                capacity: 22,
+                level: challenge.level ?? null,
+                kind: 'team-vs-team',
+                visibility: 'public',
+                status: 'open',
+              },
+            },
+        { op: 'update', table: 'challenges', where: { id: challenge.id }, set: { status: 'accepted', opponent_team_id: opponentId, match_id: id }, expect: 1 },
+      ],
+    });
+    return id;
+  });
+  return { state: 'accepted', actions: ['directions'], challenge: await loadChallenge(svc, challengeId), matchId };
 }
 
+/** The team that posted a challenge calls it off; a team that proposed another time takes the proposal back, which leaves the challenge open for others. */
 export async function declineChallenge(
   db: SupabaseClient,
   userId: string,
   challengeId: string,
   opponentTeamId?: string,
 ): Promise<unknown> {
-  const challenge = await loadChallenge(db, challengeId);
-  if (challenge.status !== 'open' && challenge.status !== 'reschedule_proposed') {
-    throw new ActionError(409, 'This challenge is no longer open.');
-  }
-  // Either side can end it: posting captain withdraws, opponent declines.
-  const asPoster = await myTeamRole(db, challenge.team_id, userId);
-  if (asPoster !== 'owner' && asPoster !== 'captain') {
-    if (!opponentTeamId) throw new ActionError(403, 'Only a team captain or owner can do that.');
-    await requireCaptain(db, opponentTeamId, userId);
-  }
-  // An opponent's decline touches the poster's row; the caller checks above
-  // already ran, so the service client applies the agreed update.
-  const { error } = await privilegedClient(db).from('challenges').update({ status: 'declined' }).eq('id', challenge.id);
-  if (error) throw dbError(error);
-  const updated = await loadChallenge(db, challenge.id);
-  return challengeResult(updated, []);
+  const svc = privilegedClient(db);
+  await change(async () => {
+    const { challenge, version } = await challengeNow(svc, challengeId);
+    if (challenge.status !== 'open' && challenge.status !== 'reschedule_proposed') {
+      throw new ActionError(409, 'This challenge is no longer open.');
+    }
+    const role = await myTeamRole(svc, challenge.team_id, userId);
+    const poster = role === 'owner' || role === 'captain';
+    // The team it was sent to can say no; the other side's booking and game stay.
+    const sentTo = !poster && challenge.status === 'open' ? (challenge.target_team_id ?? null) : null;
+    if (!poster) {
+      const other = sentTo ?? challenge.opponent_team_id;
+      if (!other || (opponentTeamId && opponentTeamId !== other)) throw new ActionError(403, 'Only the team that posted this challenge can call it off.');
+      await requireCaptain(svc, other, userId);
+    }
+    const team = await loadTeam(svc, poster ? challenge.team_id : (sentTo ?? challenge.opponent_team_id!));
+    const hear = poster ? (challenge.opponent_team_id ?? challenge.target_team_id) : challenge.team_id;
+    await commit(svc, {
+      checks: [{ table: 'challenges', id: challenge.id, version }],
+      event: {
+        entity: 'challenges',
+        entity_id: challenge.id,
+        type: poster || sentTo ? 'decline' : 'withdraw_time',
+        actor_id: userId,
+        data: notes(userId, [{ to: await leaders(svc, [hear]), type: poster || sentTo ? 'challenge_declined' : 'challenge_time_withdrawn', payload: { teamName: team.name, teamId: challenge.team_id, ...(sentTo ? { turnedDown: true } : {}) } }]),
+      },
+      writes: [
+        {
+          op: 'update',
+          table: 'challenges',
+          where: { id: challenge.id },
+          set: poster || sentTo ? { status: 'declined' } : { status: 'open', opponent_team_id: null, proposed_starts_at: null },
+          expect: 1,
+        },
+      ],
+    });
+  });
+  return challengeResult(await loadChallenge(svc, challengeId), []);
 }
 
 export async function proposeTime(
@@ -615,31 +623,47 @@ export async function proposeTime(
   opponentTeamId: string,
   proposedStartsAt: string,
 ): Promise<unknown> {
-  const challenge = await loadChallenge(db, challengeId);
-  if (challenge.status !== 'open') {
-    throw new ActionError(409, 'This challenge is no longer open.');
-  }
-  if (opponentTeamId === challenge.team_id) {
-    throw new ActionError(409, 'A team cannot propose a time on its own challenge.');
-  }
-  await requireCaptain(db, opponentTeamId, userId);
-  // Same ownership problem as accept/decline: the service client applies it
-  // after the captain check above.
-  const { error } = await privilegedClient(db)
-    .from('challenges')
-    .update({
-      status: 'reschedule_proposed',
-      opponent_team_id: opponentTeamId,
-      proposed_starts_at: proposedStartsAt,
-    })
-    .eq('id', challenge.id);
-  if (error) throw dbError(error);
-  const updated = await loadChallenge(db, challenge.id);
-  return challengeResult(updated, availableChallengeActions({
-    status: updated.status,
-    isPosterTeamMember: false,
-    isCaptainOrOwner: true,
-  }));
+  const svc = privilegedClient(db);
+  if (new Date(proposedStartsAt).getTime() < Date.now()) throw new ActionError(400, 'Pick a time in the future.');
+  await change(async () => {
+    const { challenge, version } = await challengeNow(svc, challengeId);
+    if (challenge.status !== 'open') {
+      throw new ActionError(409, challenge.status === 'reschedule_proposed' ? 'Another team has already proposed a time. Wait for the answer.' : 'This challenge is no longer open.');
+    }
+    if (opponentTeamId === challenge.team_id) {
+      throw new ActionError(409, 'A team cannot propose a time on its own challenge.');
+    }
+    if (challenge.target_team_id) throw new ActionError(409, 'The pitch is booked for this time. Accept it or turn it down.');
+    await requireCaptain(svc, opponentTeamId, userId);
+    const team = await loadTeam(svc, opponentTeamId);
+    if (team.sport_id !== challenge.sport_id) throw new ActionError(409, 'That team plays a different sport.');
+    await commit(svc, {
+      checks: [{ table: 'challenges', id: challenge.id, version }],
+      event: {
+        entity: 'challenges',
+        entity_id: challenge.id,
+        type: 'propose',
+        actor_id: userId,
+        data: notes(userId, [{ to: await leaders(svc, [challenge.team_id]), type: 'challenge_time_proposed', payload: { challengeId: challenge.id, teamName: team.name, teamId: challenge.team_id, startsAt: proposedStartsAt } }]),
+      },
+      writes: [{ op: 'update', table: 'challenges', where: { id: challenge.id }, set: { status: 'reschedule_proposed', opponent_team_id: opponentTeamId, proposed_starts_at: proposedStartsAt }, expect: 1 }],
+    });
+  });
+  return challengeResult(await loadChallenge(svc, challengeId), []);
+}
+
+/** Nobody answered in time: the challenge lapses and its team hears so. */
+export async function expireChallenge(svc: SupabaseClient, challengeId: string, now: Date = new Date()): Promise<boolean> {
+  return change(async () => {
+    const { challenge, version } = await challengeNow(svc, challengeId);
+    if ((challenge.status !== 'open' && challenge.status !== 'reschedule_proposed') || challengeEnds(challenge) > now.getTime()) return false;
+    await commit(svc, {
+      checks: [{ table: 'challenges', id: challenge.id, version }],
+      event: { entity: 'challenges', entity_id: challenge.id, type: 'expire', data: notes(null, [{ to: await leaders(svc, [challenge.team_id]), type: 'challenge_expired', payload: { teamId: challenge.team_id } }]) },
+      writes: [{ op: 'update', table: 'challenges', where: { id: challenge.id }, set: { status: 'expired' }, expect: 1 }],
+    });
+    return true;
+  });
 }
 
 // --- Team availability polls: captains ask "who's in?", members answer. ---
@@ -692,9 +716,7 @@ export async function answerPoll(
   input: AnswerPollInput,
 ): Promise<unknown> {
   const poll = await loadPoll(db, input.pollId);
-  if (poll.status !== 'open') {
-    throw new ActionError(409, 'This poll is closed.');
-  }
+  if (!pollIsOpen(poll)) throw new ActionError(409, 'This poll is closed.');
   await requireTeamMember(db, poll.team_id, userId);
   const { error } = await db
     .from('poll_responses')
@@ -710,22 +732,8 @@ export async function reportScore(
   input: ReportScoreInput,
 ): Promise<unknown> {
   const match = await loadMatch(db, input.matchId);
-  if (match.organiser_id !== userId) {
-    throw new ActionError(403, 'Only the organiser can report the score.');
-  }
-  // A score on a game that has kicked off closes it out, so it counts in
-  // everyone's record. A score typed in early is kept but the game stays open.
-  const kickedOff = new Date(match.starts_at).getTime() <= Date.now();
-  const closes = kickedOff && match.status !== 'cancelled';
-  const patch: Record<string, unknown> = { home_score: input.homeScore, away_score: input.awayScore };
-  if (closes) patch['status'] = 'finished';
-  const { error } = await db.from('matches').update(patch).eq('id', match.id);
-  if (error) throw dbError(error);
-  return {
-    state: 'reported',
-    actions: [],
-    match: { ...match, ...patch },
-  };
+  const out = await games.reportMatchScore(privilegedClient(db), userId, input);
+  return { state: out.result === 'corrected' ? 'corrected' : 'reported', actions: [], match: { ...match, ...matchSchema.parse(out.game) } };
 }
 
 // --- Organiser game management: edit, move, cancel, close out. ---
@@ -734,79 +742,9 @@ export async function updateMatch(
   userId: string,
   input: UpdateMatchInput,
 ): Promise<unknown> {
-  const match = await loadMatch(db, input.matchId);
-  if (match.organiser_id !== userId) {
-    throw new ActionError(403, 'Only the organiser can change this game.');
-  }
-  if (match.status === 'cancelled') {
-    throw new ActionError(409, 'This game was cancelled. Create a new one instead.');
-  }
-  if (match.status === 'finished' && input.status !== 'finished') {
-    throw new ActionError(409, 'This game is finished. Only its score can change now.');
-  }
-  const moving = input.startsAt !== undefined && input.startsAt !== match.starts_at;
-  const cancelling = input.status === 'cancelled';
-  const { data: ticketing } = await db.from('match_ticketing').select('match_id').eq('match_id', match.id).maybeSingle();
-  if (ticketing && (moving || cancelling || input.status === 'postponed')) {
-    throw new ActionError(
-      409,
-      'This game sells tickets through WaitApp. Cancel or move it there so ticket holders are refunded or told.',
-    );
-  }
-  if (moving && new Date(input.startsAt as string).getTime() < Date.now()) {
-    throw new ActionError(409, 'Pick a time in the future.');
-  }
-  if (input.status === 'finished' && new Date(match.starts_at).getTime() > Date.now()) {
-    throw new ActionError(409, 'A game can only be finished after it kicks off.');
-  }
-  const joined = await joinedCount(db, match.id);
-  if (input.capacity !== undefined && input.capacity < joined) {
-    throw new ActionError(409, `${joined} players are already in, so the game needs at least ${joined} spots.`);
-  }
-
-  const patch: Record<string, unknown> = {};
-  if (input.title !== undefined) patch['title'] = input.title;
-  if (input.startsAt !== undefined) patch['starts_at'] = input.startsAt;
-  if (input.capacity !== undefined) patch['capacity'] = input.capacity;
-  if (input.level !== undefined) patch['level'] = input.level;
-  if (input.notes !== undefined) patch['notes'] = input.notes || null;
-  if (input.status !== undefined) {
-    patch['status'] = input.status;
-  } else if (moving && match.status === 'postponed') {
-    // A new time brings a postponed game back.
-    patch['status'] = 'open';
-  }
-  // Keep open/full honest after a capacity change.
-  const capacity = (patch['capacity'] as number | undefined) ?? match.capacity;
-  const status = (patch['status'] as string | undefined) ?? match.status;
-  if (status === 'full' && joined < capacity) patch['status'] = 'open';
-  if (status === 'open' && joined >= capacity && match.kind === 'players') patch['status'] = 'full';
-  if (Object.keys(patch).length === 0) {
-    return { state: 'unchanged', actions: [], match };
-  }
-
-  const { error } = await db.from('matches').update(patch).eq('id', match.id);
-  if (error) throw dbError(error);
-  const updated = await loadMatch(db, match.id);
-
-  // Tell the players who are in. Best-effort, never fails the edit.
-  const { data: parts } = await db
-    .from('match_participants')
-    .select('user_id')
-    .eq('match_id', match.id)
-    .eq('status', 'joined');
-  const others = ((parts ?? []) as { user_id: string }[]).map((p) => p.user_id).filter((id) => id !== userId);
-  if (cancelling) {
-    await notifyUsers(others, 'game_cancelled', { matchId: match.id, title: updated.title, reason: input.reason ?? '' });
-  } else if (moving || input.status === 'postponed') {
-    await notifyUsers(others, 'game_postponed', {
-      matchId: match.id,
-      title: updated.title,
-      newDate: moving ? updated.starts_at : '',
-      reason: input.reason ?? '',
-    });
-  }
-  return { state: 'updated', actions: [], match: updated };
+  await loadMatch(db, input.matchId);
+  const out = await games.changeMatch(privilegedClient(db), userId, input);
+  return { state: out.changed ? 'updated' : 'unchanged', actions: [], match: matchSchema.parse(out.game) };
 }
 
 // --- Venue system (Amendment 3): profiles, dashboard, free bookings ---
@@ -906,11 +844,15 @@ export async function createVenueSlot(
     throw new ActionError(400, 'Give the currency for a priced slot.');
   }
   const weekMs = 7 * 24 * 60 * 60 * 1000;
+  if (new Date(input.endsAt).getTime() < Date.now()) throw new ActionError(400, 'That time has already passed.');
+  const svc = privilegedClient(db);
+  return change(async () => {
+  const venueVersion = await versionOf(svc, 'venues', input.venueId);
   // Block publishing a window that overlaps an existing slot: the usual mistake with
   // weekly repeats, and the calendar would otherwise show two slots for one time.
   const firstStart = new Date(input.startsAt).getTime();
   const lastEnd = new Date(input.endsAt).getTime() + (input.repeatWeeks - 1) * weekMs;
-  const { data: existing, error: existingErr } = await db
+  const { data: existing, error: existingErr } = await svc
     .from('venue_slots')
     .select('starts_at,ends_at')
     .eq('venue_id', input.venueId)
@@ -929,6 +871,7 @@ export async function createVenueSlot(
     }
   }
   const rows = Array.from({ length: input.repeatWeeks }, (_, i) => ({
+    id: crypto.randomUUID(),
     venue_id: input.venueId,
     starts_at: new Date(new Date(input.startsAt).getTime() + i * weekMs).toISOString(),
     ends_at: new Date(new Date(input.endsAt).getTime() + i * weekMs).toISOString(),
@@ -936,11 +879,24 @@ export async function createVenueSlot(
     price: input.price ?? null,
     currency: input.price !== undefined ? (input.currency ?? null) : null,
   }));
-  const { data, error } = await db.from('venue_slots').insert(rows).select('id');
-  if (error) throw dbError(error);
-  const ids = (data as { id: string }[]) ?? [];
-  const slot = await loadSlot(db, ids[0]?.id ?? '');
-  return { state: 'created', actions: ['request_booking'], slot, created: ids.length };
+  // Counted as a change to the venue, so pressing the button twice can't publish the same times twice.
+  await commit(svc, { checks: [{ table: 'venues', id: input.venueId, version: venueVersion, touch: true }], writes: [{ op: 'insert', table: 'venue_slots', rows }] });
+  return { state: 'created', actions: ['request_booking'], slot: await loadSlot(svc, rows[0]!.id), created: rows.length };
+  });
+}
+
+type BookingNow = Booking & { space_id?: string | null };
+async function bookingNow(svc: SupabaseClient, id: string): Promise<{ booking: BookingNow; version: number | null }> {
+  const version = await versionOf(svc, 'bookings', id);
+  const { data } = await svc.from('bookings').select('space_id').eq('id', id).maybeSingle();
+  return { booking: { ...(await loadBooking(svc, id)), space_id: (data as { space_id?: string | null } | null)?.space_id ?? null }, version };
+}
+const venueNameOf = async (svc: SupabaseClient, venueId: string) => ((await svc.from('venues').select('name').eq('id', venueId).maybeSingle()).data as { name?: string } | null)?.name ?? '';
+
+/** Everyone who runs a venue: its owner and staff. */
+async function venueManagers(svc: SupabaseClient, venueId: string, ownerId: string | null | undefined): Promise<string[]> {
+  const { data } = await svc.from('venue_staff').select('user_id').eq('venue_id', venueId);
+  return [...(ownerId ? [ownerId] : []), ...((data ?? []) as { user_id: string }[]).map((r) => r.user_id)];
 }
 
 export async function requestBooking(
@@ -948,59 +904,49 @@ export async function requestBooking(
   userId: string,
   input: RequestBookingInput,
 ): Promise<unknown> {
-  const venue = await loadVenue(db, input.venueId);
+  const svc = privilegedClient(db);
+  const venue = await loadVenue(svc, input.venueId);
   if (venue.status !== 'approved') {
     throw new ActionError(409, 'This venue is waiting for approval and cannot take bookings yet.');
   }
-  let startsAt = input.requestedStartsAt ?? null;
-  if (input.slotId) {
-    const slot = await loadSlot(db, input.slotId);
-    if (slot.venue_id !== venue.id) throw new ActionError(400, 'That slot is for another venue.');
-    // Paid slots are collected through WaitApp, which is not switched on yet:
-    // refuse rather than quietly book a priced slot for free.
-    if (slot.price != null && slot.price > 0) {
-      throw new ActionError(409, 'This slot is paid. Paid booking is not available yet.');
+  if (input.matchId && (await loadMatch(svc, input.matchId)).organiser_id !== userId) throw new ActionError(403, 'Only the game organiser can book a venue for it.');
+  const id = crypto.randomUUID();
+  await change(async () => {
+    const slotVersion = input.slotId ? await versionOf(svc, 'venue_slots', input.slotId) : null;
+    let startsAt = input.requestedStartsAt ?? null;
+    if (input.slotId) {
+      const slot = await loadSlot(svc, input.slotId);
+      if (slot.venue_id !== venue.id) throw new ActionError(400, 'That slot is for another venue.');
+      // Paid slots are collected through WaitApp, which is not switched on yet:
+      // refuse rather than quietly book a priced slot for free.
+      if (slot.price != null && slot.price > 0) {
+        throw new ActionError(409, 'This slot is paid. Paid booking is not available yet.');
+      }
+      startsAt = slot.starts_at;
+      const { data: mine } = await svc.from('bookings').select('id').eq('slot_id', slot.id).eq('requester_id', userId).in('status', ['requested', 'confirmed']);
+      if (((mine as unknown[]) ?? []).length > 0) throw new ActionError(409, 'You already have a booking for this slot.');
+      if ((await confirmedForSlot(svc, slot.id)) >= slot.capacity) throw new ActionError(409, 'This slot is fully booked.');
     }
-    startsAt = slot.starts_at;
-    const { data: mine } = await db
-      .from('bookings')
-      .select('id')
-      .eq('slot_id', slot.id)
-      .eq('requester_id', userId)
-      .eq('status', 'confirmed');
-    const { data: requested } = await db
-      .from('bookings')
-      .select('id')
-      .eq('slot_id', slot.id)
-      .eq('requester_id', userId)
-      .eq('status', 'requested');
-    if (((mine as unknown[]) ?? []).length > 0 || ((requested as unknown[]) ?? []).length > 0) {
-      throw new ActionError(409, 'You already have a booking for this slot.');
-    }
-  }
-  const { data, error } = await db
-    .from('bookings')
-    .insert({
-      venue_id: venue.id,
-      slot_id: input.slotId ?? null,
-      match_id: input.matchId ?? null,
-      requester_id: userId,
-      requested_starts_at: startsAt,
-      status: 'requested',
-    })
-    .select('id')
-    .single();
-  if (error) throw dbError(error);
-  const booking = await loadBooking(db, (data as { id: string }).id);
-  if (venue.owner_id && venue.owner_id !== userId) {
-    await notifyUsers([venue.owner_id], 'booking_requested', {
-      bookingId: booking.id,
-      venueId: venue.id,
-      title: venue.name,
-      startsAt,
-      matchId: input.matchId ?? null,
+    if (startsAt && new Date(startsAt).getTime() < Date.now()) throw new ActionError(409, 'That time has already passed.');
+    await commit(svc, {
+      checks: input.slotId ? [{ table: 'venue_slots', id: input.slotId, version: slotVersion, touch: true }] : [],
+      event: {
+        entity: 'bookings',
+        entity_id: id,
+        type: 'request',
+        actor_id: userId,
+        data: notes(userId, [{ to: await venueManagers(svc, venue.id, venue.owner_id), type: 'booking_requested', payload: { bookingId: id, venueId: venue.id, title: venue.name, startsAt, matchId: input.matchId ?? null } }]),
+      },
+      writes: [
+        {
+          op: 'insert',
+          table: 'bookings',
+          row: { id, venue_id: venue.id, slot_id: input.slotId ?? null, match_id: input.matchId ?? null, requester_id: userId, requested_starts_at: startsAt, status: 'requested', source: 'player' },
+        },
+      ],
     });
-  }
+  });
+  const booking = await loadBooking(svc, id);
   return { state: booking.status, actions: ['cancel_booking'], booking };
 }
 
@@ -1010,94 +956,141 @@ export async function respondBooking(
   bookingId: string,
   decision: 'confirm' | 'decline',
 ): Promise<unknown> {
-  const booking = await loadBooking(db, bookingId);
-  await requireVenueOwner(db, booking.venue_id, userId);
-  if (booking.status !== 'requested') {
-    throw new ActionError(409, 'This booking has already been answered.');
+  const svc = privilegedClient(db);
+  const first = await bookingNow(svc, bookingId);
+  if (first.booking.space_id) {
+    // A booking of a space needs a free unit: the newer path finds it one.
+    const { respondSpaceBooking } = await import('./venueBooking.js');
+    await respondSpaceBooking(svc, userId, { venueId: first.booking.venue_id, bookingId, decision });
+  } else {
+    await requireVenueOwner(svc, first.booking.venue_id, userId);
+    await change(async () => {
+      const slotVersion = first.booking.slot_id ? await versionOf(svc, 'venue_slots', first.booking.slot_id) : null;
+      const { booking, version } = await bookingNow(svc, bookingId);
+      if (booking.status !== 'requested') throw new ActionError(409, 'This booking has already been answered.');
+      const yes = decision === 'confirm';
+      if (yes && booking.requested_starts_at && new Date(booking.requested_starts_at).getTime() < Date.now()) throw new ActionError(409, 'That time has already passed.');
+      if (yes && booking.slot_id) {
+        const slot = await loadSlot(svc, booking.slot_id);
+        if ((await confirmedForSlot(svc, slot.id)) >= slot.capacity) throw new ActionError(409, 'This slot is fully booked.');
+      }
+      await commit(svc, {
+        checks: [
+          { table: 'bookings', id: booking.id, version },
+          // Counted as a change to the slot, so two confirmations can't both take its last place.
+          ...(yes && booking.slot_id ? [{ table: 'venue_slots', id: booking.slot_id, version: slotVersion, touch: true }] : []),
+        ],
+        event: {
+          entity: 'bookings',
+          entity_id: booking.id,
+          type: decision,
+          actor_id: userId,
+          data: notes(userId, [{ to: [booking.requester_id], type: 'booking_answered', payload: { bookingId: booking.id, venueId: booking.venue_id, title: await venueNameOf(svc, booking.venue_id), decision, startsAt: booking.requested_starts_at ?? null } }]),
+        },
+        writes: [
+          { op: 'update', table: 'bookings', where: { id: booking.id }, set: { status: yes ? 'confirmed' : 'declined', decided_by: userId, decided_at: new Date().toISOString() }, expect: 1 },
+          ...(yes ? [{ op: 'insert' as const, table: 'tickets', row: { id: crypto.randomUUID(), booking_id: booking.id, user_id: booking.requester_id, code: ticketCode(), status: 'issued' } }] : []),
+        ],
+      });
+    });
   }
-  if (decision === 'decline') {
-    const { error } = await db.from('bookings').update({ status: 'declined' }).eq('id', booking.id);
-    if (error) throw dbError(error);
-    await notifyUsers([booking.requester_id], 'booking_answered', {
-    bookingId: booking.id,
-    venueId: booking.venue_id,
-    decision,
-  });
-    return { state: 'declined', actions: [], booking: await loadBooking(db, booking.id) };
-  }
-  let capacity = 1;
-  if (booking.slot_id) {
-    const slot = await loadSlot(db, booking.slot_id);
-    capacity = slot.capacity;
-    const confirmed = await confirmedForSlot(db, slot.id);
-    if (confirmed >= capacity) {
-      throw new ActionError(409, 'This slot is fully booked.');
-    }
-  }
-  const { error } = await db.from('bookings').update({ status: 'confirmed' }).eq('id', booking.id);
-  if (error) throw dbError(error);
-  await notifyUsers([booking.requester_id], 'booking_answered', {
-    bookingId: booking.id,
-    venueId: booking.venue_id,
-    decision,
-  });
-  const code = `CHB-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
-  const { data: ticketRow, error: ticketErr } = await db
-    .from('tickets')
-    .insert({ booking_id: booking.id, user_id: booking.requester_id, code, status: 'issued' })
-    .select('id')
-    .single();
-  if (ticketErr) throw dbError(ticketErr);
-  const { data: ticketData } = await db
-    .from('tickets')
-    .select('*')
-    .eq('id', (ticketRow as { id: string }).id)
-    .maybeSingle();
-  const ticket = ticketData ? ticketSchema.parse(ticketData) : null;
-  return { state: 'confirmed', actions: ['check_in_ticket'], booking: await loadBooking(db, booking.id), ticket };
+  const booking = await loadBooking(svc, bookingId);
+  if (decision === 'decline') return { state: 'declined', actions: [], booking };
+  const { data } = await svc.from('tickets').select('*').eq('booking_id', bookingId).maybeSingle();
+  return { state: booking.status, actions: ['check_in_ticket'], booking, ticket: data ? ticketSchema.parse(data) : null };
 }
 
+/** Either side can call a booking off; the other always hears. */
 export async function cancelBooking(
   db: SupabaseClient,
   userId: string,
   bookingId: string,
 ): Promise<unknown> {
-  const booking = await loadBooking(db, bookingId);
-  if (booking.requester_id !== userId) {
-    throw new ActionError(403, 'Only the person who booked can cancel it.');
+  const svc = privilegedClient(db);
+  const first = await bookingNow(svc, bookingId);
+  if (first.booking.space_id) {
+    const { cancelSpaceBooking } = await import('./venueBooking.js');
+    await cancelSpaceBooking(svc, userId, { bookingId });
+    return { state: 'cancelled', actions: [], booking: await loadBooking(svc, bookingId) };
   }
-  if (booking.status !== 'requested' && booking.status !== 'confirmed') {
-    throw new ActionError(409, 'This booking is already closed.');
-  }
-  const { error } = await db.from('bookings').update({ status: 'cancelled' }).eq('id', booking.id);
-  if (error) throw dbError(error);
-  const { error: ticketErr } = await db
-    .from('tickets')
-    .update({ status: 'cancelled' })
-    .eq('booking_id', booking.id)
-    .eq('status', 'issued');
-  if (ticketErr) throw dbError(ticketErr);
-  return { state: 'cancelled', actions: [], booking: await loadBooking(db, booking.id) };
+  await change(async () => {
+    const { booking, version } = await bookingNow(svc, bookingId);
+    const venue = await loadVenue(svc, booking.venue_id);
+    const managers = await venueManagers(svc, venue.id, venue.owner_id);
+    const mine = booking.requester_id === userId;
+    if (!mine && !managers.includes(userId)) throw new ActionError(403, 'Only the person who booked or the venue can cancel it.');
+    if (booking.status !== 'requested' && booking.status !== 'confirmed') throw new ActionError(409, 'This booking is already closed.');
+    const { data: used } = await svc.from('tickets').select('id').eq('booking_id', booking.id).eq('status', 'used').maybeSingle();
+    if (used) throw new ActionError(409, 'This booking has been used, so it can’t be cancelled.');
+    await commit(svc, {
+      checks: [{ table: 'bookings', id: booking.id, version }, ...(booking.slot_id ? [{ table: 'venue_slots', id: booking.slot_id, touch: true }] : [])],
+      event: {
+        entity: 'bookings',
+        entity_id: booking.id,
+        type: 'cancel',
+        actor_id: userId,
+        data: notes(userId, [
+          mine
+            ? { to: managers, type: 'booking_cancelled_by_player', payload: { bookingId: booking.id, venueId: venue.id, title: venue.name, count: 1, startsAt: booking.requested_starts_at ?? null } }
+            : { to: [booking.requester_id], type: 'booking_cancelled_by_venue', payload: { bookingId: booking.id, venueId: venue.id, title: venue.name, count: 1, reason: '', startsAt: booking.requested_starts_at ?? null } },
+        ]),
+      },
+      writes: [
+        { op: 'update', table: 'bookings', where: { id: booking.id }, set: { status: 'cancelled' }, expect: 1 },
+        { op: 'update', table: 'tickets', where: { booking_id: booking.id, status: 'issued' }, set: { status: 'cancelled' } },
+      ],
+    });
+  });
+  return { state: 'cancelled', actions: [], booking: await loadBooking(svc, bookingId) };
 }
+
+/** A request the venue never answered lapses when its time comes, and the person is told. */
+export async function expireBooking(svc: SupabaseClient, bookingId: string, now: Date = new Date()): Promise<boolean> {
+  return change(async () => {
+    const { booking, version } = await bookingNow(svc, bookingId);
+    if (booking.status !== 'requested' || !booking.requested_starts_at || new Date(booking.requested_starts_at).getTime() > now.getTime()) return false;
+    await commit(svc, {
+      checks: [{ table: 'bookings', id: booking.id, version }],
+      event: {
+        entity: 'bookings',
+        entity_id: booking.id,
+        type: 'expire',
+        data: notes(null, [{ to: [booking.requester_id], type: 'booking_answered', payload: { bookingId: booking.id, venueId: booking.venue_id, title: await venueNameOf(svc, booking.venue_id), decision: 'expired', startsAt: booking.requested_starts_at } }]),
+      },
+      writes: [{ op: 'update', table: 'bookings', where: { id: booking.id }, set: { status: 'declined' }, expect: 1 }],
+    });
+    return true;
+  });
+}
+
+export const ticketCode = () => `CHB-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
 
 export async function checkInTicket(
   db: SupabaseClient,
   userId: string,
   ticketId: string,
 ): Promise<unknown> {
-  const { data, error } = await db.from('tickets').select('*').eq('id', ticketId).maybeSingle();
-  if (error) throw dbError(error);
-  if (!data) throw new ActionError(404, 'Ticket not found.');
-  const ticket: Ticket = ticketSchema.parse(data);
-  const booking = await loadBooking(db, ticket.booking_id);
-  await requireVenueOwner(db, booking.venue_id, userId);
-  if (ticket.status !== 'issued') {
-    throw new ActionError(409, 'This ticket has already been used or cancelled.');
-  }
-  const { error: updErr } = await db.from('tickets').update({ status: 'used' }).eq('id', ticket.id);
-  if (updErr) throw dbError(updErr);
-  const { data: updated } = await db.from('tickets').select('*').eq('id', ticket.id).maybeSingle();
-  return { state: 'used', actions: [], ticket: updated ? ticketSchema.parse(updated) : null };
+  const svc = privilegedClient(db);
+  const load = async (): Promise<Ticket> => {
+    const { data, error } = await svc.from('tickets').select('*').eq('id', ticketId).maybeSingle();
+    if (error) throw dbError(error);
+    if (!data) throw new ActionError(404, 'Ticket not found.');
+    return ticketSchema.parse(data);
+  };
+  await change(async () => {
+    const ticket = await load();
+    const booking = await loadBooking(svc, ticket.booking_id);
+    await requireVenueOwner(svc, booking.venue_id, userId);
+    if (ticket.status !== 'issued') throw new ActionError(409, 'This ticket has already been used or cancelled.');
+    await commit(svc, {
+      event: { entity: 'bookings', entity_id: booking.id, type: 'check_in', actor_id: userId },
+      writes: [
+        { op: 'update', table: 'tickets', where: { id: ticket.id, status: 'issued' }, set: { status: 'used' }, expect: 1 },
+        { op: 'update', table: 'bookings', where: { id: booking.id }, set: { checked_in_at: new Date().toISOString() } },
+      ],
+    });
+  });
+  return { state: 'used', actions: [], ticket: await load() };
 }
 
 export async function updateVenue(
@@ -1150,34 +1143,58 @@ export async function updateVenueSlot(
   userId: string,
   input: UpdateVenueSlotInput,
 ): Promise<unknown> {
-  const slot = await loadSlotForOwner(db, input.slotId, userId);
-  const startsAt = input.startsAt ?? slot.starts_at;
-  const endsAt = input.endsAt ?? slot.ends_at;
-  if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) {
-    throw new ActionError(400, 'The slot must end after it starts.');
-  }
-  const confirmed = await confirmedForSlot(db, slot.id);
-  if (input.capacity !== undefined && input.capacity < confirmed) {
-    throw new ActionError(409, `${confirmed} bookings are already confirmed. Capacity cannot go below that.`);
-  }
-  const timeChanged =
-    new Date(startsAt).getTime() !== new Date(slot.starts_at).getTime() ||
-    new Date(endsAt).getTime() !== new Date(slot.ends_at).getTime();
-  if (timeChanged && confirmed > 0) {
-    throw new ActionError(
-      409,
-      'People already hold confirmed bookings for this time. Cancel them first, or add a new slot.',
-    );
-  }
-  const patch: Record<string, unknown> = { starts_at: startsAt, ends_at: endsAt };
-  if (input.capacity !== undefined) patch['capacity'] = input.capacity;
-  if (input.price !== undefined) {
-    patch['price'] = input.price;
-    patch['currency'] = input.price === null ? null : (input.currency ?? slot.currency ?? 'ZMW');
-  }
-  const { error } = await db.from('venue_slots').update(patch).eq('id', slot.id);
-  if (error) throw dbError(error);
-  return { state: 'saved', actions: [], slot: await loadSlot(db, slot.id) };
+  const svc = privilegedClient(db);
+  await change(async () => {
+    const version = await versionOf(svc, 'venue_slots', input.slotId);
+    const slot = await loadSlotForOwner(svc, input.slotId, userId);
+    const startsAt = input.startsAt ?? slot.starts_at;
+    const endsAt = input.endsAt ?? slot.ends_at;
+    if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) {
+      throw new ActionError(400, 'The slot must end after it starts.');
+    }
+    const confirmed = await confirmedForSlot(svc, slot.id);
+    if (input.capacity !== undefined && input.capacity < confirmed) {
+      throw new ActionError(409, `${confirmed} bookings are already confirmed. Capacity cannot go below that.`);
+    }
+    const timeChanged =
+      new Date(startsAt).getTime() !== new Date(slot.starts_at).getTime() ||
+      new Date(endsAt).getTime() !== new Date(slot.ends_at).getTime();
+    if (timeChanged && confirmed > 0) {
+      throw new ActionError(409, 'People already hold confirmed bookings for this time. Cancel them first, or add a new slot.');
+    }
+    if (timeChanged) {
+      const { data: clash } = await svc.from('venue_slots').select('id').eq('venue_id', slot.venue_id).neq('id', slot.id).lt('starts_at', endsAt).gt('ends_at', startsAt).limit(1);
+      if ((clash ?? []).length) throw new ActionError(409, 'You already have a slot that overlaps these times.');
+    }
+    const patch: Record<string, unknown> = { starts_at: startsAt, ends_at: endsAt };
+    if (input.capacity !== undefined) patch['capacity'] = input.capacity;
+    if (input.price !== undefined) {
+      patch['price'] = input.price;
+      patch['currency'] = input.price === null ? null : (input.currency ?? slot.currency ?? 'ZMW');
+    }
+    // People still waiting for an answer asked for the old time: they are moved with the slot, and told.
+    const waiting = timeChanged ? await waitingOn(svc, slot.id) : [];
+    await commit(svc, {
+      checks: [{ table: 'venue_slots', id: slot.id, version }],
+      event: {
+        entity: 'venue_slots',
+        entity_id: slot.id,
+        type: 'edit',
+        actor_id: userId,
+        data: notes(userId, [{ to: waiting.map((b) => b.requester_id), type: 'booking_moved', payload: { venueId: slot.venue_id, title: await venueNameOf(svc, slot.venue_id), startsAt } }]),
+      },
+      writes: [
+        { op: 'update', table: 'venue_slots', where: { id: slot.id }, set: patch, expect: 1 },
+        ...(waiting.length ? [{ op: 'update' as const, table: 'bookings', where: { id: waiting.map((b) => b.id), status: 'requested' }, set: { requested_starts_at: startsAt }, expect: waiting.length }] : []),
+      ],
+    });
+  });
+  return { state: 'saved', actions: [], slot: await loadSlot(svc, input.slotId) };
+}
+
+async function waitingOn(svc: SupabaseClient, slotId: string): Promise<{ id: string; requester_id: string }[]> {
+  const { data } = await svc.from('bookings').select('id,requester_id').eq('slot_id', slotId).eq('status', 'requested');
+  return (data ?? []) as { id: string; requester_id: string }[];
 }
 
 export async function deleteVenueSlot(
@@ -1185,35 +1202,32 @@ export async function deleteVenueSlot(
   userId: string,
   input: DeleteVenueSlotInput,
 ): Promise<unknown> {
-  const slot = await loadSlotForOwner(db, input.slotId, userId);
-  if ((await confirmedForSlot(db, slot.id)) > 0) {
-    throw new ActionError(409, 'People hold confirmed bookings for this slot. Decline or cancel them first.');
-  }
-  // Pending requests for a deleted slot are declined, and their requesters told.
-  const { data: pending } = await db
-    .from('bookings')
-    .select('id,requester_id')
-    .eq('slot_id', slot.id)
-    .eq('status', 'requested');
-  const open = (pending ?? []) as { id: string; requester_id: string }[];
-  if (open.length > 0) {
-    const { error: declineErr } = await db
-      .from('bookings')
-      .update({ status: 'declined' })
-      .in(
-        'id',
-        open.map((b) => b.id),
-      );
-    if (declineErr) throw dbError(declineErr);
-    await notifyUsers(
-      open.map((b) => b.requester_id),
-      'booking_answered',
-      { venueId: slot.venue_id, decision: 'decline' },
-    );
-  }
-  const { error } = await db.from('venue_slots').delete().eq('id', slot.id);
-  if (error) throw dbError(error);
-  return { state: 'deleted', actions: [], declined: open.length };
+  const svc = privilegedClient(db);
+  const declined = await change(async () => {
+    const version = await versionOf(svc, 'venue_slots', input.slotId);
+    const slot = await loadSlotForOwner(svc, input.slotId, userId);
+    if ((await confirmedForSlot(svc, slot.id)) > 0) {
+      throw new ActionError(409, 'People hold confirmed bookings for this slot. Decline or cancel them first.');
+    }
+    // Pending requests for a deleted slot are declined, and their requesters told.
+    const open = await waitingOn(svc, slot.id);
+    await commit(svc, {
+      checks: [{ table: 'venue_slots', id: slot.id, version }],
+      event: {
+        entity: 'venue_slots',
+        entity_id: slot.id,
+        type: 'delete',
+        actor_id: userId,
+        data: notes(userId, [{ to: open.map((b) => b.requester_id), type: 'booking_answered', payload: { venueId: slot.venue_id, title: await venueNameOf(svc, slot.venue_id), decision: 'decline', startsAt: slot.starts_at } }]),
+      },
+      writes: [
+        ...(open.length ? [{ op: 'update' as const, table: 'bookings', where: { id: open.map((b) => b.id), status: 'requested' }, set: { status: 'declined' }, expect: open.length }] : []),
+        { op: 'delete', table: 'venue_slots', where: { id: slot.id }, expect: 1 },
+      ],
+    });
+    return open.length;
+  });
+  return { state: 'deleted', actions: [], declined };
 }
 
 export async function claimVenue(
@@ -1324,37 +1338,14 @@ export async function registerEntry(
   userId: string,
   input: RegisterEntryInput,
 ): Promise<unknown> {
-  const competition = await loadCompetition(db, input.competitionId);
-  if (competition.status !== 'registration') {
-    throw new ActionError(409, 'Entries are closed for this tournament.');
-  }
-  if (competition.registration_closes_at && new Date(competition.registration_closes_at).getTime() < Date.now()) {
-    throw new ActionError(409, 'Registration has closed.');
-  }
-  if (competition.registration_questions.some((q) => q.required)) {
+  const svc = privilegedClient(db);
+  const before = await loadCompetition(svc, input.competitionId);
+  if (before.status === 'registration' && before.registration_questions.some((q) => q.required)) {
     throw new ActionError(409, 'This competition has entry questions. Enter from the competition page in the app.');
   }
-  await requireCaptain(db, input.teamId, userId);
-  const team = await loadTeam(db, input.teamId);
-  if (team.sport_id !== competition.sport_id) {
-    throw new ActionError(409, 'That team plays a different sport.');
-  }
-  const entries = await loadEntries(db, competition.id);
-  if (entries.includes(team.id)) {
-    return { state: competition.status, actions: [], competition, entries };
-  }
-  if (entries.length >= competition.max_entries) {
-    throw new ActionError(409, 'This tournament is full.');
-  }
-  const status = competition.requires_approval ? 'pending' : 'approved';
-  const { error } = await db
-    .from('competition_entries')
-    .insert({ competition_id: competition.id, team_id: team.id, status });
-  if (error) throw dbError(error);
-  if (competition.organiser_id !== userId) {
-    await notifyUsers([competition.organiser_id], 'entry_received', { competitionId: competition.id, name: competition.name, teamName: team.name, status });
-  }
-  return { state: status, actions: [], competition, entries: status === 'approved' ? [...entries, team.id] : entries };
+  const { enterTeam } = await import('./competitions.js');
+  const { status } = await enterTeam(svc, userId, { competitionId: before.id, teamId: input.teamId, answers: [] }, null);
+  return { state: status, actions: [], competition: before, entries: await loadEntries(svc, before.id) };
 }
 
 export async function closeRegistration(
@@ -1369,124 +1360,27 @@ export async function closeRegistration(
   if (competition.status !== 'registration') {
     throw new ActionError(409, 'This tournament has already started.');
   }
-  const entries = await loadEntries(db, competition.id);
-  if (entries.length < 2) {
-    throw new ActionError(409, 'At least 2 teams must enter before fixtures can be made.');
-  }
-  const pairings = roundRobinPairings(entries);
-  for (const [homeTeamId, awayTeamId] of pairings) {
-    const { error } = await db.from('fixtures').insert({
-      competition_id: competition.id,
-      home_team_id: homeTeamId,
-      away_team_id: awayTeamId,
-      status: 'scheduled',
-    });
-    if (error) throw dbError(error);
-  }
-  const { error: updErr } = await db
-    .from('competitions')
-    .update({ status: 'live' })
-    .eq('id', competition.id);
-  if (updErr) throw dbError(updErr);
-  const fixtures = await loadFixtures(db, competition.id);
-  return { state: 'live', actions: ['post_result'], competition: { ...competition, status: 'live' as const }, fixtures };
+  await generateFixtures(privilegedClient(db), userId, competition.id);
+  return { state: 'live', actions: ['post_result'], competition: { ...competition, status: 'live' as const }, fixtures: await loadFixtures(db, competition.id) };
 }
 
-// Writes a fixture's final score, tells followers, and finishes the tournament when
-// every fixture is in. Shared by the organiser typing a result and by a finished
-// scoreboard, so both land in the standings the same way.
-export async function recordFixtureResult(
-  db: SupabaseClient,
-  fixtureId: string,
-  homeScore: number,
-  awayScore: number,
-  actorId: string,
-  winnerTeamId?: string,
-): Promise<{ competition: Competition; fixtures: Fixture[]; standings: unknown; finished: boolean }> {
-  const fixture = await loadFixture(db, fixtureId);
-  const competition = await loadCompetition(db, fixture.competition_id);
-  const { error } = await db
-    .from('fixtures')
-    .update({ status: 'finished', home_score: homeScore, away_score: awayScore, winner_team_id: winnerTeamId ?? null })
-    .eq('id', fixture.id);
-  if (error) throw dbError(error);
-  // Knockout: the winner moves into the next round's slot.
-  const { champion } = fixture.stage === 'knockout' ? await advanceKnockout(db, fixture.id) : { champion: null };
-  const entries = await loadEntries(db, competition.id);
-  const fixtures = await loadFixtures(db, competition.id);
-  const standings = leagueTable(entries, fixtures.filter((f) => f.stage !== 'knockout'), {
-    win: competition.points_win,
-    draw: competition.points_draw,
-    loss: competition.points_loss,
-  });
-  const followerIds = await social.competitionFollowers(privilegedClient(db), competition.id);
-  await notifyUsers(
-    followerIds.filter((id) => id !== actorId),
-    'result_posted',
-    { competitionId: competition.id, fixtureId: fixture.id },
-  );
-  const hasKnockout = fixtures.some((f) => f.stage === 'knockout');
-  const finished = hasKnockout
-    ? champion !== null
-    : competition.format !== 'groups_knockout' && fixtures.every((f) => f.status === 'finished' || f.status === 'cancelled');
-  if (champion) {
-    const { data: membersRows } = await db.from('team_members').select('user_id').eq('team_id', champion);
-    await notifyUsers(((membersRows ?? []) as { user_id: string }[]).map((r) => r.user_id), 'competition_won', {
-      competitionId: competition.id,
-      name: competition.name,
-    });
-  }
-  await records.onGameFinished(privilegedClient(db), 'fixture', fixture.id);
-  if (finished) await social.eventNewsToCircle(privilegedClient(db), competition.id, `${competition.name} is over. See the final table and results.`);
-  if (finished) {
-    const { error: finishErr } = await db.from('competitions').update({ status: 'finished' }).eq('id', competition.id);
-    if (finishErr) throw dbError(finishErr);
-    return { competition: { ...competition, status: 'finished' as const }, fixtures, standings, finished };
-  }
-  return { competition, fixtures, standings, finished };
-}
-
-// Undo of a posted result (a scoreboard reopened after full time): the fixture goes
-// back to scheduled, and a finished tournament is live again.
-export async function clearFixtureResult(db: SupabaseClient, fixtureId: string): Promise<void> {
-  const fixture = await loadFixture(db, fixtureId);
-  const { error } = await db
-    .from('fixtures')
-    .update({ status: 'scheduled', home_score: null, away_score: null })
-    .eq('id', fixture.id);
-  if (error) throw dbError(error);
-  const { error: compErr } = await db
-    .from('competitions')
-    .update({ status: 'live' })
-    .eq('id', fixture.competition_id)
-    .eq('status', 'finished');
-  if (compErr) throw dbError(compErr);
-}
-
+/** The organiser types a result (the short way, used by Gaffer): the same as reporting it, with the table sent back. */
 export async function postResult(
   db: SupabaseClient,
   userId: string,
   input: PostResultInput,
 ): Promise<unknown> {
-  const fixture = await loadFixture(db, input.fixtureId);
-  const competition = await loadCompetition(db, fixture.competition_id);
-  if (competition.organiser_id !== userId) {
+  const svc = privilegedClient(db);
+  const fixture = await loadFixture(svc, input.fixtureId);
+  const before = await loadCompetition(svc, fixture.competition_id);
+  if (before.organiser_id !== userId && !(await leagueRole(svc, before.league_id, userId))) {
     throw new ActionError(403, 'Only the tournament organiser can post results.');
   }
-  if (competition.status !== 'live') {
-    throw new ActionError(409, 'This tournament is not live.');
-  }
-  if (fixture.status === 'finished' || fixture.status === 'cancelled') {
-    throw new ActionError(409, 'This result is already in.');
-  }
-  if (fixture.stage === 'knockout' && input.homeScore === input.awayScore) {
-    throw new ActionError(400, 'A knockout game needs a winner. Use Report result and pick who won on penalties.');
-  }
-  const result = await recordFixtureResult(db, fixture.id, input.homeScore, input.awayScore, userId);
-  if (result.finished) {
-    return { state: 'finished', actions: [], competition: result.competition, fixtures: result.fixtures, standings: result.standings };
-  }
-  return { state: competition.status, actions: ['post_result'], competition, fixtures: result.fixtures, standings: result.standings };
+  if (before.status !== 'live') throw new ActionError(409, 'This tournament is not live.');
+  await reportResult(svc, userId, { fixtureId: fixture.id, homeScore: input.homeScore, awayScore: input.awayScore });
+  const [competition, fixtures, entries] = await Promise.all([loadCompetition(svc, before.id), loadFixtures(svc, before.id), loadEntries(svc, before.id)]);
+  const standings = leagueTable(entries, fixtures.filter((f) => f.stage !== 'knockout'), { win: competition.points_win, draw: competition.points_draw, loss: competition.points_loss }, null, competition.league_id ? await adjustmentsOf(svc, competition.id) : []);
+  return { state: competition.status, actions: competition.status === 'live' ? ['post_result'] : [], competition, fixtures, standings };
 }
 
 export async function postAnnouncement(
@@ -1495,10 +1389,10 @@ export async function postAnnouncement(
   input: PostAnnouncementInput,
 ): Promise<unknown> {
   const competition = await loadCompetition(db, input.competitionId);
-  if (competition.organiser_id !== userId) {
+  if (competition.organiser_id !== userId && (await leagueRole(privilegedClient(db), competition.league_id, userId)) !== 'organiser') {
     throw new ActionError(403, 'Only the tournament organiser can announce.');
   }
-  const { data, error } = await db
+  const { data, error } = await (competition.organiser_id === userId ? db : privilegedClient(db))
     .from('announcements')
     .insert({
       competition_id: competition.id,
@@ -1549,6 +1443,17 @@ async function loadCircle(db: SupabaseClient, circleId: string): Promise<Circle>
   return circleSchema.parse(data);
 }
 
+/** People who booked without signing up hear by email. Best-effort, like push. */
+async function emailBookedGuests(svc: SupabaseClient, rows: { user_id: string; type: string; payload: Record<string, unknown> }[]) {
+  if (!rows.some((r) => typeof r.payload['venueId'] === 'string')) return;
+  try {
+    const { emailGuests } = await import('./guestBookings.js');
+    await emailGuests(svc, rows, (type, payload) => describeNote({ type, payload } as Parameters<typeof describeNote>[0]));
+  } catch (err) {
+    console.error('guest email', err instanceof Error ? err.message : 'unknown');
+  }
+}
+
 export async function notifyUsers(
   userIds: (string | null | undefined)[],
   type: string,
@@ -1560,7 +1465,11 @@ export async function notifyUsers(
   // Guest entries (made from WaitApp, no Chabuka account) have no user to tell.
   const ids = userIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
   if (ids.length === 0) return;
-  const rows = ids.map((user_id) => ({ user_id, type, payload }));
+  // Sent because of a saved change: each person hears about it once, however often the follow-up is retried.
+  const event = currentEvent();
+  const about = String(payload['fixtureId'] ?? payload['matchId'] ?? '');
+  const key = (childId?: string) => (event ? { dedupe_key: `${event}:${type}:${about}${childId ? `:${childId}` : ''}` } : {});
+  const rows: { user_id: string; type: string; payload: Record<string, unknown>; dedupe_key?: string }[] = [...new Set(ids)].map((user_id) => ({ user_id, type, payload, ...key() }));
   try {
     // A child's guardians hear what the child would (with the child named), so a parent sees their child's fixtures,
     // changes and results. A child with their own login gets it too.
@@ -1571,7 +1480,7 @@ export async function notifyUsers(
       const nameOf = new Map(((kids ?? []) as { id: string; name: string | null }[]).map((k) => [k.id, (k.name ?? '').split(/\s+/)[0] || 'Your child']));
       for (const [childId, list] of guardians) {
         for (const guardianId of list) {
-          if (!ids.includes(guardianId)) rows.push({ user_id: guardianId, type, payload: { ...payload, childId, childName: nameOf.get(childId) } });
+          if (!ids.includes(guardianId)) rows.push({ user_id: guardianId, type, payload: { ...payload, childId, childName: nameOf.get(childId) }, ...key(childId) });
         }
       }
     }
@@ -1579,10 +1488,23 @@ export async function notifyUsers(
     // Guardians are a bonus: the child's own notification still goes.
   }
   try {
-    const { error } = await createServiceClient().from('notifications').insert(rows);
+    const svc = createServiceClient();
+    if (event) {
+      const { data, error } = await svc.from('notifications').upsert(rows, { onConflict: 'user_id,dedupe_key', ignoreDuplicates: true }).select('user_id,type,payload');
+      if (error) throw new Error(error.message);
+      await sendPush(svc, (data ?? []) as typeof rows);
+      await emailBookedGuests(svc, (data ?? []) as typeof rows);
+      return;
+    }
+    const { error } = await svc.from('notifications').insert(rows);
     if (error) console.error('notification failed', type, error.message);
-    else await sendPush(createServiceClient(), rows);
+    else {
+      await sendPush(svc, rows);
+      await emailBookedGuests(svc, rows);
+    }
   } catch (err) {
+    // Following up a saved change: say so, and the hourly job sends it later. Nobody hears twice.
+    if (event) throw err;
     console.error('notification failed', type, err instanceof Error ? err.message : 'unknown');
   }
 }
@@ -1871,12 +1793,9 @@ export async function setPosition(
   if (targetId !== userId) {
     await requireCaptain(db, input.teamId, userId);
   }
-  // Adds the player if they aren't in the team yet; an existing member keeps their role (an owner setting their own
-  // position used to be demoted to player and lose the team).
-  const { error: joinError } = await db
-    .from('team_members')
-    .upsert({ team_id: input.teamId, user_id: targetId, role: 'player' }, { onConflict: 'team_id,user_id', ignoreDuplicates: true });
-  if (joinError) throw dbError(joinError);
+  // Members only: setting a position used to add the person to the team, which let anyone in without an invite.
+  const { data: member } = await db.from('team_members').select('user_id').eq('team_id', input.teamId).eq('user_id', targetId).maybeSingle();
+  if (!member) throw new ActionError(403, targetId === userId ? 'Join the team first. Ask its captain for an invite link.' : 'That player is not in this team yet. Send them an invite link.');
   const { error } = await db
     .from('team_members')
     .update({ position: input.position })
@@ -1936,54 +1855,71 @@ export async function deleteTeam(
 ): Promise<unknown> {
   await loadTeam(db, teamId);
   await requireOwner(db, teamId, userId);
-  const { data: open, error: openError } = await db
-    .from('challenges')
-    .select('id')
-    .eq('team_id', teamId)
-    .in('status', ['open', 'reschedule_proposed'])
-    .limit(1);
-  if (openError) throw dbError(openError);
-  if ((open ?? []).length > 0) {
-    throw new ActionError(409, 'This team has open challenges. Close or finish them first.');
-  }
-  const { data: entries, error: entriesError } = await db
-    .from('competition_entries')
-    .select('id')
-    .eq('team_id', teamId)
-    .limit(1);
-  if (entriesError) throw dbError(entriesError);
-  if ((entries ?? []).length > 0) {
-    throw new ActionError(409, 'This team has tournament history and cannot be deleted.');
-  }
-  const { error } = await db.from('teams').delete().eq('id', teamId);
-  if (error) throw dbError(error);
-  return { state: 'deleted', teamId };
+  const svc = privilegedClient(db);
+  return change(async () => {
+    const version = await versionOf(svc, 'teams', teamId);
+    // Games it has said yes or no to, whichever side it is on.
+    const ahead: string[] = [];
+    for (const side of ['team_id', 'opponent_team_id']) {
+      const { data, error } = await svc.from('challenges').select('id,status,match_id').eq(side, teamId);
+      if (error) throw dbError(error);
+      for (const c of (data ?? []) as { status: string; match_id: string | null }[]) {
+        if (c.status === 'open' || c.status === 'reschedule_proposed') throw new ActionError(409, 'This team has open challenges. Close or finish them first.');
+        if (c.status === 'accepted' && c.match_id) ahead.push(c.match_id);
+      }
+    }
+    if (ahead.length) {
+      const { data } = await svc.from('matches').select('id,status').in('id', ahead);
+      if (((data ?? []) as { status: string }[]).some((m) => ['open', 'full', 'live', 'postponed'].includes(m.status))) {
+        throw new ActionError(409, 'This team still has a game to play. Play it or cancel it first.');
+      }
+    }
+    const { data: entries, error: entriesError } = await svc.from('competition_entries').select('team_id').eq('team_id', teamId).limit(1);
+    if (entriesError) throw dbError(entriesError);
+    if ((entries ?? []).length > 0) throw new ActionError(409, 'This team has tournament history and cannot be deleted.');
+    await commit(svc, {
+      checks: [{ table: 'teams', id: teamId, version }],
+      event: { entity: 'teams', entity_id: teamId, type: 'delete', actor_id: userId },
+      writes: [{ op: 'delete', table: 'teams', where: { id: teamId }, expect: 1 }],
+    });
+    return { state: 'deleted', teamId };
+  });
 }
 
+/** Changes who is in a team, or their role, against the team as it was: two people can't both be "not the last owner". */
+async function changeMember(db: SupabaseClient, actorId: string, input: { teamId: string; userId: string }, type: string, allowed: () => Promise<void>, lastOwner: string, write: (where: Record<string, unknown>) => Write, keepsOwner = false) {
+  const svc = privilegedClient(db);
+  await loadTeam(db, input.teamId);
+  await change(async () => {
+    const version = await versionOf(svc, 'teams', input.teamId);
+    await allowed();
+    const { data: target, error } = await svc.from('team_members').select('role').eq('team_id', input.teamId).eq('user_id', input.userId).maybeSingle();
+    if (error) throw dbError(error);
+    if (!target) throw new ActionError(404, 'That player is not on this team.');
+    if (!keepsOwner && (target as { role: string }).role === 'owner' && (await ownerCount(svc, input.teamId)) <= 1) throw new ActionError(409, lastOwner);
+    await commit(svc, {
+      checks: [{ table: 'teams', id: input.teamId, version, touch: true }],
+      event: { entity: 'teams', entity_id: input.teamId, type, actor_id: actorId, data: { userId: input.userId } },
+      writes: [write({ team_id: input.teamId, user_id: input.userId })],
+    });
+  });
+}
+
+/** A captain takes a player out, or a player leaves. */
 export async function removeMember(
   db: SupabaseClient,
   userId: string,
   input: RemoveMemberInput,
 ): Promise<unknown> {
-  await loadTeam(db, input.teamId);
-  await requireCaptain(db, input.teamId, userId);
-  const { data: target, error: targetError } = await db
-    .from('team_members')
-    .select('role')
-    .eq('team_id', input.teamId)
-    .eq('user_id', input.userId)
-    .maybeSingle();
-  if (targetError) throw dbError(targetError);
-  if (!target) throw new ActionError(404, 'That player is not on this team.');
-  if ((target as { role: string }).role === 'owner' && (await ownerCount(db, input.teamId)) <= 1) {
-    throw new ActionError(409, 'You cannot remove the last owner. Hand over ownership first.');
-  }
-  const { error } = await db
-    .from('team_members')
-    .delete()
-    .eq('team_id', input.teamId)
-    .eq('user_id', input.userId);
-  if (error) throw dbError(error);
+  await changeMember(
+    db,
+    userId,
+    input,
+    'member_removed',
+    async () => void (input.userId === userId || (await requireCaptain(db, input.teamId, userId))),
+    'You cannot remove the last owner. Hand over ownership first.',
+    (where) => ({ op: 'delete', table: 'team_members', where, expect: 1 }),
+  );
   return { state: 'removed', teamId: input.teamId, userId: input.userId };
 }
 
@@ -1992,29 +1928,16 @@ export async function setRole(
   userId: string,
   input: SetRoleInput,
 ): Promise<unknown> {
-  await loadTeam(db, input.teamId);
-  await requireOwner(db, input.teamId, userId);
-  const { data: target, error: targetError } = await db
-    .from('team_members')
-    .select('role')
-    .eq('team_id', input.teamId)
-    .eq('user_id', input.userId)
-    .maybeSingle();
-  if (targetError) throw dbError(targetError);
-  if (!target) throw new ActionError(404, 'That player is not on this team.');
-  if (
-    (target as { role: string }).role === 'owner' &&
-    input.role !== 'owner' &&
-    (await ownerCount(db, input.teamId)) <= 1
-  ) {
-    throw new ActionError(409, 'You cannot demote the last owner. Hand over ownership first.');
-  }
-  const { error } = await db
-    .from('team_members')
-    .update({ role: input.role })
-    .eq('team_id', input.teamId)
-    .eq('user_id', input.userId);
-  if (error) throw dbError(error);
+  await changeMember(
+    db,
+    userId,
+    input,
+    'role_changed',
+    () => requireOwner(db, input.teamId, userId),
+    'You cannot demote the last owner. Hand over ownership first.',
+    (where) => ({ op: 'update', table: 'team_members', where, set: { role: input.role }, expect: 1 }),
+    input.role === 'owner',
+  );
   return { state: 'saved', teamId: input.teamId, userId: input.userId, role: input.role };
 }
 
@@ -2119,7 +2042,7 @@ export async function claimInviteLink(
     .eq('code', code);
   if (claimError) throw dbError(claimError);
   if (row.team_id) {
-    const { error: joinError } = await db
+    const { error: joinError } = await privilegedClient(db)
       .from('team_members')
       .upsert({ team_id: row.team_id, user_id: userId, role: 'player' }, { onConflict: 'team_id,user_id' });
     if (joinError) throw dbError(joinError);
@@ -2188,34 +2111,9 @@ export async function unblockUser(
   return { state: 'unblocked' };
 }
 
-// A game in a weekly series changed state: keep the next four in place.
-async function topUpAfter(db: SupabaseClient, matchId: string | undefined): Promise<void> {
-  if (!matchId) return;
-  try {
-    const { data } = await db.from('matches').select('series_id').eq('id', matchId).maybeSingle();
-    const seriesId = (data as { series_id?: string | null } | null)?.series_id;
-    if (seriesId) await topUpSeries(privilegedClient(db), seriesId);
-  } catch (err) {
-    console.error('series top-up failed', err instanceof Error ? err.message : 'unknown');
-  }
-}
-
 // HTTP entry points: parse once with the shared schema, then dispatch.
 // Notifications land with the Day 5 board; the matches migrations have
 // no notifications table yet, so no notification rows are written here.
-/** A finished game in a circle gets a result post in that channel (once). */
-async function resultToCircle(db: SupabaseClient, matchId: string | undefined): Promise<void> {
-  if (!matchId) return;
-  const svc = privilegedClient(db);
-  const { data } = await svc.from('matches').select('id,title,circle_id,status,home_score,away_score').eq('id', matchId).maybeSingle();
-  const m = data as { id: string; title: string; circle_id: string | null; status: string; home_score: number | null; away_score: number | null } | null;
-  if (!m?.circle_id || m.status !== 'finished') return;
-  const { data: already } = await svc.from('circle_posts').select('id').eq('circle_id', m.circle_id).eq('link_id', m.id).eq('kind', 'result').maybeSingle();
-  if (already) return;
-  const score = m.home_score != null && m.away_score != null ? ` ${m.home_score}-${m.away_score}` : '';
-  await social.autoPost(svc, m.circle_id, 'result', { type: 'match', id: m.id }, `Final: ${m.title}${score}.`);
-}
-
 export async function runAction(
   db: SupabaseClient,
   userId: string,
@@ -2417,12 +2315,14 @@ export async function runAction(
       return reportResult(privilegedClient(db), userId, reportResultSchema.parse(body));
     case 'confirm_result':
       return confirmResult(privilegedClient(db), userId, fixtureIdSchema.parse(body).fixtureId);
+    case 'withdraw_result':
+      return withdrawResult(privilegedClient(db), userId, fixtureIdSchema.parse(body).fixtureId);
     case 'cancel_competition':
       return cancelCompetition(privilegedClient(db), userId, competitionIdSchema.parse(body).competitionId).then(() => ({ state: 'cancelled' }));
     case 'create_series':
       return createSeries(privilegedClient(db), userId, createSeriesSchema.parse(body));
     case 'end_series':
-      return endSeries(privilegedClient(db), userId, seriesIdSchema.parse(body).seriesId).then(() => ({ state: 'ended' }));
+      return endSeries(privilegedClient(db), userId, endSeriesSchema.parse(body).seriesId, endSeriesSchema.parse(body).cancelGames).then((r) => ({ state: 'ended', ...r }));
     case 'skip_occurrence':
       return skipOccurrence(privilegedClient(db), userId, skipOccurrenceSchema.parse(body)).then(() => ({ state: 'skipped' }));
     case 'join_series':
@@ -2431,23 +2331,10 @@ export async function runAction(
       return leaveSeries(privilegedClient(db), userId, seriesIdSchema.parse(body).seriesId).then(() => ({ state: 'left' }));
     case 'post_result':
       return postResult(db, userId, postResultSchema.parse(body));
-    case 'report_score': {
-      const out = await reportScore(db, userId, reportScoreSchema.parse(body));
-      await topUpAfter(db, (body as { matchId?: string }).matchId);
-      await resultToCircle(db, (body as { matchId?: string }).matchId);
-      if ((body as { matchId?: string }).matchId) await records.onGameFinished(privilegedClient(db), 'match', (body as { matchId: string }).matchId);
-      return out;
-    }
-    case 'update_match': {
-      const out = await updateMatch(db, userId, updateMatchSchema.parse(body));
-      await topUpAfter(db, (body as { matchId?: string }).matchId);
-      // Finishing (or reopening) a game updates records and ratings; a cancelled game drops out of them.
-      if ((body as { matchId?: string }).matchId) {
-        await resultToCircle(db, (body as { matchId: string }).matchId);
-        await records.onGameFinished(privilegedClient(db), 'match', (body as { matchId: string }).matchId);
-      }
-      return out;
-    }
+    case 'report_score':
+      return reportScore(db, userId, reportScoreSchema.parse(body));
+    case 'update_match':
+      return updateMatch(db, userId, updateMatchSchema.parse(body));
     case 'create_poll':
       return createPoll(db, userId, createPollSchema.parse(body));
     case 'answer_poll':
@@ -2529,6 +2416,8 @@ export async function runAction(
 
 export function toHttpError(err: unknown): { status: number; message: string } {
   if (err instanceof ActionError) return { status: err.status, message: err.message };
+  if (err instanceof StaleError) return { status: 409, message: 'Someone else changed this at the same moment. Check it and try again.' };
+  if (err instanceof MoveError) return { status: 409, message: 'That is not possible any more. Refresh to see what changed.' };
   if (err instanceof z.ZodError) {
     return { status: 400, message: err.issues[0]?.message ?? 'Check the input and try again.' };
   }

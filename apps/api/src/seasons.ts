@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { createCompetitionV2Schema, leagueTable } from '@chabuka/shared';
 import type { ScoredFixture } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
-import { createCompetitionV2 } from './competitions.js';
+import { adjustmentsOf, createCompetitionV2, leagueRole } from './competitions.js';
 import { requireApproved, requireStaff, staffRole } from './orgs.js';
 
 // Seasons, zones and progression (phase 4). An association (or any organisation) runs a season: its own periods, its
@@ -34,6 +34,8 @@ export const competitionRulesSchema = z
     maxSquad: z.number().int().min(1).max(100).optional(),
     /** After this moment squads of entered teams can't change. */
     squadLockAt: z.string().datetime({ offset: true }).optional(),
+    /** Transfer windows: squads open again between these dates after the lock. */
+    windows: z.array(z.object({ from: dateStr, to: dateStr })).max(6).optional(),
   })
   .strict();
 export type CompetitionRules = z.infer<typeof competitionRulesSchema>;
@@ -149,7 +151,10 @@ export async function updateSeason(svc: SupabaseClient, userId: string, raw: unk
   if (input.registrationFee !== undefined) patch['registration_fee'] = input.registrationFee;
   if (input.memberKinds) patch['member_kinds'] = input.memberKinds;
   if (input.transfers !== undefined) patch['transfers'] = input.transfers;
-  if (Object.keys(patch).length) await svc.from('seasons').update(patch).eq('id', input.seasonId);
+  if (Object.keys(patch).length) {
+    const { error } = await svc.from('seasons').update(patch).eq('id', input.seasonId);
+    if (error) throw new ActionError(409, (error as { code?: string }).code === 'LC001' ? 'A season that has been published cannot go back to a draft. Close it instead.' : 'Could not save the season.');
+  }
   if (input.addPeriods?.length) {
     const { data } = await svc.from('season_periods').select('id').eq('season_id', input.seasonId);
     const base = ((data ?? []) as unknown[]).length;
@@ -301,7 +306,7 @@ export async function decideMember(svc: SupabaseClient, userId: string, raw: unk
 export async function withdrawFromSeason(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = z.object({ seasonId: z.string().uuid(), orgId: z.string().uuid() }).parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
-  await svc.from('season_members').update({ status: 'withdrawn' }).eq('season_id', input.seasonId).eq('org_id', input.orgId);
+  await svc.from('season_members').update({ status: 'withdrawn' }).eq('season_id', input.seasonId).eq('org_id', input.orgId).neq('status', 'withdrawn');
   return { status: 'withdrawn' };
 }
 
@@ -337,10 +342,10 @@ export async function setCompetitionRules(svc: SupabaseClient, userId: string, r
   const input = z
     .object({ competitionId: z.string().uuid(), rules: competitionRulesSchema.nullable().optional(), progression: progressionSchema.nullable().optional(), levelLabel: z.string().trim().max(40).nullable().optional() })
     .parse(raw);
-  const { data } = await svc.from('competitions').select('organiser_id,season_id').eq('id', input.competitionId).maybeSingle();
-  const c = data as { organiser_id: string; season_id: string | null } | null;
+  const { data } = await svc.from('competitions').select('organiser_id,season_id,league_id').eq('id', input.competitionId).maybeSingle();
+  const c = data as { organiser_id: string; season_id: string | null; league_id?: string | null } | null;
   if (!c) throw new ActionError(404, 'Competition not found.');
-  if (c.organiser_id !== userId) {
+  if (c.organiser_id !== userId && (await leagueRole(svc, c.league_id, userId)) !== 'organiser') {
     if (!c.season_id) throw new ActionError(403, 'Only the organiser can set the rules.');
     await requireSeasonStaff(svc, c.season_id, userId);
   }
@@ -357,7 +362,7 @@ export async function setCompetitionRules(svc: SupabaseClient, userId: string, r
 }
 
 // --- checking the rules -------------------------------------------------------------------------------------------
-type CompRow = { id: string; season_id: string | null; zone_id: string | null; rules: CompetitionRules | null; status?: string };
+export type CompRow = { id: string; season_id: string | null; zone_id: string | null; rules: CompetitionRules | null; status?: string; league_id?: string | null };
 
 async function zoneAndDescendants(svc: SupabaseClient, zoneId: string): Promise<Set<string>> {
   const { data: z0 } = await svc.from('season_zones').select('season_id').eq('id', zoneId).maybeSingle();
@@ -432,7 +437,10 @@ export async function ruleProblems(svc: SupabaseClient, c: CompRow, teamId: stri
     const { data: entries } = await svc.from('competition_entries').select('team_id,status').eq('competition_id', c.id);
     const otherTeams = ((entries ?? []) as { team_id: string; status: string }[]).filter((e) => e.team_id !== teamId && (e.status === 'approved' || e.status === 'pending')).map((e) => e.team_id);
     if (otherTeams.length) {
-      const { data: mem } = await svc.from('team_members').select('user_id,team_id').in('team_id', otherTeams).in('user_id', squad).eq('role', 'player');
+      // In a league the registered squads count; elsewhere, everyone in the team does.
+      const { data: mem } = c.league_id
+        ? await svc.from('competition_squads').select('user_id,team_id').eq('competition_id', c.id).in('team_id', otherTeams).in('user_id', squad).is('released_at', null)
+        : await svc.from('team_members').select('user_id,team_id').in('team_id', otherTeams).in('user_id', squad).eq('role', 'player');
       const count = new Map<string, number>();
       for (const r of (mem ?? []) as { user_id: string }[]) count.set(r.user_id, (count.get(r.user_id) ?? 0) + 1);
       const over = [...count.entries()].filter(([, n]) => n + 1 > rules.maxTeamsPerPlayer!).map(([id]) => id);
@@ -495,9 +503,11 @@ export async function checkSquadChange(svc: SupabaseClient, teamId: string, addI
   const { data: ents } = await svc.from('competition_entries').select('competition_id,status').eq('team_id', teamId);
   const compIds = ((ents ?? []) as { competition_id: string; status: string }[]).filter((e) => e.status === 'approved' || e.status === 'pending').map((e) => e.competition_id);
   if (!compIds.length) return;
-  const { data: comps } = await svc.from('competitions').select('id,name,season_id,zone_id,rules,status').in('id', compIds);
+  const { data: comps } = await svc.from('competitions').select('id,name,season_id,zone_id,rules,status,league_id').in('id', compIds);
   for (const c of (comps ?? []) as (CompRow & { name: string })[]) {
     if (c.status === 'finished' || c.status === 'cancelled') continue;
+    // A league keeps its own registered squad (leagues.ts), so its lock never stops the team changing elsewhere.
+    if (c.league_id) continue;
     if (c.rules?.squadLockAt && (addIds.length || removeIds.length) && now.toISOString() > c.rules.squadLockAt) {
       throw new ActionError(409, `Squads for ${c.name} are locked.`);
     }
@@ -515,10 +525,10 @@ export async function checkSquadChange(svc: SupabaseClient, teamId: string, addI
  */
 export async function progressQualifiers(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = z.object({ competitionId: z.string().uuid(), teamIds: z.array(z.string().uuid()).max(16).optional() }).parse(raw);
-  const { data } = await svc.from('competitions').select('id,name,organiser_id,season_id,format,progression').eq('id', input.competitionId).maybeSingle();
-  const c = data as { id: string; name: string; organiser_id: string; season_id: string | null; format: string; progression: z.infer<typeof progressionSchema> | null } | null;
+  const { data } = await svc.from('competitions').select('id,name,organiser_id,season_id,league_id,format,progression,points_win,points_draw,points_loss,tiebreak_order').eq('id', input.competitionId).maybeSingle();
+  const c = data as { id: string; name: string; organiser_id: string; season_id: string | null; league_id?: string | null; format: string; progression: z.infer<typeof progressionSchema> | null; points_win?: number | null; points_draw?: number | null; points_loss?: number | null; tiebreak_order?: string[] | null } | null;
   if (!c) throw new ActionError(404, 'Competition not found.');
-  if (c.organiser_id !== userId) {
+  if (c.organiser_id !== userId && (await leagueRole(svc, c.league_id, userId)) !== 'organiser') {
     if (!c.season_id) throw new ActionError(403, 'Only the organiser can move qualifiers on.');
     await requireSeasonStaff(svc, c.season_id, userId);
   }
@@ -541,10 +551,10 @@ export async function progressQualifiers(svc: SupabaseClient, userId: string, ra
       teams = [winner, runnerUp].filter((x): x is string => !!x).slice(0, n);
     } else {
       const league = fixtures.filter((f) => f.stage !== 'knockout');
-      if (!league.length || league.some((f) => f.status !== 'finished')) throw new ActionError(409, 'Finish every match first.');
+      if (!league.length || league.some((f) => f.status !== 'finished' && f.status !== 'cancelled')) throw new ActionError(409, 'Finish every match first.');
       const { data: ents } = await svc.from('competition_entries').select('team_id,status').eq('competition_id', c.id);
       const ids = ((ents ?? []) as { team_id: string; status: string }[]).filter((e) => e.status === 'approved').map((e) => e.team_id);
-      teams = leagueTable(ids, league).slice(0, n).map((r) => r.teamId);
+      teams = leagueTable(ids, league, { win: c.points_win ?? 3, draw: c.points_draw ?? 1, loss: c.points_loss ?? 0 }, c.tiebreak_order ?? null, await adjustmentsOf(svc, c.id)).slice(0, n).map((r) => r.teamId);
     }
   }
   const target = c.progression.toCompetitionId;

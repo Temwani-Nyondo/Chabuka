@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { draftMatchReport, eventImpact, orgImpact, recordView, setImpactMetrics } from './impact.js';
 
@@ -35,7 +35,7 @@ function world() {
   t['competition_tickets']!.set('t2', { ticket_id: 't2', competition_id: COMP, status: 'issued', tier_name: 'Day pass', buyer_email: 'fan2@x.test' });
   t['competition_donations']!.set('p1', { payment_id: 'p1', competition_id: COMP, amount: 400, currency: 'ZMW', refunded: false, team_id: null });
   t['competition_sponsors']!.set(id(61), { id: id(61), competition_id: COMP, name: 'Zanaco', tier: 'title', sort: 0 });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 describe('impact report', () => {

@@ -26,7 +26,7 @@ export async function openSpectatorTickets(svc: SupabaseClient, userId: string, 
   const input = z.object({ competitionId: z.string().uuid(), tiers: tiersSchema, capacity: z.number().int().min(1).max(100000).optional() }).parse(raw);
   const { data } = await svc
     .from('competitions')
-    .select('id,name,kind,status,organiser_id,season_id,org_id,starts_on,ends_on,area,location,category,visibility,banner_url,spectator_sale_id')
+    .select('id,name,kind,status,organiser_id,season_id,org_id,league_id,starts_on,ends_on,area,location,category,visibility,banner_url,spectator_sale_id')
     .eq('id', input.competitionId)
     .maybeSingle();
   const c = data as {
@@ -105,7 +105,11 @@ export async function spectatorTicketsStatus(svc: SupabaseClient, competitionId:
     const { data } = await svc.from('competition_tickets').select('ticket_id,status').eq('competition_id', competitionId).in('ticket_id', ticketIds);
     ids = ((data ?? []) as { ticket_id: string; status: string }[]).filter((r) => r.status !== 'refunded').map((r) => r.ticket_id);
   }
-  if (ids.length) await svc.from('competition_tickets').update({ status, updated_at: new Date().toISOString() }).eq('competition_id', competitionId).in('ticket_id', ids);
+  if (ids.length) {
+    // Said again at the moment of writing: a refund that lands in between still wins.
+    const { error } = await svc.from('competition_tickets').update({ status, updated_at: new Date().toISOString() }).eq('competition_id', competitionId).in('ticket_id', ids).neq('status', 'refunded');
+    if (error) throw new ActionError(500, 'Could not update the tickets.');
+  }
   return { handled: true };
 }
 

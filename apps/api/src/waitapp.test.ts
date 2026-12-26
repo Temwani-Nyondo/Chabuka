@@ -11,9 +11,17 @@ import {
   verifyWebhookSignature,
 } from './waitapp.js';
 
+// What the game itself does with this news is tested on a real database in games.pg.test.ts.
+const { door } = vi.hoisted(() => ({ door: [] as unknown[][] }));
+vi.mock('./games.js', async (importOriginal) => {
+  const said = (name: string) => async (_svc: unknown, ...a: unknown[]) => (door.push([name, ...a]), { changed: true });
+  return { ...(await importOriginal<typeof import('./games.js')>()), takePlace: said('take'), leavePlace: said('leave'), followTicketing: said('event') };
+});
+
 const SECRET = 'test-partner-secret-0123456789';
 
 beforeEach(() => {
+  door.length = 0;
   process.env.WAITAPP_PARTNER_SECRET = SECRET;
   process.env.WAITAPP_TOKEN_KEY = crypto.randomBytes(32).toString('base64');
 });
@@ -148,7 +156,7 @@ describe('handleWebhook', () => {
     expect(orders).toHaveLength(2);
     expect(orders[0]?.buyer_email).toBe('buyer@example.com');
     expect(orders[0]?.user_id).toBe(USER);
-    expect(writes.some((w) => w.table === 'match_participants')).toBe(true);
+    expect(door).toEqual([['take', USER, MATCH, { paid: true }]]);
   });
 
   it('ignores unrelated event types', async () => {
@@ -181,38 +189,37 @@ describe('refunds, check-in, cancel and postpone', () => {
     await send(service, eventPayload('ticket.refunded', { ticketIds: ['t1'] }));
     const orderUpdate = writes.find((w) => w.table === 'ticket_orders' && w.op === 'update');
     expect(orderUpdate?.payload).toEqual({ status: 'refunded' });
-    const withdrawn = writes.find((w) => w.table === 'match_participants' && w.op === 'update');
-    expect(withdrawn?.payload).toEqual({ status: 'withdrawn' });
+    expect(door).toEqual([['leave', USER, MATCH, { refunded: true }]]);
   });
 
   it('a refund of one of several tickets keeps the spot', async () => {
-    const { service, writes } = fakeService({
+    const { service } = fakeService({
       ticketing: { waitapp_event_id: 'wa-event-1' },
       updatedRows: [{ user_id: USER }],
       remainingTickets: 1,
     });
     await send(service, eventPayload('ticket.refunded', { ticketIds: ['t1'] }));
-    expect(writes.some((w) => w.table === 'match_participants')).toBe(false);
+    expect(door).toEqual([]);
   });
 
   it('check-in marks tickets used and never touches the roster', async () => {
     const { service, writes } = fakeService({ ticketing: { waitapp_event_id: 'wa-event-1' }, updatedRows: [{ user_id: USER }] });
     await send(service, eventPayload('ticket.used', { ticketIds: ['t1'] }));
     expect(writes.find((w) => w.table === 'ticket_orders' && w.op === 'update')?.payload).toEqual({ status: 'used' });
-    expect(writes.some((w) => w.table === 'match_participants')).toBe(false);
+    expect(door).toEqual([]);
   });
 
   it('a cancelled event cancels the game', async () => {
     const { service, writes } = fakeService({ ticketing: { waitapp_event_id: 'wa-event-1' } });
     await send(service, eventPayload('event.cancelled', { reason: 'Rain' }));
-    expect(writes.find((w) => w.table === 'matches' && w.op === 'update')?.payload).toEqual({ status: 'cancelled' });
+    expect(door).toEqual([['event', MATCH, { cancelled: 'Rain' }]]);
     expect(writes.find((w) => w.table === 'match_ticketing' && w.op === 'update')?.payload).toMatchObject({ status: 'cancelled' });
   });
 
   it('a postponed event moves the game date', async () => {
-    const { service, writes } = fakeService({ ticketing: { waitapp_event_id: 'wa-event-1' } });
+    const { service } = fakeService({ ticketing: { waitapp_event_id: 'wa-event-1' } });
     await send(service, eventPayload('event.postponed', { newDate: '2027-01-10T15:00:00.000Z' }));
-    expect(writes.find((w) => w.table === 'matches' && w.op === 'update')?.payload).toEqual({ starts_at: '2027-01-10T15:00:00.000Z' });
+    expect(door).toEqual([['event', MATCH, { startsAt: '2027-01-10T15:00:00.000Z', refundChoiceDeadline: null }]]);
   });
 
   it('rejects a cancel for an event that is not this game', async () => {
@@ -238,12 +245,12 @@ describe('applyTicketsIssued', () => {
       ref: null,
     });
     expect(userId).toBeNull();
-    expect(writes.some((w) => w.table === 'match_participants')).toBe(false);
+    expect(door).toEqual([]);
     expect(writes.find((w) => w.table === 'ticket_orders')).toBeTruthy();
   });
 
   it('falls back to a confirmed-email match when there is no usable ref', async () => {
-    const { service, writes } = fakeService({ profile: null, emailUser: USER });
+    const { service } = fakeService({ profile: null, emailUser: USER });
     const { userId } = await applyTicketsIssued(service, {
       matchId: MATCH,
       paymentId: 'pay-8',
@@ -253,6 +260,6 @@ describe('applyTicketsIssued', () => {
       ref: 'chabuka:not-a-uuid',
     });
     expect(userId).toBe(USER);
-    expect(writes.some((w) => w.table === 'match_participants')).toBe(true);
+    expect(door).toEqual([['take', USER, MATCH, { paid: true }]]);
   });
 });

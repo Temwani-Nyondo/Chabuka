@@ -1,3 +1,4 @@
+import { isEventAdmin } from './competitions.js';
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { formationsFor, ruleTemplateFor, validateLineup } from '@chabuka/shared';
@@ -21,6 +22,8 @@ import type {
   transferOwnershipSchema,
 } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
+import { change, commit, follows, versionOf } from './lifecycle.js';
+import { notes } from './notes.js';
 
 // Team administration, availability, lineups and rule books. The tables have
 // no client policies: every read and write goes through here, after the
@@ -46,7 +49,8 @@ interface Subject {
   organiserId: string | null;
   /** Pickup games have no teams: both sides come from the joined players. */
   pickup: boolean;
-  sides: [SideInfo, SideInfo];
+  /** Two sides, or one for a team's own session booked at a venue. */
+  sides: SideInfo[];
   participants: string[];
 }
 
@@ -99,8 +103,8 @@ export async function loadSubject(service: SupabaseClient, type: LineupSubject, 
       participants: [],
     };
   }
-  const { data: m } = await service.from('matches').select('id,organiser_id,sport_id,title,kind,format,starts_at').eq('id', id).maybeSingle();
-  const match = m as { id: string; organiser_id: string; sport_id: string; title: string; kind: string; format: string | null; starts_at: string } | null;
+  const { data: m } = await service.from('matches').select('id,organiser_id,sport_id,title,kind,format,starts_at,team_id').eq('id', id).maybeSingle();
+  const match = m as { id: string; organiser_id: string; sport_id: string; title: string; kind: string; format: string | null; starts_at: string; team_id?: string | null } | null;
   if (!match) throw new ActionError(404, 'Game not found.');
   const sport = await sportName(service, match.sport_id);
   if (match.kind === 'team-vs-team') {
@@ -126,6 +130,22 @@ export async function loadSubject(service: SupabaseClient, type: LineupSubject, 
         participants: [],
       };
     }
+  }
+  // A team's booked session or match: the squad says whether they are in.
+  if (match.team_id) {
+    const t = (await teamInfo(service, [match.team_id])).get(match.team_id);
+    return {
+      type,
+      id,
+      title: match.title,
+      startsAt: match.starts_at,
+      sport,
+      format: match.format,
+      organiserId: match.organiser_id,
+      pickup: false,
+      sides: [{ side: 'home', teamId: match.team_id, name: t?.name ?? 'Team', kitColour: t?.kit ?? null }],
+      participants: [],
+    };
   }
   const { data: parts } = await service.from('match_participants').select('user_id').eq('match_id', match.id).eq('status', 'joined');
   return {
@@ -481,53 +501,82 @@ export async function getTeamAdmin(service: SupabaseClient, userId: string, team
 }
 
 export async function requestJoinTeam(service: SupabaseClient, userId: string, input: z.infer<typeof joinTeamSchema>): Promise<{ state: 'joined' | 'requested' }> {
-  const team = await teamRow(service, input.teamId);
-  if (await roleIn(service, team.id, userId)) throw new ActionError(409, 'You are already in this team.');
-  if (team.join_policy === 'invite') throw new ActionError(403, 'This team takes new players by invite link only. Ask the captain.');
-  const leaders = await leadersOf(service, team.id);
-  if (team.join_policy === 'open') {
-    const { error } = await service.from('team_members').insert({ team_id: team.id, user_id: userId, role: 'player' });
-    if (error) throw new ActionError(500, 'Could not join the team.');
-    await (await import('./circles.js')).syncNewTeamMember(service, team.id, userId);
-    await notifyUsers(leaders, 'team_joined', { teamId: team.id, teamName: team.name, userId });
-    return { state: 'joined' };
-  }
-  const { data } = await service.from('team_join_requests').select('id').eq('team_id', team.id).eq('user_id', userId).eq('status', 'pending').maybeSingle();
-  if (data) return { state: 'requested' };
-  const { error } = await service.from('team_join_requests').insert({
-    id: crypto.randomUUID(),
-    team_id: team.id,
-    user_id: userId,
-    message: input.message ?? null,
-    status: 'pending',
-    created_at: new Date().toISOString(),
+  return change(async () => {
+    const version = await versionOf(service, 'teams', input.teamId);
+    const team = await teamRow(service, input.teamId);
+    if (await roleIn(service, team.id, userId)) throw new ActionError(409, 'You are already in this team.');
+    if (team.join_policy === 'invite') throw new ActionError(403, 'This team takes new players by invite link only. Ask the captain.');
+    const leaders = await leadersOf(service, team.id);
+    const { data } = await service.from('team_join_requests').select('id').eq('team_id', team.id).eq('user_id', userId).eq('status', 'pending').maybeSingle();
+    const waiting = data as { id: string } | null;
+    const open = team.join_policy === 'open';
+    if (!open && waiting) return { state: 'requested' as const };
+    const requestId = crypto.randomUUID();
+    const payload = { teamId: team.id, teamName: team.name, userId, ...(open ? {} : { requestId }) };
+    await commit(service, {
+      checks: [{ table: 'teams', id: team.id, version, touch: true }],
+      event: {
+        entity: 'teams',
+        entity_id: team.id,
+        type: open ? 'member_joined' : 'join_requested',
+        actor_id: userId,
+        data: { teamId: team.id, userId, ...notes(userId, [{ to: leaders, type: open ? 'team_joined' : 'team_join_request', payload }]) },
+      },
+      writes: open
+        ? [
+            { op: 'insert', table: 'team_members', row: { team_id: team.id, user_id: userId, role: 'player' } },
+            // They asked first, then the captain opened the team up: that request is answered too.
+            ...(waiting ? [{ op: 'update' as const, table: 'team_join_requests', where: { id: waiting.id }, set: { status: 'accepted', decided_at: new Date().toISOString() } }] : []),
+          ]
+        : [
+            {
+              op: 'insert',
+              table: 'team_join_requests',
+              row: { id: requestId, team_id: team.id, user_id: userId, message: input.message ?? null, status: 'pending', created_at: new Date().toISOString() },
+            },
+          ],
+    });
+    return { state: open ? ('joined' as const) : ('requested' as const) };
   });
-  if (error) throw new ActionError(500, 'Could not send your request.');
-  await notifyUsers(leaders, 'team_join_request', { teamId: team.id, teamName: team.name, userId });
-  return { state: 'requested' };
 }
 
 export async function respondJoinRequest(service: SupabaseClient, userId: string, input: z.infer<typeof respondJoinRequestSchema>): Promise<{ state: 'accepted' | 'declined' }> {
-  const { data } = await service.from('team_join_requests').select('id,team_id,user_id,status').eq('id', input.requestId).maybeSingle();
-  const req = data as { id: string; team_id: string; user_id: string; status: string } | null;
-  if (!req) throw new ActionError(404, 'Request not found.');
-  await requireLeader(service, req.team_id, userId);
-  if (req.status !== 'pending') throw new ActionError(409, 'This request was already answered.');
-  if (input.decision === 'accept' && !(await roleIn(service, req.team_id, req.user_id))) {
-    const { error } = await service.from('team_members').insert({ team_id: req.team_id, user_id: req.user_id, role: 'player' });
-    if (error) throw new ActionError(500, 'Could not add the player.');
-    await (await import('./circles.js')).syncNewTeamMember(service, req.team_id, req.user_id);
-  }
-  const state = input.decision === 'accept' ? 'accepted' : 'declined';
-  const { error } = await service
-    .from('team_join_requests')
-    .update({ status: state, decided_by: userId, decided_at: new Date().toISOString() })
-    .eq('id', req.id);
-  if (error) throw new ActionError(500, 'Could not save the answer.');
-  const team = await teamRow(service, req.team_id);
-  await notifyUsers([req.user_id], 'team_join_answered', { teamId: team.id, teamName: team.name, decision: state });
-  return { state };
+  return change(async () => {
+    const { data } = await service.from('team_join_requests').select('id,team_id,user_id,status').eq('id', input.requestId).maybeSingle();
+    const req = data as { id: string; team_id: string; user_id: string; status: string } | null;
+    if (!req) throw new ActionError(404, 'Request not found.');
+    const version = await versionOf(service, 'teams', req.team_id);
+    await requireLeader(service, req.team_id, userId);
+    if (req.status !== 'pending') throw new ActionError(409, 'This request was already answered.');
+    const team = await teamRow(service, req.team_id);
+    const accept = input.decision === 'accept';
+    const state = accept ? ('accepted' as const) : ('declined' as const);
+    const joins = accept && !(await roleIn(service, req.team_id, req.user_id));
+    await commit(service, {
+      checks: [{ table: 'teams', id: team.id, version, touch: true }],
+      event: {
+        entity: 'team_join_requests',
+        entity_id: req.id,
+        type: input.decision,
+        actor_id: userId,
+        data: { teamId: team.id, userId: req.user_id, ...notes(userId, [{ to: [req.user_id], type: 'team_join_answered', payload: { teamId: team.id, teamName: team.name, decision: state } }]) },
+      },
+      writes: [
+        { op: 'update', table: 'team_join_requests', where: { id: req.id, status: 'pending' }, set: { status: state, decided_by: userId, decided_at: new Date().toISOString() }, expect: 1 },
+        ...(joins ? [{ op: 'insert' as const, table: 'team_members', row: { team_id: req.team_id, user_id: req.user_id, role: 'player' } }] : []),
+      ],
+    });
+    return { state };
+  });
 }
+
+// Someone new in the team joins the circles the team is in.
+follows(['teams:member_joined', 'team_join_requests:accept'], [
+  {
+    name: 'circles',
+    run: async (svc, e) => (await import('./circles.js')).syncNewTeamMember(svc, String(e.data['teamId']), String(e.data['userId'])),
+  },
+]);
 
 export async function setShirtNumber(service: SupabaseClient, userId: string, input: z.infer<typeof setShirtNumberSchema>): Promise<void> {
   const actorRole = await roleIn(service, input.teamId, userId);
@@ -547,15 +596,19 @@ export async function setShirtNumber(service: SupabaseClient, userId: string, in
 }
 
 export async function transferOwnership(service: SupabaseClient, userId: string, input: z.infer<typeof transferOwnershipSchema>): Promise<void> {
-  if ((await roleIn(service, input.teamId, userId)) !== 'owner') throw new ActionError(403, 'Only the team owner can hand over the team.');
-  if (input.userId === userId) throw new ActionError(409, 'You already own this team.');
-  if (!(await roleIn(service, input.teamId, input.userId))) throw new ActionError(404, 'That player is not in this team.');
-  const a = await service.from('team_members').update({ role: 'owner' }).eq('team_id', input.teamId).eq('user_id', input.userId);
-  if (a.error) throw new ActionError(500, 'Could not hand over the team.');
-  const b = await service.from('team_members').update({ role: 'captain' }).eq('team_id', input.teamId).eq('user_id', userId);
-  if (b.error) throw new ActionError(500, 'Could not hand over the team.');
-  const team = await teamRow(service, input.teamId);
-  await notifyUsers([input.userId], 'team_ownership', { teamId: team.id, teamName: team.name });
+  await change(async () => {
+    const version = await versionOf(service, 'teams', input.teamId);
+    if ((await roleIn(service, input.teamId, userId)) !== 'owner') throw new ActionError(403, 'Only the team owner can hand over the team.');
+    if (input.userId === userId) throw new ActionError(409, 'You already own this team.');
+    if (!(await roleIn(service, input.teamId, input.userId))) throw new ActionError(404, 'That player is not in this team.');
+    const team = await teamRow(service, input.teamId);
+    const role = (who: string, to: Role) => ({ op: 'update' as const, table: 'team_members', where: { team_id: team.id, user_id: who }, set: { role: to }, expect: 1 });
+    await commit(service, {
+      checks: [{ table: 'teams', id: team.id, version, touch: true }],
+      event: { entity: 'teams', entity_id: team.id, type: 'hand_over', actor_id: userId, data: { to: input.userId, ...notes(userId, [{ to: [input.userId], type: 'team_ownership', payload: { teamId: team.id, teamName: team.name } }]) } },
+      writes: [role(input.userId, 'owner'), role(userId, 'captain')],
+    });
+  });
 }
 
 export async function updateTeamSettings(service: SupabaseClient, userId: string, input: z.infer<typeof teamSettingsSchema>): Promise<void> {
@@ -602,7 +655,6 @@ export async function getRuleBook(
   let competitionId: string | null = null;
   let sport: string | null = null;
   let format: string | null = null;
-  let organiserId: string | null = null;
   if (target.type === 'competition') competitionId = target.id;
   if (target.type === 'fixture') {
     const { data } = await service.from('fixtures').select('competition_id').eq('id', target.id).maybeSingle();
@@ -610,17 +662,16 @@ export async function getRuleBook(
     if (!competitionId) throw new ActionError(404, 'Fixture not found.');
   }
   if (competitionId) {
-    const { data } = await service.from('competitions').select('organiser_id,sport_id').eq('id', competitionId).maybeSingle();
-    const c = data as { organiser_id: string; sport_id: string } | null;
+    const { data } = await service.from('competitions').select('organiser_id,org_id,league_id,sport_id').eq('id', competitionId).maybeSingle();
+    const c = data as { organiser_id: string; org_id?: string | null; league_id?: string | null; sport_id: string } | null;
     if (!c) throw new ActionError(404, 'Competition not found.');
-    organiserId = c.organiser_id;
     sport = await sportName(service, c.sport_id);
     const own = await bookFor(service, 'competition', competitionId);
     const t = own ?? { ...ruleTemplateFor(sport), version: 0 };
     return {
       ...t,
       source: own ? (target.type === 'competition' ? 'own' : 'competition') : 'template',
-      canEdit: organiserId === userId,
+      canEdit: await isEventAdmin(service, c, userId),
       target: { type: 'competition', id: competitionId },
     };
   }
@@ -644,10 +695,10 @@ export async function saveRuleBook(service: SupabaseClient, userId: string, inpu
     if (m.organiser_id !== userId) throw new ActionError(403, 'Only the host can set the rules for this game.');
     sport = await sportName(service, m.sport_id);
   } else if (type === 'competition') {
-    const { data } = await service.from('competitions').select('organiser_id,sport_id').eq('id', id).maybeSingle();
-    const c = data as { organiser_id: string; sport_id: string } | null;
+    const { data } = await service.from('competitions').select('organiser_id,org_id,league_id,sport_id').eq('id', id).maybeSingle();
+    const c = data as { organiser_id: string; org_id?: string | null; league_id?: string | null; sport_id: string } | null;
     if (!c) throw new ActionError(404, 'Competition not found.');
-    if (c.organiser_id !== userId) throw new ActionError(403, 'Only the organiser can set the competition rules.');
+    if (!(await isEventAdmin(service, c, userId))) throw new ActionError(403, 'Only the organiser can set the competition rules.');
     sport = await sportName(service, c.sport_id);
   } else {
     await requireLeader(service, id, userId);

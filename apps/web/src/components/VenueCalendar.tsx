@@ -13,7 +13,7 @@ const CELL: Record<CellState, string> = {
   partly: 'bg-brand-soft border-brand-soft text-brand-text',
   requested: 'bg-hl border-hl text-hl-text',
   booked: 'bg-brand border-brand text-on-brand',
-  closed: 'bg-surface-3 border-line text-muted line-through',
+  closed: 'slot-hatched border-line text-muted line-through',
   past: 'bg-surface-2 border-line text-muted opacity-60',
   shut: 'bg-surface-2 border-transparent text-muted opacity-50',
 };

@@ -4,6 +4,9 @@ import type {
   CreateInviteLinkInput,
   CreateMatchInput,
   InvitePreview,
+  HistoryLine,
+  NeedsItem,
+  NoteNow,
   OnboardingProgress,
   CreateTeamInput,
   PostChallengeInput,
@@ -294,7 +297,7 @@ export function updateMatchAction(input: UpdateMatchInput, accessToken: string):
 
 // Organiser: final score; closes the game out once it has kicked off.
 export function reportScoreAction(
-  input: { matchId: string; homeScore: number; awayScore: number },
+  input: { matchId: string; homeScore: number; awayScore: number; replace?: boolean; endBoard?: boolean },
   accessToken: string,
 ): Promise<unknown> {
   return runAction('report_score', input, accessToken);
@@ -544,4 +547,19 @@ export function proposeTimeAction(
   accessToken: string,
 ): Promise<unknown> {
   return runAction('propose_time', body, accessToken);
+}
+
+/** Everything waiting on this person, most urgent first, worked out by the server from what is true now. */
+export async function fetchNeedsYou(token: string): Promise<NeedsItem[]> {
+  return (await agentTokenFetch<{ items: NeedsItem[] }>('/api/my/needs-you', 'GET', token)).items;
+}
+
+/** What has become of the things these notifications were about. */
+export async function fetchNotesNow(token: string, ids: string[]): Promise<Record<string, NoteNow>> {
+  if (!ids.length) return {};
+  return (await agentTokenFetch<{ now: Record<string, NoteNow> }>('/api/notifications/now', 'POST', token, { ids: ids.slice(0, 100) })).now;
+}
+
+export async function fetchGameHistory(token: string, kind: 'match' | 'fixture', id: string): Promise<HistoryLine[]> {
+  return (await agentTokenFetch<{ lines: HistoryLine[] }>(`/api/games/${kind}/${id}/history`, 'GET', token)).lines;
 }

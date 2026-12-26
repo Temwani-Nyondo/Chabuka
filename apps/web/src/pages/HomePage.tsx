@@ -10,17 +10,19 @@ import { TeamBadge } from '../components/ui/sport';
 import { collapseSeries } from '@chabuka/shared';
 import { useSportNames } from '../lib/useSports';
 import { useAuth } from '../auth/AuthContext';
-import { fetchMyMatches, fetchMyPastMatches, fetchOpenMatches } from '../lib/matches';
+import { fetchMyMatches, fetchOpenMatches } from '../lib/matches';
 import type { MatchListing } from '../lib/matches';
 import { fetchForYouProfile, pickForYou } from '../lib/forYou';
 import { peekPendingInvite } from '../lib/pendingInvite';
 import { useMatchActions } from '../lib/useMatchActions';
-import { fetchCircleUpdates, fetchNeedsYou, fetchTeamSummaries } from '../lib/today';
+import { fetchCircleUpdates, fetchTeamSummaries } from '../lib/today';
 import NeedsYouList from '../components/NeedsYouList';
 import { fetchFollowing } from '../lib/social';
 import type { FeedItem } from '../lib/social';
 import { FeedCard } from './CirclesPage';
-import type { CircleUpdate, NeedsItem, TeamSummary } from '../lib/today';
+import type { CircleUpdate, TeamSummary } from '../lib/today';
+import type { NeedsItem } from '@chabuka/shared';
+import { fetchNeedsYou } from '../lib/api';
 
 function greeting(): string {
   const h = new Date().getHours();
@@ -53,7 +55,6 @@ export default function HomePage() {
     const mineP = fetchMyMatches(user.id);
     const joinedP = mineP.then((m) => new Set(m.map((l) => l.match.id))).catch(() => new Set<string>());
     const teamsP = fetchTeamSummaries(user.id).catch(() => [] as TeamSummary[]);
-    const pastP = fetchMyPastMatches(user.id, 20).catch(() => [] as MatchListing[]);
 
     const upcomingDone = mineP.then((mine) => {
       setUpcoming(mine.filter((l) => l.match.status !== 'cancelled'));
@@ -74,10 +75,7 @@ export default function HomePage() {
       setInCircles(circles.circles.length);
       setCirclesLoading(false);
     });
-    const needsDone = Promise.all([pastP, teamsP])
-      .then(([past, rows]) => fetchNeedsYou(user.id, past, rows, token))
-      .then(setNeeds)
-      .catch(() => undefined);
+    const needsDone = token ? fetchNeedsYou(token).then(setNeeds).catch(() => undefined) : null;
     await Promise.all([upcomingDone, nearbyDone, teamsDone, circlesDone, needsDone]);
   }, [user, profile?.area, token]);
   useDataChanged(useCallback(() => { void reload().catch(() => undefined); }, [reload]));

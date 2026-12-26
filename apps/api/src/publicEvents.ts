@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { leagueTable, roundName } from '@chabuka/shared';
 import { ActionError } from './actions.js';
+import { adjustmentsOf } from './competitions.js';
 import { fundraisingSummary } from './donations.js';
 import { publicPackages } from './sponsorship.js';
 
@@ -57,14 +58,15 @@ export async function getPublicEvent(svc: SupabaseClient, id: string) {
   const tiebreak = Array.isArray(c['tiebreak_order']) ? (c['tiebreak_order'] as string[]) : null;
   const forTable = (list: typeof scored) =>
     list.map((f) => ({ home_team_id: f.homeTeamId ?? '', away_team_id: f.awayTeamId ?? '', home_score: f.homeScore, away_score: f.awayScore, status: f.status }));
+  const adjustments = await adjustmentsOf(svc, id);
   const tables: { label: string | null; rows: ReturnType<typeof leagueTable> }[] = [];
   if (c['format'] === 'groups_knockout') {
     const labels = [...new Set(entries.map((e) => e.group_label).filter((x): x is string => !!x))].sort();
     for (const label of labels) {
-      tables.push({ label, rows: leagueTable(entries.filter((e) => e.group_label === label).map((e) => e.team_id), forTable(scored.filter((f) => f.stage === 'group' && f.group === label)) as never, points, tiebreak) });
+      tables.push({ label, rows: leagueTable(entries.filter((e) => e.group_label === label).map((e) => e.team_id), forTable(scored.filter((f) => f.stage === 'group' && f.group === label)) as never, points, tiebreak, adjustments) });
     }
   } else if (c['format'] !== 'knockout') {
-    tables.push({ label: null, rows: leagueTable(entries.map((e) => e.team_id), forTable(scored.filter((f) => f.stage === 'league')) as never, points, tiebreak) });
+    tables.push({ label: null, rows: leagueTable(entries.map((e) => e.team_id), forTable(scored.filter((f) => f.stage === 'league')) as never, points, tiebreak, adjustments) });
   }
   const ko = scored.filter((f) => f.stage === 'knockout');
   const rounds = ko.length ? Math.max(...ko.map((f) => f.round ?? 1)) : 0;
@@ -171,6 +173,15 @@ export async function eventPageHtml(svc: SupabaseClient, id: string, fetcher: ty
   } catch {
     return html;
   }
+}
+
+/** A shared league link: its name, sport and badge in the WhatsApp card. A private league shows nothing. */
+export async function leaguePageHtml(svc: SupabaseClient, id: string, fetcher: typeof fetch = fetch): Promise<string> {
+  const html = await appIndexHtml(fetcher);
+  const { data } = await svc.from('leagues').select('id,name,area,logo_url,visibility').eq('id', id).maybeSingle();
+  const l = data as Row | null;
+  if (!l || l['visibility'] !== 'public') return html;
+  return withEventMeta(html, { title: `${String(l['name'])} | Chabuka`, description: `Table, fixtures and results${s(l['area']) ? ` from ${String(l['area'])}` : ''}. Follow it on Chabuka.`, image: s(l['logo_url']), url: `${APP_URL()}/l/${id}` });
 }
 
 // --- public organisation page (/o/:id) --------------------------------------------------------------------------------

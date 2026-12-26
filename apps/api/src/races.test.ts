@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 const waCalls: { path: string; body?: unknown }[] = [];
@@ -51,7 +51,7 @@ function world() {
     },
     auth: { admin: { listUsers: async () => ({ data: { users: [{ id: OFFICIAL, email: 'line@example.test' }] } }) } },
   } as never;
-  return { t, client };
+  return { t, client: withRpc(client) };
 }
 
 const dist = (name: string, km: number, bibFrom: number, extra: Record<string, unknown> = {}) => ({

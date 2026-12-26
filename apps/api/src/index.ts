@@ -9,6 +9,8 @@ import * as courtScoring from './courtScoring.js';
 import { matchCentre, topPerformers } from './matchCentre.js';
 import { tvView } from './tv.js';
 import * as ties from './ties.js';
+import * as leagues from './leagues.js';
+import * as teamClaims from './teamClaims.js';
 import * as vb from './venueBooking.js';
 import * as handshake from './venueHandshake.js';
 import * as golf from './golf.js';
@@ -36,6 +38,8 @@ import { transcribeVoice } from './model.js';
 import { handleMcpRequest } from './mcp.js';
 import { createAgentToken, listAgentTokens, revokeAgentToken } from './tokens.js';
 import { createServiceClient, createUserClient } from './supabase.js';
+import { gameHistory } from './gameHistory.js';
+import { needsYou, notesNow } from './needsYou.js';
 import {
   adminAddVenue,
   listClaims,
@@ -70,6 +74,7 @@ import {
   appointTimekeeper,
   createScoreboard,
   createScoreboardSchema,
+  continueScoreboard,
   finishScoreboard,
   getControlScoreboard,
   getPublicScoreboard,
@@ -361,6 +366,21 @@ app.get('/api/public/sport-feed', async (req, res) => {
   }
 });
 
+// Booking without signing up (guestBookings.ts). The email link is what proves who the guest is.
+const guestRoute = (path: string, label: string, run: (m: typeof import('./guestBookings.js'), req: express.Request) => Promise<unknown>, method: 'get' | 'post' = 'post') =>
+  app[method](path, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(await import('./guestBookings.js'), req));
+    } catch (err) {
+      sendError(res, err, label);
+    }
+  });
+guestRoute('/api/public/guest-bookings', 'guest booking', (m, req) => m.startGuestBooking(createServiceClient(), req.body, String(req.headers['x-forwarded-for'] ?? req.ip ?? '').split(',')[0]!.trim() || null));
+guestRoute('/api/public/guest-bookings/:token', 'guest booking view', (m, req) => m.guestView(createServiceClient(), String(req.params['token'])), 'get');
+guestRoute('/api/public/guest-bookings/:token/send', 'guest booking send', (m, req) => m.sendGuestBooking(createServiceClient(), String(req.params['token'])));
+guestRoute('/api/public/guest-bookings/:token/cancel', 'guest booking cancel', (m, req) => m.cancelGuestBooking(createServiceClient(), String(req.params['token'])));
+
 // Public, read-only: upcoming open games and approved venues for the landing page.
 app.get('/api/public/landing', async (_req, res) => {
   try {
@@ -649,6 +669,37 @@ app.post('/api/admin/venues', async (req, res) => {
   }
 });
 
+// --- Venue pages (venuePublic.ts): anyone with the link sees hours and slots, never who booked -------------------------
+app.get('/api/public/venues/:id', async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params['id']);
+  if (!id.success) return void res.status(404).json({ error: 'Venue not found.' });
+  try {
+    const { publicVenue } = await import('./venuePublic.js');
+    res.set('Cache-Control', 'no-store');
+    res.json(await publicVenue(createServiceClient(), id.data));
+  } catch (err) {
+    sendError(res, err, 'venue page');
+  }
+});
+
+app.get('/api/public/venues/:id/calendar', async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params['id']);
+  if (!id.success) return void res.status(404).json({ error: 'Venue not found.' });
+  // A token is optional: with one, the viewer's own bookings are marked.
+  let viewer: string | null = null;
+  if (req.headers.authorization) {
+    viewer = await authedUserId(req, res);
+    if (!viewer) return;
+  }
+  try {
+    const { publicCalendar } = await import('./venuePublic.js');
+    res.set('Cache-Control', 'no-store');
+    res.json(await publicCalendar(createServiceClient(), id.data, String(req.query['spaceId'] ?? ''), String(req.query['from'] ?? ''), Number(req.query['days'] ?? 31) || 31, viewer));
+  } catch (err) {
+    sendError(res, err, 'venue calendar');
+  }
+});
+
 // --- Scoreboard (live officiating) -------------------------------------------
 // Public read by share code; everything else needs a signed-in user and is
 // checked against the game's organiser, team captains and appointed official.
@@ -679,6 +730,42 @@ app.get(['/e/:id', '/e/:id/:page'], async (req, res) => {
   }
 });
 
+// A league's page: open to anyone for a public league. Someone signed in also sees their own role in it.
+const viewerId = async (req: express.Request): Promise<string | null> => {
+  const token = /^Bearer\s+(.+)$/.exec(req.header('authorization') ?? '')?.[1];
+  if (!token) return null;
+  const { data } = await createUserClient(token).auth.getUser(token);
+  return data.user?.id ?? null;
+};
+app.get('/api/public/leagues/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-cache');
+    const season = req.query['season'];
+    res.json(await leagues.leagueView(createServiceClient(), await viewerId(req), uuidOr404(String(req.params['id'] ?? '')), typeof season === 'string' ? uuidOr404(season) : null));
+  } catch (err) {
+    sendError(res, err, 'league');
+  }
+});
+app.get('/api/public/leagues/:id/all-time', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-cache');
+    res.json(await leagues.allTimeTable(createServiceClient(), await viewerId(req), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'league history');
+  }
+});
+app.get('/l/:id', async (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '');
+    const html = await publicEvents.leaguePageHtml(createServiceClient(), /^[0-9a-f-]{36}$/i.test(id) ? id : '00000000-0000-0000-0000-000000000000');
+    res.set('Cache-Control', 'public, max-age=60');
+    res.type('html').send(html);
+  } catch (err) {
+    console.error('league page failed:', err);
+    res.redirect(302, '/');
+  }
+});
+
 // --- Spectator tickets for tournaments (spectators.ts) ---------------------------------------------------------------
 app.post('/api/competitions/spectators/open', async (req, res) => {
   const userId = await authedUserId(req, res);
@@ -696,7 +783,7 @@ app.get('/api/competitions/:id/spectators', async (req, res) => {
   try {
     const svc = createServiceClient();
     const id = uuidOr404(String(req.params['id'] ?? ''));
-    const { data } = await svc.from('competitions').select('organiser_id,org_id').eq('id', id).maybeSingle();
+    const { data } = await svc.from('competitions').select('organiser_id,org_id,league_id').eq('id', id).maybeSingle();
     if (!data || !(await isEventAdmin(svc, data as { organiser_id: string; org_id: string | null }, userId))) throw new ActionError(403, 'Only the organiser can see sales.');
     res.set('Cache-Control', 'no-store');
     res.json(await spectators.spectatorSummary(svc, id));
@@ -722,7 +809,7 @@ app.get('/api/competitions/:id/fundraising', async (req, res) => {
   try {
     const svc = createServiceClient();
     const id = uuidOr404(String(req.params['id'] ?? ''));
-    const { data } = await svc.from('competitions').select('organiser_id,org_id').eq('id', id).maybeSingle();
+    const { data } = await svc.from('competitions').select('organiser_id,org_id,league_id').eq('id', id).maybeSingle();
     if (!data) throw new ActionError(404, 'Competition not found.');
     const admin = await isEventAdmin(svc, data as { organiser_id: string; org_id: string | null }, userId);
     const summary = await donations.fundraisingSummary(svc, id);
@@ -957,7 +1044,7 @@ app.post('/api/court/undo', async (req, res) => {
 });
 app.post('/api/court/finish', async (req, res) => {
   try {
-    res.json(await courtScoring.courtFinish(createServiceClient(), courtToken(req)));
+    res.json(await courtScoring.courtFinish(createServiceClient(), courtToken(req), z.enum(['home', 'away']).optional().catch(undefined).parse(req.body?.winnerSide)));
   } catch (err) {
     sendError(res, err, 'court finish');
   }
@@ -1151,11 +1238,26 @@ app.post('/api/scoreboards/:id/undo', async (req, res) => {
   }
 });
 
+app.post('/api/scoreboards/:id/continue', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  const id = boardId.safeParse(req.params['id']);
+  if (!id.success) {
+    res.status(404).json({ error: 'Scoreboard not found.' });
+    return;
+  }
+  try {
+    res.json(await continueScoreboard(createServiceClient(), userId, id.data));
+  } catch (err) {
+    sendError(res, err, 'scoreboard continue');
+  }
+});
+
 app.post('/api/scoreboards/:id/finish', async (req, res) => {
   const userId = await authedUserId(req, res);
   if (!userId) return;
   const id = boardId.safeParse(req.params['id']);
-  const body = z.object({ mvpPlayerId: z.string().uuid().optional() }).safeParse(req.body ?? {});
+  const body = z.object({ mvpPlayerId: z.string().uuid().optional(), winnerSide: z.enum(['home', 'away']).optional() }).safeParse(req.body ?? {});
   if (!id.success || !body.success) {
     res.status(400).json({ error: 'Check the result.' });
     return;
@@ -1589,6 +1691,16 @@ socialGet('/api/courts/:id/day', 'day board', (u, p) => courts.dayBoard(createSe
 socialGet('/api/competitions/:id/performers', 'performers', (_u, p) => topPerformers(createServiceClient(), uuidOr404(p['id'])));
 socialGet('/api/ties/:fixtureId', 'ties', (u, p) => ties.tieView(createServiceClient(), u, uuidOr404(p['fixtureId'])));
 socialGet('/api/courts/:id', 'courts', (_u, p) => courts.courtLabels(createServiceClient(), uuidOr404(p['id'])));
+// Leagues, claiming a team, squads.
+socialGet('/api/leagues/mine', 'my leagues', (u) => leagues.myLeagues(createServiceClient(), u));
+socialGet('/api/leagues/browse', 'leagues', (u, _p, q) => leagues.browseLeagues(createServiceClient(), u, q));
+socialGet('/api/leagues/invite/:code', 'league invite', (_u, p) => leagues.leagueInvitePreview(createServiceClient(), String(p['code'] ?? '')));
+socialGet('/api/leagues/:id/desk', 'league desk', (u, p, q) => leagues.leagueDesk(createServiceClient(), u, uuidOr404(p['id']), q['season'] ?? null));
+socialGet('/api/leagues/:id/next-season', 'next season', (u, p, q) => leagues.nextSeasonPlan(createServiceClient(), u, uuidOr404(p['id']), uuidOr404(q['from']), Number(q['move'] ?? 1)));
+socialGet('/api/teams/:id/claim', 'team claim', (u, p) => teamClaims.teamClaimState(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/team-merges', 'team merges', (u) => teamClaims.pendingMerges(createServiceClient(), u));
+socialGet('/api/competitions/:id/squads/:teamId', 'squad', (u, p) => teamClaims.getSquad(createServiceClient(), u, uuidOr404(p['id']), uuidOr404(p['teamId'])));
+
 const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
   ['/api/courts/add', courts.addCourts],
   ['/api/courts/update', courts.updateCourt],
@@ -1598,6 +1710,31 @@ const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: stri
   ['/api/ties/template', ties.setTieTemplate],
   ['/api/ties/lineup', ties.setTieLineup],
   ['/api/ties/record', ties.recordTieGame],
+  ['/api/leagues/create', leagues.createLeague],
+  ['/api/leagues/update', leagues.updateLeague],
+  ['/api/leagues/match-teams', leagues.matchTeams],
+  ['/api/leagues/add-team', leagues.addLeagueTeam],
+  ['/api/leagues/leave', leagues.leaveLeague],
+  ['/api/leagues/fill-fixtures', leagues.fillFixtures],
+  ['/api/leagues/add-games', leagues.addGames],
+  ['/api/leagues/opening-table', leagues.openingTable],
+  ['/api/leagues/adjust-points', leagues.adjustPoints],
+  ['/api/leagues/remove-adjustment', leagues.removeAdjustment],
+  ['/api/leagues/award-result', leagues.awardResult],
+  ['/api/leagues/squad-rules', leagues.setSquadRules],
+  ['/api/leagues/next-season', leagues.startNextSeason],
+  ['/api/leagues/close-season', leagues.closeSeason],
+  ['/api/leagues/invite', leagues.inviteLeagueAdmin],
+  ['/api/leagues/join', leagues.joinLeagueTeam],
+  ['/api/leagues/remove-person', leagues.removeLeagueAdmin],
+  ['/api/teams/claim', teamClaims.requestClaim],
+  ['/api/teams/claim/decide', teamClaims.decideClaim],
+  ['/api/teams/claim/reverse', teamClaims.reverseClaim],
+  ['/api/teams/merge', teamClaims.requestMerge],
+  ['/api/teams/merge/decide', teamClaims.decideMerge],
+  ['/api/squads/register', teamClaims.registerPlayers],
+  ['/api/squads/release', teamClaims.releasePlayer],
+  ['/api/follows/alerts', social.setFollowAlerts],
 ];
 for (const [path, run] of courtPosts) {
   app.post(path, async (req, res) => {
@@ -1629,6 +1766,7 @@ const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: strin
   ['/api/pool/events/start-knockout', pool.startPoolKnockout],
   ['/api/pool/matches/report', pool.reportFrames],
   ['/api/pool/matches/confirm', pool.confirmFrames],
+  ['/api/pool/matches/withdraw', pool.withdrawFrames],
   ['/api/pool/matches/dispute', pool.disputeFrames],
   ['/api/pool/challenges', pool.challengePlayer],
   ['/api/pool/challenges/record', pool.recordCasualResult],
@@ -1712,7 +1850,16 @@ app.post('/api/internal/races/reminders', async (req, res) => {
   }
   try {
     const { runRaceReminders } = await import('./raceReminders.js');
-    res.json(await runRaceReminders(createServiceClient()));
+    const svc = createServiceClient();
+    const races = await runRaceReminders(svc).catch((err: unknown) => {
+      console.error('race reminders failed', err instanceof Error ? err.message : 'unknown');
+      return { failed: true };
+    });
+    // The same hourly run sends league followers their kick-off alerts and the Monday round-up.
+    const follows = await leagues.runFollowAlerts(svc).catch(() => null);
+    // And it closes, asks about and finishes off games nobody has tended.
+    const { tendGames } = await import('./untended.js');
+    res.json({ ...races, follows, games: await tendGames(svc) });
   } catch (err) {
     sendError(res, err, 'race reminders');
   }
@@ -1751,6 +1898,10 @@ app.get('/api/my/races', async (req, res) => {
     sendError(res, err, 'my races');
   }
 });
+
+phase2Get('/api/my/needs-you', 'needs you', (userId) => needsYou(createServiceClient(), userId));
+phase2Post('/api/notifications/now', z.object({ ids: z.array(z.string().uuid()).max(100) }), 'notifications now', (userId, body) => notesNow(createServiceClient(), userId, body.ids));
+phase2Get('/api/games/:kind/:id/history', 'game history', (userId, p) => gameHistory(createServiceClient(), userId, z.enum(['match', 'fixture']).parse(p['kind']), uuidParam.parse(p['id'])));
 
 app.get('/api/my/venues', async (req, res) => {
   const userId = await authedUserId(req, res);

@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Building, List, Map as MapIcon, Radio, Search, Swords, Trophy, Volleyball } from 'lucide-react';
@@ -109,6 +110,7 @@ export default function ExplorePage() {
     setSports(sp);
     setTuned(fy);
   }, [user]);
+  useDataChanged(reload);
 
   useEffect(() => {
     reload()

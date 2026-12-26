@@ -47,6 +47,8 @@ export interface TieView {
   /** Who can be picked, for the sides this person may pick for. */
   roster: { home: { id: string; name: string }[]; away: { id: string; name: string }[] };
   canScore: boolean;
+  /** The organiser may change a game that is already in. */
+  canCorrect?: boolean;
   finished: boolean;
 }
 

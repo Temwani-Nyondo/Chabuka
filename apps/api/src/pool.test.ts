@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { poolRatingChange, poolStandings, poolWinner } from '@chabuka/shared';
 
@@ -35,7 +35,7 @@ function world() {
   t['sports']!.set(SPORT, { id: SPORT, name: 'pool' });
   for (const u of [ORG, ...EIGHT]) t['profiles']!.set(u, { id: u, name: `Player ${u.slice(-2)}`, account_kind: 'adult', birth_year: 1990 });
   t['profiles']!.set(KID, { id: KID, name: 'Young One', account_kind: 'child', birth_date: '2012-01-01' });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 const settings = (over: Record<string, unknown> = {}) => ({ startsAt: '2026-12-05T18:00:00+02:00', raceTo: 3, fieldLimit: 16, entryFee: 0, ...over });
@@ -142,12 +142,13 @@ describe('tournaments', () => {
     expect(byNo(wt.matchNo)[`entry_${wt.side}`]).toBe(first['entry_a']);
     expect(byNo(lt.matchNo)[`entry_${lt.side}`]).toBe(first['entry_b']);
     // Wrong way round: the organiser fixes it and the two players swap places downstream.
-    await p.reportFrames(w.svc, ORG, { matchId: first['id'], framesA: 1, framesB: 3 });
+    await expect(p.reportFrames(w.svc, ORG, { matchId: first['id'], framesA: 1, framesB: 3 })).rejects.toThrow(/already has a result/);
+    await p.reportFrames(w.svc, ORG, { matchId: first['id'], framesA: 1, framesB: 3, replace: true });
     expect(byNo(wt.matchNo)[`entry_${wt.side}`]).toBe(first['entry_b']);
     expect(byNo(lt.matchNo)[`entry_${lt.side}`]).toBe(first['entry_a']);
     // Once a match it fed is played, the result is locked.
     await playOut(w);
-    await expect(p.reportFrames(w.svc, ORG, { matchId: first['id'], framesA: 3, framesB: 2 })).rejects.toThrow(/already played/);
+    await expect(p.reportFrames(w.svc, ORG, { matchId: first['id'], framesA: 3, framesB: 2, replace: true })).rejects.toThrow(/already played/);
   });
 
   it('the draw preview shows seeds and the plan; manual seeds are kept in order', async () => {

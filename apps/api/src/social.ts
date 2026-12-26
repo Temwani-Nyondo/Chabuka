@@ -14,6 +14,7 @@ import {
   editCirclePostSchema,
   excerpt,
   followSchema,
+  followAlertsSchema,
   notifiesFor,
   pinCirclePostSchema,
   publishToCircleSchema,
@@ -873,7 +874,7 @@ async function subjectExists(svc: SupabaseClient, type: FollowSubject, id: strin
     const { data } = await svc.from('creator_profiles').select('status').eq('user_id', id).maybeSingle();
     return (data as { status?: string } | null)?.status === 'approved';
   }
-  const table = type === 'team' ? 'teams' : type === 'competition' ? 'competitions' : 'venues';
+  const table = type === 'team' ? 'teams' : type === 'competition' ? 'competitions' : type === 'league' ? 'leagues' : 'venues';
   const { data } = await svc.from(table).select('id').eq('id', id).maybeSingle();
   return !!data;
 }
@@ -908,17 +909,88 @@ export async function competitionFollowers(svc: SupabaseClient, competitionId: s
   return [...new Set([...((a.data ?? []) as { user_id: string }[]), ...((b.data ?? []) as { user_id: string }[])].map((r) => r.user_id))];
 }
 
+export type FollowAlert = 'kickoff' | 'final' | 'weekly';
+
+/** Followers of one subject who want this alert. */
+export async function wanting(svc: SupabaseClient, type: FollowSubject, id: string, alert: FollowAlert): Promise<string[]> {
+  const { data } = await svc.from('user_follows').select('*').eq('subject_type', type).eq('subject_id', id);
+  // Rows from before the alert choices existed: results on, kick-offs off.
+  return ((data ?? []) as Record<string, unknown>[]).filter((r) => (r[`alert_${alert}`] ?? alert !== 'kickoff') === true).map((r) => String(r['user_id']));
+}
+
+/** Everyone to alert about a fixture, once each: followers of the competition, its league and either team. */
+export async function followersForFixture(
+  svc: SupabaseClient,
+  c: { id: string; league_id?: string | null },
+  f: { home_team_id: string | null; away_team_id: string | null },
+  alert: FollowAlert,
+): Promise<string[]> {
+  const lists = await Promise.all([
+    wanting(svc, 'competition', c.id, alert),
+    // The older follow table has no choices: those people asked for results.
+    alert === 'final' ? svc.from('follows').select('user_id').eq('competition_id', c.id).then(({ data }) => ((data ?? []) as { user_id: string }[]).map((r) => r.user_id)) : Promise.resolve([]),
+    c.league_id ? wanting(svc, 'league', c.league_id, alert) : Promise.resolve([]),
+    f.home_team_id ? wanting(svc, 'team', f.home_team_id, alert) : Promise.resolve([]),
+    f.away_team_id ? wanting(svc, 'team', f.away_team_id, alert) : Promise.resolve([]),
+  ]);
+  return [...new Set(lists.flat())];
+}
+
+/** Team names for a fixture's notification. */
+export async function fixtureNames(svc: SupabaseClient, f: { home_team_id: string | null; away_team_id: string | null }): Promise<{ home: string; away: string }> {
+  const ids = [f.home_team_id, f.away_team_id].filter((x): x is string => !!x);
+  const { data } = ids.length ? await svc.from('teams').select('id,name').in('id', ids) : { data: [] };
+  const name = (id: string | null) => ((data ?? []) as { id: string; name: string }[]).find((t) => t.id === id)?.name ?? '';
+  return { home: name(f.home_team_id), away: name(f.away_team_id) };
+}
+
+/** What someone following a team, competition or league hears about it. */
+export async function setFollowAlerts(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = followAlertsSchema.parse(raw);
+  const patch: Record<string, boolean> = {};
+  if (input.kickoff !== undefined) patch['alert_kickoff'] = input.kickoff;
+  if (input.final !== undefined) patch['alert_final'] = input.final;
+  if (input.weekly !== undefined) patch['alert_weekly'] = input.weekly;
+  const { data } = await svc.from('user_follows').update(patch).eq('user_id', userId).eq('subject_type', input.subjectType).eq('subject_id', input.subjectId).select('user_id').maybeSingle();
+  if (!data) throw new ActionError(404, 'Follow it first.');
+  return { state: 'saved' };
+}
+
 export async function getMyFollows(svc: SupabaseClient, userId: string) {
   const { data } = await svc.from('user_follows').select('*').eq('user_id', userId);
   const rows = (data ?? []) as { subject_type: FollowSubject; subject_id: string; created_at: string }[];
   const ids = (t: FollowSubject) => rows.filter((r) => r.subject_type === t).map((r) => r.subject_id);
-  const [creators, teams, comps, venues] = await Promise.all([
+  const [creators, teams, comps, venues, leagues] = await Promise.all([
     ids('creator').length ? svc.from('creator_profiles').select('user_id,handle,display_name,avatar_url').in('user_id', ids('creator')) : Promise.resolve({ data: [] }),
     ids('team').length ? svc.from('teams').select('id,name,logo_url').in('id', ids('team')) : Promise.resolve({ data: [] }),
     ids('competition').length ? svc.from('competitions').select('id,name,kind,banner_url').in('id', ids('competition')) : Promise.resolve({ data: [] }),
     ids('venue').length ? svc.from('venues').select('id,name,photos').in('id', ids('venue')) : Promise.resolve({ data: [] }),
+    ids('league').length ? svc.from('leagues').select('id,name,logo_url').in('id', ids('league')) : Promise.resolve({ data: [] }),
   ]);
-  return { creators: creators.data ?? [], teams: teams.data ?? [], competitions: comps.data ?? [], venues: venues.data ?? [] };
+  return { creators: creators.data ?? [], teams: teams.data ?? [], competitions: comps.data ?? [], venues: venues.data ?? [], leagues: leagues.data ?? [] };
+}
+
+/** Fixtures as feed items: results from the last 30 days and games in the next 14. */
+async function fixtureItems(svc: SupabaseClient, column: 'home_team_id' | 'away_team_id' | 'competition_id', ids: string[], now: Date) {
+  const { data } = await svc.from('fixtures').select('*').in(column, ids);
+  const rows = ((data ?? []) as Record<string, unknown>[]).filter((f) => {
+    if (!f['starts_at'] || f['status'] === 'cancelled') return false;
+    const t = new Date(String(f['starts_at'])).getTime();
+    return f['status'] === 'finished' ? t >= now.getTime() - 30 * 86_400_000 : t >= now.getTime() && t <= now.getTime() + 14 * 86_400_000;
+  });
+  const teams = [...new Set(rows.flatMap((f) => [f['home_team_id'], f['away_team_id']]).filter((x): x is string => typeof x === 'string'))];
+  const { data: named } = teams.length ? await svc.from('teams').select('id,name').in('id', teams) : { data: [] };
+  const name = new Map(((named ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
+  return rows.map((f) => ({
+    type: f['status'] === 'finished' ? 'team_result' : 'team_fixture',
+    at: String(f['starts_at']),
+    fixtureId: String(f['id']),
+    competitionId: f['competition_id'],
+    home: name.get(String(f['home_team_id'])) ?? 'TBC',
+    away: name.get(String(f['away_team_id'])) ?? 'TBC',
+    homeScore: f['home_score'] ?? null,
+    awayScore: f['away_score'] ?? null,
+  }));
 }
 
 /** The Following feed: creator posts, followed teams' fixtures and results, followed events' news. Newest first. */
@@ -945,37 +1017,15 @@ export async function getFollowingFeed(svc: SupabaseClient, userId: string, deps
 
   const teamIds = ids('team');
   if (teamIds.length) {
-    const [home, away] = await Promise.all([
-      svc.from('fixtures').select('*').in('home_team_id', teamIds),
-      svc.from('fixtures').select('*').in('away_team_id', teamIds),
-    ]);
-    const fx = new Map<string, Record<string, unknown>>();
-    for (const f of [...((home.data ?? []) as Record<string, unknown>[]), ...((away.data ?? []) as Record<string, unknown>[])]) fx.set(String(f['id']), f);
-    const allTeamIds = [...new Set([...fx.values()].flatMap((f) => [String(f['home_team_id'] ?? ''), String(f['away_team_id'] ?? '')]).filter(Boolean))];
-    const { data: tRows } = allTeamIds.length ? await svc.from('teams').select('id,name').in('id', allTeamIds) : { data: [] };
-    const tName = new Map(((tRows ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
-    const horizon = now.getTime() + 14 * 86_400_000;
-    const back = now.getTime() - 30 * 86_400_000;
-    for (const f of fx.values()) {
-      const at = String(f['starts_at'] ?? '');
-      if (!at) continue;
-      const t = new Date(at).getTime();
-      const finished = f['status'] === 'completed' || f['status'] === 'finished' || f['home_score'] != null;
-      if ((finished && t >= back) || (!finished && t <= horizon && t >= now.getTime())) {
-        items.push({
-          type: finished ? 'team_result' : 'team_fixture',
-          at,
-          competitionId: f['competition_id'],
-          home: tName.get(String(f['home_team_id'])) ?? 'TBC',
-          away: tName.get(String(f['away_team_id'])) ?? 'TBC',
-          homeScore: f['home_score'] ?? null,
-          awayScore: f['away_score'] ?? null,
-        });
-      }
-    }
+    const [home, away] = await Promise.all([fixtureItems(svc, 'home_team_id', teamIds, now), fixtureItems(svc, 'away_team_id', teamIds, now)]);
+    items.push(...home, ...away.filter((x) => !home.some((y) => y.fixtureId === x.fixtureId)));
   }
 
-  const compIds = ids('competition');
+  // Following a league follows every division of every season it runs.
+  const { data: divisions } = ids('league').length ? await svc.from('competitions').select('id').in('league_id', ids('league')) : { data: [] };
+  const divisionIds = ((divisions ?? []) as { id: string }[]).map((d) => d.id);
+  if (divisionIds.length) items.push(...(await fixtureItems(svc, 'competition_id', divisionIds, now)).filter((x) => !items.some((y) => y['fixtureId'] === x['fixtureId'])));
+  const compIds = [...new Set([...ids('competition'), ...divisionIds])];
   if (compIds.length) {
     const { data: news } = await svc.from('announcements').select('*').in('competition_id', compIds).order('created_at', { ascending: false }).limit(30);
     const { data: comps } = await svc.from('competitions').select('id,name,kind').in('id', compIds);

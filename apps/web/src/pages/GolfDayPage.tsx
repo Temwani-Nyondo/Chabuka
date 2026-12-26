@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Flag, Minus, Plus, Trophy } from 'lucide-react';
@@ -39,6 +40,7 @@ export default function GolfDayPage() {
     }
   }, [token, id]);
   useEffect(() => void load(), [load]);
+  useDataChanged(load);
 
   // Live while play is on: the leaderboard and cards refresh every 20 seconds.
   const live = view?.golfDay.status === 'live' && !view.published;

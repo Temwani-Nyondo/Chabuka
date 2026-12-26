@@ -24,11 +24,13 @@ import {
 } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
 import { refuseIfMinor } from './guardians.js';
+import { DbError, StaleError, applyChange, change } from './lifecycle.js';
+import type { Json, Write } from './lifecycle.js';
 import { requireAdmin } from './venues.js';
 
 // Phase 6: records from games only, team ratings shown as bands, matchmaking, Free tonight.
-// onGameFinished is the one place a finished game turns into player lines and a rating change. It is idempotent:
-// it rebuilds that game's lines from scratch and, if the score changed, reverses the old rating change first.
+// onGameFinished is the one place a finished game turns into player lines and a rating change. Running it again is
+// harmless: it rebuilds that game's lines from scratch and, if the score changed, gives back the old rating change first.
 
 type Source = 'match' | 'fixture';
 type Deps = { now?: Date };
@@ -90,8 +92,8 @@ async function factsOf(svc: SupabaseClient, source: Source, id: string): Promise
       participants: ((parts ?? []) as { user_id: string; status: string }[]).filter((p) => p.status === 'joined').map((p) => p.user_id),
     };
   }
-  const { data } = await svc.from('fixtures').select('id,competition_id,home_team_id,away_team_id,home_score,away_score,status,starts_at,created_at').eq('id', id).maybeSingle();
-  const f = data as { id: string; competition_id: string; home_team_id: string | null; away_team_id: string | null; home_score: number | null; away_score: number | null; status: string; starts_at: string | null; created_at: string } | null;
+  const { data } = await svc.from('fixtures').select('id,competition_id,home_team_id,away_team_id,home_score,away_score,status,result_kind,starts_at,created_at').eq('id', id).maybeSingle();
+  const f = data as { id: string; competition_id: string; home_team_id: string | null; away_team_id: string | null; home_score: number | null; away_score: number | null; status: string; result_kind?: string | null; starts_at: string | null; created_at: string } | null;
   if (!f) return null;
   const { data: c } = await svc.from('competitions').select('sport_id').eq('id', f.competition_id).maybeSingle();
   const names = await teamNames(svc, [f.home_team_id ?? '', f.away_team_id ?? '']);
@@ -100,7 +102,8 @@ async function factsOf(svc: SupabaseClient, source: Source, id: string): Promise
     id,
     sportId: (c as { sport_id: string } | null)?.sport_id ?? null,
     playedAt: f.starts_at ?? f.created_at,
-    finished: f.status === 'finished',
+    // A walkover or a decision by the organiser was not played: nobody's record or rating moves.
+    finished: f.status === 'finished' && (f.result_kind ?? 'played') === 'played',
     homeTeam: f.home_team_id,
     awayTeam: f.away_team_id,
     homeName: f.home_team_id ? (names.get(f.home_team_id) ?? null) : null,
@@ -145,11 +148,6 @@ function resultOf(side: 'home' | 'away', hs: number, as: number): GameResult {
   return mine > theirs ? 'W' : mine < theirs ? 'L' : 'D';
 }
 
-async function ratingRow(svc: SupabaseClient, teamId: string, sportId: string) {
-  const { data } = await svc.from('team_ratings').select('*').eq('team_id', teamId).eq('sport_id', sportId).maybeSingle();
-  return (data as { rating: number; games: number } | null) ?? { rating: RATING_START, games: 0 };
-}
-
 async function sportRatings(svc: SupabaseClient, sportId: string): Promise<{ team_id: string; rating: number; games: number; last_delta: number }[]> {
   const { data } = await svc.from('team_ratings').select('team_id,rating,games,last_delta').eq('sport_id', sportId);
   return (data ?? []) as { team_id: string; rating: number; games: number; last_delta: number }[];
@@ -159,19 +157,31 @@ function bandOf(team: { rating: number; games: number }, all: { rating: number; 
   return ratingBand(team.rating, team.games, all.filter((r) => r.games >= 5).map((r) => r.rating));
 }
 
-async function reverseRating(svc: SupabaseClient, sourceId: string) {
-  const { data } = await svc.from('rating_events').select('*').eq('source_id', sourceId).maybeSingle();
-  const ev = data as { sport_id: string; home_team_id: string; away_team_id: string; home_before: number; away_before: number; home_after: number; away_after: number } | null;
-  if (!ev) return null;
-  for (const [team, before, after] of [
-    [ev.home_team_id, ev.home_before, ev.home_after],
-    [ev.away_team_id, ev.away_before, ev.away_after],
-  ] as const) {
-    const cur = await ratingRow(svc, team, ev.sport_id);
-    await svc.from('team_ratings').upsert({ team_id: team, sport_id: ev.sport_id, rating: cur.rating - (after - before), games: Math.max(0, cur.games - 1), updated_at: new Date().toISOString() });
-  }
-  await svc.from('rating_events').delete().eq('source_id', sourceId);
-  return ev;
+interface RatingEvent {
+  sport_id: string;
+  home_team_id: string;
+  away_team_id: string;
+  home_before: number;
+  away_before: number;
+  home_after: number;
+  away_after: number;
+  home_score: number;
+  away_score: number;
+}
+
+/** A team's rating as read, and the write that changes it only if nobody else has since. */
+async function ratingStep(svc: SupabaseClient, teamId: string, sportId: string) {
+  const { data } = await svc.from('team_ratings').select('*').eq('team_id', teamId).eq('sport_id', sportId).maybeSingle();
+  const row = data as { rating: number; games: number } | null;
+  const at = new Date().toISOString();
+  return {
+    rating: row?.rating ?? RATING_START,
+    games: row?.games ?? 0,
+    write: (rating: number, games: number, lastDelta: number): Write =>
+      row
+        ? { op: 'update', table: 'team_ratings', where: { team_id: teamId, sport_id: sportId, rating: row.rating, games: row.games }, set: { rating, games, last_delta: lastDelta, updated_at: at }, expect: 1 }
+        : { op: 'insert', table: 'team_ratings', row: { team_id: teamId, sport_id: sportId, rating, games, last_delta: lastDelta, updated_at: at } },
+  };
 }
 
 /**
@@ -200,122 +210,154 @@ async function tellTeamFollowers(svc: SupabaseClient, homeId: string, awayId: st
   }
 }
 
-/** A game finished (or its score changed): rebuild its player lines and its rating change. Never throws. */
+/** A game's state or score changed: rebuild its player lines and its rating change to match, in one piece. */
 export async function onGameFinished(svc: SupabaseClient, source: Source, id: string): Promise<void> {
-  try {
+  const told = await change(async () => {
     const f = await factsOf(svc, source, id);
-    if (!f) return;
-    await svc.from('player_stats').delete().eq('source', source).eq('source_id', id);
-    const scored = f.homeScore != null && f.awayScore != null;
+    if (!f) return null;
+    const writes: Write[] = [{ op: 'delete', table: 'player_stats', where: { source, source_id: id } }];
+    const scored = f.finished && f.homeScore != null && f.awayScore != null;
     const teamGame = !!f.homeTeam && !!f.awayTeam && f.homeTeam !== f.awayTeam;
-    if (!f.finished) {
-      await reverseRating(svc, id);
-      return;
-    }
+    const lines = f.finished ? await playerLines(svc, f, teamGame, scored) : [];
+    if (lines.length) writes.push({ op: 'insert', table: 'player_stats', rows: lines });
 
-    // Player lines: scoreboard roster when one ran, otherwise the players who joined the game.
-    const stats = await boardStats(svc, source, id);
-    const lines: Record<string, unknown>[] = [];
-    if (stats && stats.length) {
-      for (const s of stats) {
-        lines.push({
-          user_id: s.userId,
+    // Rating: team against team, with a score, once per game. A changed or withdrawn score gives back what it moved.
+    const { data: existing } = await svc.from('rating_events').select('*').eq('source_id', id).maybeSingle();
+    const ex = existing as RatingEvent | null;
+    const counts = teamGame && scored && !!f.sportId;
+    if (counts && ex && ex.home_team_id === f.homeTeam && ex.away_team_id === f.awayTeam && ex.home_score === f.homeScore && ex.away_score === f.awayScore) {
+      await applyChange(svc, { writes });
+      return null;
+    }
+    const teams = new Map<string, Awaited<ReturnType<typeof ratingStep>> & { now: number; played: number; last: number }>();
+    const get = async (team: string, sport: string) => {
+      const k = `${team}:${sport}`;
+      if (!teams.has(k)) {
+        const r = await ratingStep(svc, team, sport);
+        teams.set(k, { ...r, now: r.rating, played: r.games, last: 0 });
+      }
+      return teams.get(k)!;
+    };
+    if (ex) {
+      for (const [team, before, after] of [[ex.home_team_id, ex.home_before, ex.home_after], [ex.away_team_id, ex.away_before, ex.away_after]] as const) {
+        const t = await get(team, ex.sport_id);
+        t.now -= after - before;
+        t.played = Math.max(0, t.played - 1);
+      }
+      writes.push({ op: 'delete', table: 'rating_events', where: { source_id: id }, expect: 1 });
+    }
+    let bands: { before: Record<string, Band>; h: number; a: number; hGames: number; aGames: number } | null = null;
+    if (counts) {
+      const h = await get(f.homeTeam!, f.sportId!);
+      const a = await get(f.awayTeam!, f.sportId!);
+      const all = await sportRatings(svc, f.sportId!);
+      bands = { before: { [f.homeTeam!]: bandOf({ rating: h.now, games: h.played }, all), [f.awayTeam!]: bandOf({ rating: a.now, games: a.played }, all) }, h: h.now, a: a.now, hGames: h.played, aGames: a.played };
+      const next = eloUpdate({ rating: h.now, games: h.played }, { rating: a.now, games: a.played }, resultOf('home', f.homeScore!, f.awayScore!), { goalDiff: f.homeScore! - f.awayScore! });
+      writes.push({
+        op: 'insert',
+        table: 'rating_events',
+        row: {
+          sport_id: f.sportId,
           source,
           source_id: id,
-          sport_id: f.sportId,
-          team_id: s.side === 'home' ? f.homeTeam : f.awayTeam,
-          opponent: s.side === 'home' ? f.awayName : f.homeName,
-          played_at: f.playedAt,
-          result: scored ? resultOf(s.side, f.homeScore!, f.awayScore!) : null,
-          goals: s.goals,
-          assists: s.assists,
-          cards: s.cards,
-          mvp: s.mvp,
-        });
-      }
-    } else if (f.participants.length) {
-      let homeMembers = new Set<string>();
-      let awayMembers = new Set<string>();
-      if (teamGame) {
-        const { data: hm } = await svc.from('team_members').select('user_id').eq('team_id', f.homeTeam!);
-        const { data: am } = await svc.from('team_members').select('user_id').eq('team_id', f.awayTeam!);
-        homeMembers = new Set(((hm ?? []) as { user_id: string }[]).map((m) => m.user_id));
-        awayMembers = new Set(((am ?? []) as { user_id: string }[]).map((m) => m.user_id));
-      }
-      for (const u of [...new Set(f.participants)]) {
-        const side: 'home' | 'away' | null = homeMembers.has(u) ? 'home' : awayMembers.has(u) ? 'away' : null;
-        lines.push({
-          user_id: u,
-          source,
-          source_id: id,
-          sport_id: f.sportId,
-          team_id: side === 'home' ? f.homeTeam : side === 'away' ? f.awayTeam : null,
-          opponent: side === 'home' ? f.awayName : side === 'away' ? f.homeName : null,
-          played_at: f.playedAt,
-          result: side && scored ? resultOf(side, f.homeScore!, f.awayScore!) : null,
-          goals: 0,
-          assists: 0,
-          cards: 0,
-          mvp: false,
-        });
+          home_team_id: f.homeTeam,
+          away_team_id: f.awayTeam,
+          home_before: h.now,
+          away_before: a.now,
+          home_after: next.home,
+          away_after: next.away,
+          home_score: f.homeScore,
+          away_score: f.awayScore,
+        },
+      });
+      for (const [t, to] of [[h, next.home], [a, next.away]] as const) {
+        t.last = to - t.now;
+        t.now = to;
+        t.played += 1;
       }
     }
-    for (const l of lines) await svc.from('player_stats').upsert(l);
-
-    // Rating: team against team, with a score, once per game (a changed score is reversed and re-rated).
-    if (!teamGame || !scored || !f.sportId) {
-      await reverseRating(svc, id);
-      return;
+    for (const t of teams.values()) writes.push(t.write(t.now, t.played, t.last));
+    try {
+      await applyChange(svc, { writes });
+    } catch (err) {
+      // Two first games of the same team at once: both tried to start its rating.
+      if (err instanceof DbError && err.code === '23505') throw new StaleError();
+      throw err;
     }
-    const { data: existing } = await svc.from('rating_events').select('home_score,away_score').eq('source_id', id).maybeSingle();
-    const ex = existing as { home_score: number; away_score: number } | null;
-    if (ex && ex.home_score === f.homeScore && ex.away_score === f.awayScore) return;
-    if (ex) await reverseRating(svc, id);
-
-    const all = await sportRatings(svc, f.sportId);
-    const h = await ratingRow(svc, f.homeTeam!, f.sportId);
-    const a = await ratingRow(svc, f.awayTeam!, f.sportId);
-    const bandsBefore = { home: bandOf(h, all), away: bandOf(a, all) };
-    const result = resultOf('home', f.homeScore!, f.awayScore!);
-    const next = eloUpdate(h, a, result, { goalDiff: f.homeScore! - f.awayScore! });
-    const now = new Date().toISOString();
-    await svc.from('team_ratings').upsert({ team_id: f.homeTeam, sport_id: f.sportId, rating: next.home, games: h.games + 1, last_delta: next.home - h.rating, updated_at: now });
-    await svc.from('team_ratings').upsert({ team_id: f.awayTeam, sport_id: f.sportId, rating: next.away, games: a.games + 1, last_delta: next.away - a.rating, updated_at: now });
-    await svc.from('rating_events').insert({
-      sport_id: f.sportId,
-      source,
-      source_id: id,
-      home_team_id: f.homeTeam,
-      away_team_id: f.awayTeam,
-      home_before: h.rating,
-      away_before: a.rating,
-      home_after: next.home,
-      away_after: next.away,
-      home_score: f.homeScore,
-      away_score: f.awayScore,
+    return bands ? { f, first: !ex, bands, home: teams.get(`${f.homeTeam}:${f.sportId}`)!, away: teams.get(`${f.awayTeam}:${f.sportId}`)! } : null;
+  });
+  if (!told) return;
+  const { f, bands } = told;
+  if (told.first) await tellTeamFollowers(svc, f.homeTeam!, f.awayTeam!, `${f.homeName ?? 'Home'} ${f.homeScore}-${f.awayScore} ${f.awayName ?? 'Away'}`, f.homeName, f.awayName);
+  const after = await sportRatings(svc, f.sportId!);
+  for (const [team, was, row] of [
+    [f.homeTeam!, bands.h, { rating: told.home.now, games: told.home.played }],
+    [f.awayTeam!, bands.a, { rating: told.away.now, games: told.away.played }],
+  ] as const) {
+    const band = bandOf(row, after);
+    if (band === bands.before[team] || band === 'new') continue;
+    const { data: members } = await svc.from('team_members').select('user_id').eq('team_id', team);
+    const names = await teamNames(svc, [team]);
+    await notifyUsers(((members ?? []) as { user_id: string }[]).map((m) => m.user_id), 'team_band_changed', {
+      teamId: team,
+      title: names.get(team) ?? 'Your team',
+      band,
+      label: BAND_LABELS[band],
+      up: row.rating > was,
     });
-    const after = await sportRatings(svc, f.sportId);
-    if (!ex) await tellTeamFollowers(svc, f.homeTeam!, f.awayTeam!, `${f.homeName ?? 'Home'} ${f.homeScore}-${f.awayScore} ${f.awayName ?? 'Away'}`, f.homeName, f.awayName);
-    for (const [team, before, row] of [
-      [f.homeTeam!, bandsBefore.home, { rating: next.home, games: h.games + 1 }],
-      [f.awayTeam!, bandsBefore.away, { rating: next.away, games: a.games + 1 }],
-    ] as const) {
-      const band = bandOf(row, after);
-      if (band !== before && band !== 'new') {
-        const { data: members } = await svc.from('team_members').select('user_id').eq('team_id', team);
-        const names = await teamNames(svc, [team]);
-        await notifyUsers(((members ?? []) as { user_id: string }[]).map((m) => m.user_id), 'team_band_changed', {
-          teamId: team,
-          title: names.get(team) ?? 'Your team',
-          band,
-          label: BAND_LABELS[band],
-          up: (row.rating ?? 0) > (team === f.homeTeam ? h.rating : a.rating),
-        });
-      }
-    }
-  } catch {
-    // Records never block the action that finished the game.
   }
+}
+
+async function playerLines(svc: SupabaseClient, f: Facts, teamGame: boolean, scored: boolean): Promise<Json[]> {
+  const { source, id } = f;
+  // Player lines: scoreboard roster when one ran, otherwise the players who joined the game.
+  const stats = await boardStats(svc, source, id);
+  const lines: Json[] = [];
+  if (stats && stats.length) {
+    for (const s of stats) {
+      lines.push({
+        user_id: s.userId,
+        source,
+        source_id: id,
+        sport_id: f.sportId,
+        team_id: s.side === 'home' ? f.homeTeam : f.awayTeam,
+        opponent: s.side === 'home' ? f.awayName : f.homeName,
+        played_at: f.playedAt,
+        result: scored ? resultOf(s.side, f.homeScore!, f.awayScore!) : null,
+        goals: s.goals,
+        assists: s.assists,
+        cards: s.cards,
+        mvp: s.mvp,
+      });
+    }
+  } else if (f.participants.length) {
+    let homeMembers = new Set<string>();
+    let awayMembers = new Set<string>();
+    if (teamGame) {
+      const { data: hm } = await svc.from('team_members').select('user_id').eq('team_id', f.homeTeam!);
+      const { data: am } = await svc.from('team_members').select('user_id').eq('team_id', f.awayTeam!);
+      homeMembers = new Set(((hm ?? []) as { user_id: string }[]).map((m) => m.user_id));
+      awayMembers = new Set(((am ?? []) as { user_id: string }[]).map((m) => m.user_id));
+    }
+    for (const u of [...new Set(f.participants)]) {
+      const side: 'home' | 'away' | null = homeMembers.has(u) ? 'home' : awayMembers.has(u) ? 'away' : null;
+      lines.push({
+        user_id: u,
+        source,
+        source_id: id,
+        sport_id: f.sportId,
+        team_id: side === 'home' ? f.homeTeam : side === 'away' ? f.awayTeam : null,
+        opponent: side === 'home' ? f.awayName : side === 'away' ? f.homeName : null,
+        played_at: f.playedAt,
+        result: side && scored ? resultOf(side, f.homeScore!, f.awayScore!) : null,
+        goals: 0,
+        assists: 0,
+        cards: 0,
+        mvp: false,
+      });
+    }
+  }
+  return [...new Map(lines.map((l) => [l['user_id'], l])).values()];
 }
 
 // --- Reads: player records ----------------------------------------------------------------------

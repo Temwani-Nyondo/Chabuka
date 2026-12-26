@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { Bell, Building, CalendarClock, CircleX, Radio, Shield, Shirt as ShirtIcon, Ticket, Timer, Trophy, UserPlus } from 'lucide-react';
+import { Bell, Building, CalendarClock, Check, CircleHelp, CircleX, Flag, Radio, Shield, Shirt as ShirtIcon, Ticket, Timer, Trophy, UserPlus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { describeGroup, markAllRead } from '../lib/notifications';
-import { groupNotes, type NoteGroup } from '@chabuka/shared';
+import { groupNotes, type NoteGroup, type NoteNow } from '@chabuka/shared';
+import { fetchNotesNow } from '../lib/api';
+import { useDataChanged } from '../lib/dataChanged';
 import type { Note } from '../lib/notifications';
 import { supabase } from '../lib/supabase';
 import { Button, Card, EmptyState, ErrorNote, PageHeader, Skeleton, cx } from '../components/ui';
@@ -22,7 +24,9 @@ function iconFor(type: string): ReactNode {
   if (type === 'game_cancelled') return <CircleX size={18} />;
   if (type === 'game_postponed') return <CalendarClock size={18} />;
   if (type.startsWith('scoreboard')) return <Timer size={18} />;
-  if (type === 'game_result' || type === 'result_posted') return <Trophy size={18} />;
+  if (type === 'game_needs_result' || type === 'result_to_confirm') return <CircleHelp size={18} />;
+  if (type === 'result_disputed') return <Flag size={18} />;
+  if (type.startsWith('game_result') || type === 'result_posted' || type === 'champion') return <Trophy size={18} />;
   if (type.startsWith('ticket')) return <Ticket size={18} />;
   if (type.includes('booking') || type.startsWith('venue')) return <Building size={18} />;
   return <Bell size={18} />;
@@ -40,7 +44,10 @@ function ago(iso: string): string {
 }
 
 export default function NotificationsPage() {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
+  const token = session?.access_token;
+  // What became of the things older notifications asked about.
+  const [nowTrue, setNowTrue] = useState<Record<string, NoteNow>>({});
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
   const [more, setMore] = useState(false);
@@ -75,6 +82,23 @@ export default function NotificationsPage() {
       .finally(() => setLoading(false));
   }, [user, load]);
 
+  const ids = notes.map((n) => n.id).join();
+  const [version, setVersion] = useState(0);
+  useDataChanged(
+    useCallback(() => {
+      setVersion((v) => v + 1);
+      return load(0);
+    }, [load]),
+  );
+  useEffect(() => {
+    if (!token || !ids) return;
+    const all = ids.split(',');
+    const pages = Array.from({ length: Math.ceil(all.length / 100) }, (_, i) => all.slice(i * 100, i * 100 + 100));
+    Promise.all(pages.map((p) => fetchNotesNow(token, p)))
+      .then((list) => setNowTrue(Object.assign({}, ...list) as Record<string, NoteNow>))
+      .catch(() => undefined);
+  }, [token, ids, version]);
+
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   // Repeats about the same thing on the same day become one row ("Mutale and 3 others joined your game").
@@ -100,6 +124,7 @@ export default function NotificationsPage() {
               {g.items.map((grp) => {
                 const n = grp.notes[0]!;
                 const d = describeGroup(grp.notes);
+                const since = nowTrue[n.id];
                 const unread = grp.notes.some((x) => x.read_at === null);
                 const inner = (
                   <>
@@ -112,6 +137,12 @@ export default function NotificationsPage() {
                         {d.count > 1 ? <span className="ml-1.5 rounded-full bg-surface-2 px-1.5 py-0.5 text-[11px] font-bold text-muted">×{d.count}</span> : null}
                       </span>
                       {d.body ? <span className="text-[13px] text-muted">{d.body}</span> : null}
+                      {since ? (
+                        <span className="mt-0.5 flex items-center gap-1 text-[13px] font-semibold">
+                          {since.done ? <Check size={14} className="shrink-0 text-brand-text" aria-hidden /> : null}
+                          {since.line}
+                        </span>
+                      ) : null}
                     </span>
                     <span className="flex shrink-0 flex-col items-end gap-1">
                       <span className="text-[12px] text-muted">{ago(n.created_at)}</span>
@@ -120,8 +151,10 @@ export default function NotificationsPage() {
                   </>
                 );
                 const cls = 'flex items-start gap-3 px-3.5 py-3 text-ink no-underline [&+&]:border-t [&+&]:border-line';
-                return d.href ? (
-                  <Link key={grp.key} to={d.href} className={cx(cls, 'hover:bg-surface-2/60')}>
+                // Already dealt with: open the game itself rather than the form it asked for.
+                const href = d.href && since?.done ? d.href.replace(/([?&])result=[^&]*&?/, '$1').replace(/[?&]$/, '') : d.href;
+                return href ? (
+                  <Link key={grp.key} to={href} className={cx(cls, 'hover:bg-surface-2/60')}>
                     {inner}
                   </Link>
                 ) : (

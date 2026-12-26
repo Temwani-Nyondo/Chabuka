@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { pollIsOpen } from '@chabuka/shared';
 import { ActionError } from './actions.js';
 import { createUserClient } from './supabase.js';
 
@@ -538,7 +539,7 @@ export async function childDashboard(svc: SupabaseClient, childId: string, deps:
       score: f['home_score'] != null && f['away_score'] != null ? `${f['home_score']}-${f['away_score']}` : null,
     })),
   ].sort((a, b) => String(a.startsAt ?? '').localeCompare(String(b.startsAt ?? '')));
-  const pollRows = (polls.data ?? []) as { id: string; team_id: string; question: string; closes_at: string | null }[];
+  const pollRows = ((polls.data ?? []) as { id: string; team_id: string; question: string; closes_at: string | null; status: string }[]).filter((p) => pollIsOpen(p, now.getTime()));
   const { data: answers } = pollRows.length
     ? await svc.from('poll_responses').select('poll_id,response').eq('user_id', childId).in('poll_id', pollRows.map((p) => p.id))
     : { data: [] };
@@ -572,9 +573,9 @@ export async function passAnswerPoll(svc: SupabaseClient, token: string, raw: un
   const input = z.object({ pin: z.string().optional(), pollId: z.string().uuid(), response: z.enum(['in', 'out', 'maybe']) }).parse(raw);
   const pass = await openPass(svc, token, 'device', input.pin);
   if (!pass.can_set_availability) throw new ActionError(403, 'Ask your parent or guardian to let you mark availability.');
-  const { data: poll } = await svc.from('polls').select('team_id,status').eq('id', input.pollId).maybeSingle();
-  const p = poll as { team_id: string; status: string } | null;
-  if (!p || p.status !== 'open') throw new ActionError(404, 'That question is closed.');
+  const { data: poll } = await svc.from('polls').select('team_id,status,closes_at').eq('id', input.pollId).maybeSingle();
+  const p = poll as { team_id: string; status: string; closes_at: string | null } | null;
+  if (!p || !pollIsOpen(p)) throw new ActionError(404, 'That question is closed.');
   const { data: member } = await svc.from('team_members').select('user_id').eq('team_id', p.team_id).eq('user_id', pass.child_id).maybeSingle();
   if (!member) throw new ActionError(403, 'That is not your team.');
   const { error } = await svc

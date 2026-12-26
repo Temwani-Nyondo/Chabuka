@@ -82,6 +82,8 @@ export const MATCH_STATUSES = [
   'postponed',
   'cancelled',
   'finished',
+  // Closed with no score: it counts for nothing, and a score can still be added.
+  'no_result',
 ] as const;
 export const matchStatusSchema = z.enum(MATCH_STATUSES);
 export type MatchStatus = z.infer<typeof matchStatusSchema>;
@@ -114,9 +116,14 @@ export const matchSchema = z.object({
   status: matchStatusSchema,
   notes: z.string().nullable().optional(),
   circle_id: z.string().uuid().nullable().optional(),
+  /** A team's own session or match, made from a booking. */
+  team_id: z.string().uuid().nullable().optional(),
   home_score: z.number().int().nullable().optional(),
   away_score: z.number().int().nullable().optional(),
   series_id: z.string().uuid().nullable().optional(),
+  /** 'auto': nobody answered, so the scoreboard's last score stands until someone confirms it. */
+  result_source: z.enum(['manual', 'scoreboard', 'auto']).nullable().optional(),
+  result_confirmed: z.boolean().optional(),
 });
 export type Match = z.infer<typeof matchSchema>;
 
@@ -164,7 +171,7 @@ export const updateMatchSchema = z.object({
   capacity: z.number().int().min(2).max(100).optional(),
   level: levelSchema.optional(),
   notes: z.string().trim().max(500).optional(),
-  status: z.enum(['open', 'postponed', 'cancelled', 'finished']).optional(),
+  status: z.enum(['open', 'postponed', 'cancelled', 'finished', 'no_result']).optional(),
   reason: z.string().trim().max(200).optional(),
 });
 export type UpdateMatchInput = z.infer<typeof updateMatchSchema>;
@@ -392,6 +399,9 @@ export const teamSchema = z.object({
   created_by: z.string().uuid(),
   join_policy: z.enum(['invite', 'request', 'open']).optional(),
   kit_colour: z.string().nullable().optional(),
+  // Set when an organiser listed the team before it joined Chabuka, and when its captain took it over.
+  listed_at: z.string().nullable().optional(),
+  claimed_at: z.string().nullable().optional(),
 });
 export type Team = z.infer<typeof teamSchema>;
 
@@ -421,6 +431,8 @@ export const challengeSchema = z.object({
   opponent_team_id: z.string().uuid().nullable().optional(),
   proposed_starts_at: z.string().nullable().optional(),
   match_id: z.string().uuid().nullable().optional(),
+  /** Sent to one team (from a booked match): only it can take it up. */
+  target_team_id: z.string().uuid().nullable().optional(),
   created_by: z.string().uuid(),
 });
 export type Challenge = z.infer<typeof challengeSchema>;
@@ -479,6 +491,10 @@ export const pollSchema = z.object({
 });
 export type Poll = z.infer<typeof pollSchema>;
 
+/** A poll closes by hand or when its time comes, whichever is first. */
+export const pollIsOpen = (p: { status: string; closes_at?: string | null | undefined }, now: number = Date.now()): boolean =>
+  p.status === 'open' && (!p.closes_at || new Date(p.closes_at).getTime() > now);
+
 export const createPollSchema = z.object({
   teamId: z.string().uuid(),
   question: z.string().trim().min(1, 'Question is required').max(200),
@@ -495,8 +511,12 @@ export type AnswerPollInput = z.infer<typeof answerPollSchema>;
 // --- Post-game scores on casual matches (tournaments use post_result). ---
 export const reportScoreSchema = z.object({
   matchId: z.string().uuid(),
-  homeScore: z.number().int().min(0).max(99),
-  awayScore: z.number().int().min(0).max(99),
+  homeScore: z.number().int().min(0).max(999),
+  awayScore: z.number().int().min(0).max(999),
+  /** Set only after showing the person the score this replaces. */
+  replace: z.boolean().optional(),
+  /** Set only after showing the person the running scoreboard this ends. */
+  endBoard: z.boolean().optional(),
 });
 export type ReportScoreInput = z.infer<typeof reportScoreSchema>;
 
@@ -508,7 +528,8 @@ export function availableChallengeActions(input: {
 }): string[] {
   if (!input.isCaptainOrOwner) return [];
   if (input.status === 'open') {
-    return input.isPosterTeamMember ? [] : ['accept_challenge', 'propose_time', 'decline_challenge'];
+    // Saying no to an open challenge is just not taking it: only the team that posted it can call it off.
+    return input.isPosterTeamMember ? ['decline_challenge'] : ['accept_challenge', 'propose_time'];
   }
   if (input.status === 'reschedule_proposed') {
     return input.isPosterTeamMember ? ['accept_challenge', 'decline_challenge'] : [];
@@ -562,7 +583,13 @@ export const competitionSchema = z.object({
   ends_on: z.string().nullable().optional(),
   max_entries: z.number().int().positive(),
   status: competitionStatusSchema,
-  rules: z.string().nullable().optional(),
+  // Eligibility rules, read and checked by the API (seasons.ts, leagues.ts).
+  rules: z.unknown().optional(),
+  // One division of a league's season.
+  league_id: z.string().uuid().nullable().optional(),
+  league_season_id: z.string().uuid().nullable().optional(),
+  division_name: z.string().nullable().optional(),
+  division_rank: z.number().int().nullable().optional(),
   // Event details (Phase 3). Optional so rows read before the columns existed parse.
   category: z.enum(['community', 'competitive', 'charity', 'corporate', 'school', 'social']).default('community'),
   description: z.string().nullable().optional(),
@@ -641,6 +668,9 @@ export const fixtureSchema = z.object({
   court_id: z.string().uuid().nullable().optional(),
   called_at: z.string().nullable().optional(),
   started_at: z.string().nullable().optional(),
+  // How the result came about, when it wasn't simply played.
+  result_kind: z.enum(['played', 'walkover', 'abandoned', 'awarded']).catch('played').optional(),
+  result_note: z.string().nullable().optional(),
 });
 export type Fixture = z.infer<typeof fixtureSchema>;
 
@@ -1021,6 +1051,7 @@ export const ACTION_NAMES = [
   'schedule_fixture',
   'report_result',
   'confirm_result',
+  'withdraw_result',
   'cancel_competition',
   'create_series',
   'end_series',
@@ -1584,6 +1615,7 @@ export * from './scoreboard.js';
 export * from './teamAdmin.js';
 export * from './competitions.js';
 export * from './standings.js';
+export * from './leagues.js';
 export * from './streams.js';
 export * from './ties.js';
 export * from './venueSpaces.js';
@@ -1596,3 +1628,4 @@ export * from './display.js';
 export * from './courts.js';
 export * from './draw.js';
 export * from './notificationText.js';
+export * from './lifecycle.js';

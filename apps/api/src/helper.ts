@@ -589,7 +589,7 @@ const READ_TOOLS: { name: string; description: string; read: ReadFn; parameters?
   },
   {
     name: 'space_availability',
-    description: 'The real free start times of one of those spaces on one day. For a tee sheet each slot is a tee time and unitsFree is golfer spots left. Required: venueId, spaceId (from venue_spaces), date (YYYY-MM-DD).',
+    description: 'The real free start times of one of those spaces on one day. For a tee sheet each slot is a tee time and unitsFree is golfer spots left. Some spaces sell slot types: then each slot has sessionId, name, minutes, end and price for the whole slot. Required: venueId, spaceId (from venue_spaces), date (YYYY-MM-DD).',
     read: readSpaceAvailabilityTool,
     parameters: {
       type: 'object',
@@ -767,7 +767,7 @@ const GENERAL_PROMPT = [
   'A "yes", "sure", "go ahead" or "do it" answering your own concrete proposal',
   '(named venue plus day and time) IS that confirmation: call request_booking at',
   'once instead of asking again.',
-  'Bookable spaces: read them with venue_spaces and free times with space_availability, never use request_booking or venue_slots for them, and never invent a time. When venue_spaces says linked true, the venue books and pays on WaitApp: you cannot take payment, so tell the player the space, day and time that suits them and that they book and pay on that venue\'s page in Chabuka (tap the venue, then Book a space). When linked is false, you may send the booking with request_space after the player says yes; the owner confirms it.',
+  'Bookable spaces: read them with venue_spaces and free times with space_availability, never use request_booking or venue_slots for them, and never invent a time. When slots carry a sessionId, say which slot types there are with their length and price, and pass that sessionId (with startTime) to request_space. When venue_spaces says linked true, the venue books and pays on WaitApp: you cannot take payment, so tell the player the space, day and time that suits them and that they book and pay on that venue\'s page in Chabuka (tap the venue, then Book a space). When linked is false, you may send the booking with request_space after the player says yes; the owner confirms it. Before sending, ask who it is for: their team (purpose team, teamId, game.kind training or match, game.opponentTeamId to challenge another team; only an owner or captain can), open to players (purpose open, game.sportId and game.capacity; followers of the venue are told once confirmed) or private (purpose private). Say who will be told.',
   'Golf: a tee sheet is a space with booking_kind tee. To book a tee time, read space_availability for the day, then request_space with venueId, spaceId, date, startTime, hours 1 and players (1-4) after a yes; tee times are paid at the course. Golf days are entered with enter_golf_day (competitionId, playerName, handicapIndex, phone) after a yes; a paid entry returns a checkoutUrl the player opens to pay. log_round saves a round they played (courseId from the venue\'s golf courses, playedOn, a total or hole scores) after a yes. Never guess a handicap or phone number: ask.',
   'Finding events: find_events lists tournaments, leagues, races and golf days open for entry. Races and golf days can be entered here; for a tournament or league, give the link.',
   'Inviting: share_link gives a link to one of their games (matchId) or, with no matchId, their personal link that brings friends onto Chabuka; say the url in full so they can send it. invite_to_match tells one of their circles or teams about a game they are in (exactly one circleId or teamId, after a yes; each circle or team once per game). Never claim you messaged anyone outside Chabuka: they share the link themselves.',
@@ -1456,6 +1456,9 @@ function wrapToolResult(name: string, id: string, payload: string): string {
 const NEEDS_CONFIRMATION =
   'Not done yet. This action needs the player to say yes first. Ask them one short confirming question, then call it again with confirmed: true only after their latest message agrees.';
 
+const NEEDS_BOTH_SCORES =
+  'Not done yet. This would replace a score that is already there. Tell the player the score there now and the new one (for example "It says 4-6. Change it to 5-6?"), and call this again only after they say yes. Without replace or endBoard you will be told what the score is now.';
+
 function parseToolArguments(raw: string): unknown {
   try {
     return raw ? (JSON.parse(raw) as unknown) : {};
@@ -1641,6 +1644,14 @@ export async function runHelperTurn(
             // failed step: it is not reported as an action taken.
             toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, JSON.stringify({ error: NEEDS_CONFIRMATION })) });
             continue;
+          }
+          // Replacing a result, or a running scoreboard's score, only after telling the player which score goes.
+          if (rest['replace'] === true || rest['endBoard'] === true) {
+            const said = recentGaffer.at(-1) ?? '';
+            if (new Set(said.match(/\d+\s*[-–:]\s*\d+/g) ?? []).size < 2) {
+              toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, JSON.stringify({ error: NEEDS_BOTH_SCORES })) });
+              continue;
+            }
           }
           args = rest;
         }

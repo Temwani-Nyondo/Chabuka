@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import * as push from './push.js';
 
@@ -18,7 +18,7 @@ function world() {
     },
   } as never;
   for (const u of [A, B, C]) t['profiles']!.set(u, { id: u, push_enabled: true });
-  return { t, svc };
+  return { t, svc: withRpc(svc) };
 }
 
 describe('push', () => {

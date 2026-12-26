@@ -1,3 +1,4 @@
+import GameHistory from '../components/GameHistory';
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
@@ -60,11 +61,12 @@ export default function MatchCentrePage() {
   }
   if (!m) return <div className="page"><p className="loading">Loading match…</p></div>;
 
-  // The live score, when a board is running, beats the last saved one.
+  // While it is played the scoreboard has the score; once there is a result, the result is the score.
   const framesState = state?.kind === 'frames' ? (state as FramesState) : null;
-  const scoreA = state && state.status !== 'setup' ? state.score.home : m.scoreA;
-  const scoreB = state && state.status !== 'setup' ? state.score.away : m.scoreB;
   const finished = m.status === 'finished';
+  const scoring = !finished && state && state.status !== 'setup' ? state : null;
+  const scoreA = scoring ? scoring.score.home : m.scoreA;
+  const scoreB = scoring ? scoring.score.away : m.scoreB;
   const winnerSide = m.winner;
   const live = m.live && !finished;
   const kicker = [m.competition, m.roundLabel, m.matchNo != null ? `Match ${m.matchNo}` : null].filter(Boolean).join(' · ');
@@ -147,6 +149,8 @@ export default function MatchCentrePage() {
         <Path side={m.a} />
         <Path side={m.b} />
       </div>
+
+      {m.kind === 'fixture' && session?.access_token ? <GameHistory token={session.access_token} kind="fixture" id={m.id} /> : null}
 
       <div className="actions-row">
         <button className="btn" type="button" onClick={() => void share()}>{copied ? 'Link copied' : 'Share this match'}</button>

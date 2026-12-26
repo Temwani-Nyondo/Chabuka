@@ -4,8 +4,8 @@ import {
   competitionSchema,
   fixtureSchema,
   groupDraw,
+  SERIES_TZ_OFFSET_MINUTES,
   isDrawFormat,
-  knockoutWinner,
   leagueRounds,
   leagueTable,
   nextSeriesDates,
@@ -14,6 +14,8 @@ import {
 } from '@chabuka/shared';
 import type {
   DrawFormat,
+  LeagueRole,
+  TableAdjustment,
   AddEntryTeamInput,
   Competition,
   CreateCompetitionV2Input,
@@ -25,9 +27,14 @@ import type {
   SponsorInput,
   UpdateCompetitionInput,
 } from '@chabuka/shared';
-import { ActionError, joinMatch, notifyUsers, recordFixtureResult, updateMatch } from './actions.js';
+import { ActionError, notifyUsers, updateMatch } from './actions.js';
+import { changeFixture, closeMatchesOf, recordFixture, reopenFixture } from './fixtures.js';
+import { boardInUse, moveGame, takePlace } from './games.js';
+import { DbError, StaleError, applyChange, change, commit, follows, versionOf } from './lifecycle.js';
+import { notes } from './notes.js';
+import type { Write } from './lifecycle.js';
 import { checkCompetitionRules } from './seasons.js';
-import { advanceMoves, correctionBlockedBy, decidesEvent, planRows } from './drawStore.js';
+import { planRows } from './drawStore.js';
 import type { DrawConfig } from './drawStore.js';
 
 // Competitions v2 and recurring game series. Every function takes the service
@@ -43,13 +50,13 @@ export async function loadCompetitionV2(service: SupabaseClient, id: string): Pr
   return competitionSchema.parse(data);
 }
 
-async function loadFixtureV2(service: SupabaseClient, id: string): Promise<Fixture> {
+export async function loadFixtureV2(service: SupabaseClient, id: string): Promise<Fixture> {
   const { data } = await service.from('fixtures').select('*').eq('id', id).maybeSingle();
   if (!data) throw new ActionError(404, 'Fixture not found.');
   return fixtureSchema.parse(data);
 }
 
-async function fixturesOf(service: SupabaseClient, competitionId: string): Promise<Fixture[]> {
+export async function fixturesOf(service: SupabaseClient, competitionId: string): Promise<Fixture[]> {
   const { data } = await service.from('fixtures').select('*').eq('competition_id', competitionId);
   return ((data ?? []) as unknown[]).map((r) => fixtureSchema.parse(r));
 }
@@ -63,7 +70,7 @@ interface EntryRow {
   created_at?: string;
 }
 
-async function entriesOf(service: SupabaseClient, competitionId: string): Promise<EntryRow[]> {
+export async function entriesOf(service: SupabaseClient, competitionId: string): Promise<EntryRow[]> {
   const { data } = await service.from('competition_entries').select('*').eq('competition_id', competitionId);
   return ((data ?? []) as EntryRow[]).map((e) => ({ ...e, status: e.status === 'registered' ? 'approved' : e.status }));
 }
@@ -75,7 +82,7 @@ async function roleIn(service: SupabaseClient, teamId: string, userId: string): 
 
 const isLeader = (r: Role | null) => r === 'owner' || r === 'captain';
 
-async function leadersOf(service: SupabaseClient, teamIds: string[]): Promise<string[]> {
+export async function leadersOf(service: SupabaseClient, teamIds: string[]): Promise<string[]> {
   if (teamIds.length === 0) return [];
   const { data } = await service.from('team_members').select('user_id,role').in('team_id', teamIds);
   return [...new Set(((data ?? []) as { user_id: string; role: Role }[]).filter((m) => isLeader(m.role)).map((m) => m.user_id))];
@@ -87,19 +94,45 @@ export async function membersOfTeams(service: SupabaseClient, teamIds: string[])
   return [...new Set(((data ?? []) as { user_id: string }[]).map((m) => m.user_id))];
 }
 
+/** This person's role in the league a competition belongs to, if any. */
+export async function leagueRole(service: SupabaseClient, leagueId: string | null | undefined, userId: string): Promise<LeagueRole | null> {
+  if (!leagueId) return null;
+  const { data } = await service.from('league_admins').select('role').eq('league_id', leagueId).eq('user_id', userId).maybeSingle();
+  return ((data as { role?: LeagueRole } | null)?.role ?? null) as LeagueRole | null;
+}
+
+/** Points given or taken, and totals carried over from before Chabuka, for one competition's table. */
+export async function adjustmentsOf(service: SupabaseClient, competitionId: string): Promise<TableAdjustment[]> {
+  const { data } = await service.from('table_adjustments').select('*').eq('competition_id', competitionId);
+  return (data ?? []) as TableAdjustment[];
+}
+
 /**
- * Who runs an event: the person who created it, and, for an event hosted by an organisation, that organisation's
- * directors and admins.
+ * Who runs an event: the person who created it, the organisers of the league it is a division of, and, for an event
+ * hosted by an organisation, that organisation's directors and admins.
  */
-export async function isEventAdmin(service: SupabaseClient, c: { organiser_id: string; org_id?: string | null }, userId: string): Promise<boolean> {
+export async function isEventAdmin(service: SupabaseClient, c: { organiser_id: string; org_id?: string | null; league_id?: string | null }, userId: string): Promise<boolean> {
   if (c.organiser_id === userId) return true;
+  if ((await leagueRole(service, c.league_id, userId)) === 'organiser') return true;
   if (!c.org_id) return false;
   const { data } = await service.from('org_staff').select('role').eq('org_id', c.org_id).eq('user_id', userId).maybeSingle();
   const role = (data as { role?: string } | null)?.role;
   return role === 'director' || role === 'admin';
 }
 
-async function requireOrganiser(service: SupabaseClient, c: Competition, userId: string): Promise<void> {
+/** Everyone to tell when an event needs its organiser: who made it, and the league's organisers. */
+export async function organisersOf(service: SupabaseClient, c: { organiser_id: string; org_id?: string | null; league_id?: string | null }): Promise<string[]> {
+  if (!c.league_id) {
+    if (!c.org_id) return [c.organiser_id];
+    const { data } = await service.from('org_staff').select('user_id,role').eq('org_id', c.org_id).in('role', ['director', 'admin']);
+    return [...new Set([c.organiser_id, ...((data ?? []) as { user_id: string }[]).map((r) => r.user_id)])];
+  }
+  const { data } = await service.from('league_admins').select('user_id').eq('league_id', c.league_id).eq('role', 'organiser');
+  const ids = ((data ?? []) as { user_id: string }[]).map((r) => r.user_id);
+  return ids.length ? ids : [c.organiser_id];
+}
+
+export async function requireOrganiser(service: SupabaseClient, c: Competition, userId: string): Promise<void> {
   if (!(await isEventAdmin(service, c, userId))) throw new ActionError(403, 'Only the organiser can do that.');
 }
 
@@ -260,14 +293,18 @@ export async function removeSponsor(service: SupabaseClient, userId: string, inp
   await service.from('competition_sponsors').delete().eq('id', input.sponsorId).eq('competition_id', c.id);
 }
 
+/** Calling an event off settles everything inside it: open matches, their games and scoreboards, and entries still waiting for an answer. */
 export async function cancelCompetition(service: SupabaseClient, userId: string, competitionId: string): Promise<void> {
-  const c = await loadCompetitionV2(service, competitionId);
-  await requireOrganiser(service, c, userId);
-  if (c.status === 'finished' || c.status === 'cancelled') throw new ActionError(409, 'This competition is already over.');
-  const { error } = await service.from('competitions').update({ status: 'cancelled' }).eq('id', c.id);
-  if (error) throw new ActionError(500, 'Could not cancel the competition.');
-  const teams = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved' || e.status === 'pending').map((e) => e.team_id);
-  await notifyUsers((await membersOfTeams(service, teams)).filter((u) => u !== userId), 'competition_cancelled', { competitionId: c.id, name: c.name });
+  await change(async () => {
+    const c = await loadCompetitionV2(service, competitionId);
+    await requireOrganiser(service, c, userId);
+    if (c.status === 'finished' || c.status === 'cancelled') throw new ActionError(409, 'This competition is already over.');
+    await commit(service, {
+      checks: [{ table: 'competitions', id: c.id, version: await versionOf(service, 'competitions', c.id) }],
+      event: { entity: 'competitions', entity_id: c.id, type: 'cancel', actor_id: userId, data: { from: c.status } },
+      writes: [{ op: 'update', table: 'competitions', where: { id: c.id }, set: { status: 'cancelled' }, expect: 1 }, ...(await closeMatchesOf(service, c.id, 'This competition was cancelled'))],
+    });
+  });
 }
 
 // --- Registration ------------------------------------------------------------------------
@@ -278,6 +315,9 @@ export async function cancelCompetition(service: SupabaseClient, userId: string,
  * notices don't go to the organiser twice. The entry is approved straight away.
  */
 export async function addEntryTeam(service: SupabaseClient, userId: string, input: AddEntryTeamInput): Promise<{ teamId: string; url: string; code: string }> {
+  const teamId = crypto.randomUUID();
+  const c = await change(async () => {
+  const version = await versionOf(service, 'competitions', input.competitionId);
   const c = await loadCompetitionV2(service, input.competitionId);
   await requireOrganiser(service, c, userId);
   if (c.kind !== 'tournament' && c.kind !== 'league') throw new ActionError(409, 'Teams are added to leagues and tournaments.');
@@ -285,27 +325,21 @@ export async function addEntryTeam(service: SupabaseClient, userId: string, inpu
   const entries = await entriesOf(service, c.id);
   const taken = entries.filter((e) => e.status === 'approved' || e.status === 'pending').length;
   if (taken >= c.max_entries) throw new ActionError(409, `This competition is full (${c.max_entries} teams). Raise the limit in its settings first.`);
-  const { data, error } = await service
-    .from('teams')
-    .insert({
-      name: input.name,
-      sport_id: c.sport_id,
-      category: c.category === 'corporate' ? 'corporate' : 'recreational',
-      area: input.area || c.area || null,
-      created_by: userId,
-    })
-    .select('id')
-    .single();
-  if (error || !data) throw new ActionError(500, 'Could not add the team. Try again.');
-  const teamId = (data as { id: string }).id;
   const now = new Date().toISOString();
-  const { error: eErr } = await service
-    .from('competition_entries')
-    .insert({ competition_id: c.id, team_id: teamId, status: 'approved', created_at: now, decided_at: now });
-  if (eErr) {
-    await service.from('teams').delete().eq('id', teamId);
-    throw new ActionError(500, 'Could not add the team. Try again.');
-  }
+  await commit(service, {
+    checks: [{ table: 'competitions', id: c.id, version, touch: true }],
+    event: { entity: 'competitions', entity_id: c.id, type: 'team_added', actor_id: userId, data: { teamId, teamName: input.name } },
+    writes: [
+      {
+        op: 'insert',
+        table: 'teams',
+        row: { id: teamId, name: input.name, sport_id: c.sport_id, category: c.category === 'corporate' ? 'corporate' : 'recreational', area: input.area || c.area || null, created_by: userId, listed_at: now },
+      },
+      { op: 'insert', table: 'competition_entries', row: { competition_id: c.id, team_id: teamId, status: 'approved', created_at: now, decided_at: now } },
+    ],
+  });
+  return c;
+  });
   const { captainClaimLink } = await import('./invites.js');
   const link = await captainClaimLink(service, userId, teamId, c.id);
   return { teamId, ...link };
@@ -333,76 +367,74 @@ export async function captainLinks(service: SupabaseClient, userId: string, comp
 }
 
 export async function registerTeam(service: SupabaseClient, userId: string, input: RegisterTeamInput): Promise<{ status: 'pending' | 'approved' }> {
-  const c = await loadCompetitionV2(service, input.competitionId);
-  if (c.status !== 'registration') throw new ActionError(409, 'Entries are closed for this competition.');
-  if (c.registration_closes_at && new Date(c.registration_closes_at).getTime() < Date.now()) {
-    throw new ActionError(409, 'Registration has closed.');
-  }
-  if (!isLeader(await roleIn(service, input.teamId, userId))) throw new ActionError(403, 'Only a captain or owner can enter the team.');
-  const { data: teamRow } = await service.from('teams').select('id,name,sport_id').eq('id', input.teamId).maybeSingle();
-  const team = teamRow as { id: string; name: string; sport_id: string } | null;
-  if (!team) throw new ActionError(404, 'Team not found.');
-  if (team.sport_id !== c.sport_id) throw new ActionError(409, 'That team plays a different sport.');
-  // The organiser's own rules (age bracket, sex, season membership, zone, grades, teams per player, transfers), if any.
-  await checkCompetitionRules(service, c.id, team.id);
+  return enterTeam(service, userId, input, { contactName: input.contactName, contactPhone: input.contactPhone, note: input.note ?? null });
+}
 
-  const required = c.registration_questions.filter((q) => q.required);
-  for (const q of required) {
-    const a = input.answers.find((x) => x.label === q.label);
-    if (!a || !a.answer.trim()) throw new ActionError(400, `Please answer: ${q.label}`);
-  }
-  if (input.squadSize != null) {
-    if (c.team_size_min && input.squadSize < c.team_size_min) throw new ActionError(400, `Squads need at least ${c.team_size_min} players.`);
-    if (c.team_size_max && input.squadSize > c.team_size_max) throw new ActionError(400, `Squads can have at most ${c.team_size_max} players.`);
-  }
+/** A captain enters their team. Counting the places and taking one are the same step, so an event never ends up over its limit. */
+export async function enterTeam(
+  service: SupabaseClient,
+  userId: string,
+  input: Pick<RegisterTeamInput, 'competitionId' | 'teamId' | 'answers'> & { squadSize?: number | null | undefined },
+  contact: { contactName: string; contactPhone: string; note: string | null } | null,
+): Promise<{ status: 'pending' | 'approved' }> {
+  return change(async () => {
+    const version = await versionOf(service, 'competitions', input.competitionId);
+    const c = await loadCompetitionV2(service, input.competitionId);
+    if (c.status !== 'registration') throw new ActionError(409, 'Entries are closed for this competition.');
+    if (c.registration_closes_at && new Date(c.registration_closes_at).getTime() < Date.now()) {
+      throw new ActionError(409, 'Registration has closed.');
+    }
+    if (!isLeader(await roleIn(service, input.teamId, userId))) throw new ActionError(403, 'Only a captain or owner can enter the team.');
+    const { data: teamRow } = await service.from('teams').select('id,name,sport_id').eq('id', input.teamId).maybeSingle();
+    const team = teamRow as { id: string; name: string; sport_id: string } | null;
+    if (!team) throw new ActionError(404, 'Team not found.');
+    if (team.sport_id !== c.sport_id) throw new ActionError(409, 'That team plays a different sport.');
 
-  const entries = await entriesOf(service, c.id);
-  const existing = entries.find((e) => e.team_id === team.id);
-  if (existing && (existing.status === 'pending' || existing.status === 'approved')) {
-    return { status: existing.status as 'pending' | 'approved' };
-  }
-  const taken = entries.filter((e) => e.status === 'approved' || e.status === 'pending').length;
-  if (taken >= c.max_entries) throw new ActionError(409, 'This competition is full.');
+    const { data: rows, error } = await service.from('competition_entries').select('team_id,status,fee_status').eq('competition_id', c.id);
+    if (error) throw new ActionError(500, 'Could not load the entries.');
+    const entries = (rows ?? []) as { team_id: string; status: string; fee_status?: string | null }[];
+    const existing = entries.find((e) => e.team_id === team.id);
+    if (existing && (existing.status === 'pending' || existing.status === 'approved')) return { status: existing.status };
 
-  const status: 'pending' | 'approved' = c.requires_approval ? 'pending' : 'approved';
-  const now = new Date().toISOString();
-  if (existing) {
-    const { error } = await service
-      .from('competition_entries')
-      .update({ status, decided_at: status === 'approved' ? now : null })
-      .eq('competition_id', c.id)
-      .eq('team_id', team.id);
-    if (error) throw new ActionError(500, 'Could not enter the team.');
-  } else {
-    const { error } = await service
-      .from('competition_entries')
-      .insert({ competition_id: c.id, team_id: team.id, status, created_at: now, decided_at: status === 'approved' ? now : null });
-    if (error) throw new ActionError(500, 'Could not enter the team.');
-  }
-  const { error: detErr } = await service.from('competition_entry_details').upsert(
-    {
-      competition_id: c.id,
-      team_id: team.id,
-      contact_name: input.contactName,
-      contact_phone: input.contactPhone,
-      squad_size: input.squadSize ?? null,
-      answers: input.answers,
-      note: input.note ?? null,
-      created_by: userId,
-      created_at: now,
-    },
-    { onConflict: 'competition_id,team_id' },
-  );
-  if (detErr) throw new ActionError(500, 'Could not save the registration details.');
-  // A competition with a team entry fee: the entry owes it (paid on WaitApp, see billing.ts).
-  const { data: feeRow } = await service.from('competitions').select('team_entry_fee').eq('id', c.id).maybeSingle();
-  if (Number((feeRow as { team_entry_fee?: number | string | null } | null)?.team_entry_fee ?? 0) > 0) {
-    await service.from('competition_entries').update({ fee_status: 'due' }).eq('competition_id', c.id).eq('team_id', team.id).neq('fee_status', 'paid');
-  }
-  if (c.organiser_id !== userId) {
-    await notifyUsers([c.organiser_id], 'entry_received', { competitionId: c.id, name: c.name, teamName: team.name, status });
-  }
-  return { status };
+    // The organiser's own rules (age bracket, sex, season membership, zone, grades, teams per player, transfers), if any.
+    await checkCompetitionRules(service, c.id, team.id);
+    for (const q of c.registration_questions.filter((x) => x.required)) {
+      const a = input.answers.find((x) => x.label === q.label);
+      if (!a || !a.answer.trim()) throw new ActionError(400, `Please answer: ${q.label}`);
+    }
+    if (input.squadSize != null) {
+      if (c.team_size_min && input.squadSize < c.team_size_min) throw new ActionError(400, `Squads need at least ${c.team_size_min} players.`);
+      if (c.team_size_max && input.squadSize > c.team_size_max) throw new ActionError(400, `Squads can have at most ${c.team_size_max} players.`);
+    }
+    if (entries.filter((e) => e.status === 'approved' || e.status === 'pending').length >= c.max_entries) throw new ActionError(409, 'This competition is full.');
+
+    const status: 'pending' | 'approved' = c.requires_approval ? 'pending' : 'approved';
+    const now = new Date().toISOString();
+    // A competition with a team entry fee: the entry owes it (paid on WaitApp, see billing.ts).
+    const { data: feeRow } = await service.from('competitions').select('team_entry_fee').eq('id', c.id).maybeSingle();
+    const owes = Number((feeRow as { team_entry_fee?: number | string | null } | null)?.team_entry_fee ?? 0) > 0 && existing?.fee_status !== 'paid';
+    const entry = { status, decided_at: status === 'approved' ? now : null, ...(owes ? { fee_status: 'due' } : {}) };
+    const key = { competition_id: c.id, team_id: team.id };
+    const details = contact
+      ? { contact_name: contact.contactName, contact_phone: contact.contactPhone, squad_size: input.squadSize ?? null, answers: input.answers, note: contact.note, created_by: userId, created_at: now }
+      : null;
+    const { data: had } = details ? await service.from('competition_entry_details').select('team_id').eq('competition_id', c.id).eq('team_id', team.id).maybeSingle() : { data: null };
+    await commit(service, {
+      checks: [{ table: 'competitions', id: c.id, version, touch: true }],
+      event: {
+        entity: 'competitions',
+        entity_id: c.id,
+        type: 'entry',
+        actor_id: userId,
+        data: { teamId: team.id, teamName: team.name, status, ...notes(userId, [{ to: await organisersOf(service, c), type: 'entry_received', payload: { competitionId: c.id, name: c.name, teamId: team.id, teamName: team.name, status } }]) },
+      },
+      writes: [
+        existing ? { op: 'update', table: 'competition_entries', where: key, set: entry, expect: 1 } : { op: 'insert', table: 'competition_entries', row: { ...key, ...entry, created_at: now } },
+        ...(details ? [had ? { op: 'update' as const, table: 'competition_entry_details', where: key, set: details } : { op: 'insert' as const, table: 'competition_entry_details', row: { ...key, ...details } }] : []),
+      ],
+    });
+    return { status };
+  });
 }
 
 export async function reviewEntry(
@@ -410,50 +442,63 @@ export async function reviewEntry(
   userId: string,
   input: { competitionId: string; teamId: string; decision: 'approve' | 'reject'; note?: string },
 ): Promise<{ status: 'approved' | 'rejected' }> {
-  const c = await loadCompetitionV2(service, input.competitionId);
-  await requireOrganiser(service, c, userId);
-  if (c.status !== 'registration') throw new ActionError(409, 'The draw is made; entries are fixed.');
-  const entries = await entriesOf(service, c.id);
-  const entry = entries.find((e) => e.team_id === input.teamId);
-  if (!entry || entry.status === 'withdrawn') throw new ActionError(404, 'That team has not entered.');
   const status = input.decision === 'approve' ? 'approved' : 'rejected';
-  if (status === 'approved' && entry.status !== 'approved') {
-    const approved = entries.filter((e) => e.status === 'approved').length;
-    if (approved >= c.max_entries) throw new ActionError(409, 'The competition is full.');
-  }
-  const { error } = await service
-    .from('competition_entries')
-    .update({ status, decided_at: new Date().toISOString() })
-    .eq('competition_id', c.id)
-    .eq('team_id', input.teamId);
-  if (error) throw new ActionError(500, 'Could not save the decision.');
-  await service
-    .from('competition_entry_details')
-    .update({ decided_by: userId, decision_note: input.note ?? null })
-    .eq('competition_id', c.id)
-    .eq('team_id', input.teamId);
-  const { data: t } = await service.from('teams').select('name').eq('id', input.teamId).maybeSingle();
-  await notifyUsers(await leadersOf(service, [input.teamId]), 'entry_reviewed', {
-    competitionId: c.id,
-    name: c.name,
-    teamName: (t as { name: string } | null)?.name ?? '',
-    decision: status,
-    note: input.note ?? '',
+  return change(async () => {
+    const version = await versionOf(service, 'competitions', input.competitionId);
+    const c = await loadCompetitionV2(service, input.competitionId);
+    await requireOrganiser(service, c, userId);
+    if (c.status !== 'registration') throw new ActionError(409, 'The draw is made; entries are fixed.');
+    const entries = await entriesOf(service, c.id);
+    const entry = entries.find((e) => e.team_id === input.teamId);
+    if (!entry || entry.status === 'withdrawn') throw new ActionError(404, 'That team has not entered.');
+    // Two organisers pressing the same button: the team hears once.
+    if (entry.status === status) return { status };
+    if (status === 'approved' && entries.filter((e) => e.status === 'approved').length >= c.max_entries) throw new ActionError(409, 'The competition is full.');
+    const { data: t } = await service.from('teams').select('name').eq('id', input.teamId).maybeSingle();
+    const teamName = (t as { name: string } | null)?.name ?? '';
+    const key = { competition_id: c.id, team_id: input.teamId };
+    await commit(service, {
+      checks: [{ table: 'competitions', id: c.id, version, touch: true }],
+      event: {
+        entity: 'competitions',
+        entity_id: c.id,
+        type: status === 'approved' ? 'entry_approved' : 'entry_rejected',
+        actor_id: userId,
+        data: { teamId: input.teamId, teamName, ...notes(userId, [{ to: await leadersOf(service, [input.teamId]), type: 'entry_reviewed', payload: { competitionId: c.id, name: c.name, teamName, decision: status, note: input.note ?? '' } }]) },
+      },
+      writes: [
+        { op: 'update', table: 'competition_entries', where: { ...key, status: entry.status }, set: { status, decided_at: new Date().toISOString() }, expect: 1 },
+        { op: 'update', table: 'competition_entry_details', where: key, set: { decided_by: userId, decision_note: input.note ?? null } },
+      ],
+    });
+    return { status };
   });
-  return { status };
 }
 
 export async function withdrawEntry(service: SupabaseClient, userId: string, input: { competitionId: string; teamId: string }): Promise<void> {
-  const c = await loadCompetitionV2(service, input.competitionId);
-  const leader = isLeader(await roleIn(service, input.teamId, userId));
-  const admin = await isEventAdmin(service, c, userId);
-  if (!leader && !admin) throw new ActionError(403, 'Only the team’s captain or the organiser can withdraw it.');
-  if (c.status !== 'registration') throw new ActionError(409, 'The draw is made. Ask the organiser.');
-  const { error } = await service.from('competition_entries').update({ status: 'withdrawn' }).eq('competition_id', c.id).eq('team_id', input.teamId);
-  if (error) throw new ActionError(500, 'Could not withdraw the team.');
-  if (leader && !admin) {
-    await notifyUsers([c.organiser_id], 'entry_withdrawn', { competitionId: c.id, name: c.name });
-  }
+  await change(async () => {
+    const version = await versionOf(service, 'competitions', input.competitionId);
+    const c = await loadCompetitionV2(service, input.competitionId);
+    const leader = isLeader(await roleIn(service, input.teamId, userId));
+    const admin = await isEventAdmin(service, c, userId);
+    if (!leader && !admin) throw new ActionError(403, 'Only the team’s captain or the organiser can withdraw it.');
+    if (c.status !== 'registration') throw new ActionError(409, 'The draw is made. Ask the organiser.');
+    const entry = (await entriesOf(service, c.id)).find((e) => e.team_id === input.teamId);
+    if (!entry || entry.status === 'withdrawn') return;
+    const { data: t } = await service.from('teams').select('name').eq('id', input.teamId).maybeSingle();
+    const teamName = (t as { name: string } | null)?.name ?? '';
+    await commit(service, {
+      checks: [{ table: 'competitions', id: c.id, version, touch: true }],
+      event: {
+        entity: 'competitions',
+        entity_id: c.id,
+        type: 'entry_withdrawn',
+        actor_id: userId,
+        data: { teamId: input.teamId, teamName, ...notes(userId, [{ to: await organisersOf(service, c), type: 'entry_withdrawn', payload: { competitionId: c.id, name: c.name, teamName } }]) },
+      },
+      writes: [{ op: 'update', table: 'competition_entries', where: { competition_id: c.id, team_id: input.teamId, status: entry.status }, set: { status: 'withdrawn' }, expect: 1 }],
+    });
+  });
 }
 
 export interface PrivateEntry {
@@ -504,17 +549,18 @@ export async function entriesForOrganiser(service: SupabaseClient, userId: strin
 
 // --- Draw and fixtures ----------------------------------------------------------------------
 
-async function insertFixtures(service: SupabaseClient, rows: Record<string, unknown>[]): Promise<void> {
-  for (const row of rows) {
-    const { error } = await service.from('fixtures').insert({ id: crypto.randomUUID(), status: 'scheduled', created_at: new Date().toISOString(), ...row });
-    if (error) throw new ActionError(500, 'Could not create the fixtures.');
-  }
+/** New matches, ready to be saved with whatever else changes. */
+export const fixtureInserts = (rows: Record<string, unknown>[]): Write[] =>
+  rows.length ? [{ op: 'insert', table: 'fixtures', rows: rows.map((row) => ({ id: crypto.randomUUID(), status: 'scheduled', created_at: new Date().toISOString(), ...row })) }] : [];
+
+export async function insertFixtures(service: SupabaseClient, rows: Record<string, unknown>[]): Promise<void> {
+  await applyChange(service, { writes: fixtureInserts(rows) });
 }
 
 // The whole draw as fixtures, from the shared plan: every match exists from the start with its number, bracket and where
 // its winner and loser go. Seeds facing a bye are already placed in their first real match.
-async function createBracket(service: SupabaseClient, competitionId: string, seeds: string[], cfg: DrawConfig): Promise<void> {
-  const rows = planRows(cfg, seeds).map((p) => ({
+const bracketRows = (competitionId: string, seeds: string[], cfg: DrawConfig): Record<string, unknown>[] =>
+  planRows(cfg, seeds).map((p) => ({
     competition_id: competitionId,
     stage: 'knockout',
     round: p.round,
@@ -527,8 +573,9 @@ async function createBracket(service: SupabaseClient, competitionId: string, see
     home_team_id: p.a,
     away_team_id: p.b,
   }));
-  await insertFixtures(service, rows);
-}
+
+const seedWrites = (competitionId: string, order: string[]): Write[] =>
+  order.map((team, i) => ({ op: 'update', table: 'competition_entries', where: { competition_id: competitionId, team_id: team }, set: { seed: i + 1 }, expect: 1 }));
 
 /** The draw a competition would get now, without saving it: for the organiser's preview before confirming. */
 export async function previewDraw(service: SupabaseClient, userId: string, competitionId: string) {
@@ -548,183 +595,175 @@ export async function previewDraw(service: SupabaseClient, userId: string, compe
 
 /** The organiser's own seed order (manual seeding). Approved teams not listed keep their place after the listed ones. */
 export async function setSeeds(service: SupabaseClient, userId: string, input: { competitionId: string; order: string[] }): Promise<void> {
+  const version = await versionOf(service, 'competitions', input.competitionId);
   const c = await loadCompetitionV2(service, input.competitionId);
   await requireOrganiser(service, c, userId);
   if (c.status !== 'registration') throw new ActionError(409, 'The draw is made; the seeds are fixed.');
   const approved = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved').map((e) => e.team_id);
   const order = seedEntries(approved, 'manual', { manual: input.order });
-  for (const [i, team] of order.entries()) {
-    await service.from('competition_entries').update({ seed: i + 1 }).eq('competition_id', c.id).eq('team_id', team);
-  }
-  if (c.seeding_method !== 'manual') await service.from('competitions').update({ seeding_method: 'manual' }).eq('id', c.id);
+  await applyChange(service, {
+    checks: [{ table: 'competitions', id: c.id, version }],
+    writes: [...seedWrites(c.id, order), { op: 'update', table: 'competitions', where: { id: c.id }, set: { seeding_method: 'manual' } }],
+  });
 }
 
+/** Makes the draw or the fixture list and starts the event: seeds, groups, matches and the start are one change, so it can never be half made or made twice. */
 export async function generateFixtures(service: SupabaseClient, userId: string, competitionId: string): Promise<{ fixtures: number }> {
-  const c = await loadCompetitionV2(service, competitionId);
-  await requireOrganiser(service, c, userId);
-  if (c.status !== 'registration') throw new ActionError(409, 'The fixtures are already made.');
-  const approved = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved');
-  const minimum = c.format === 'groups_knockout' ? (c.group_count ?? 2) * 2 : 2;
-  if (approved.length < minimum) throw new ActionError(409, `At least ${minimum} approved teams are needed to make the fixtures.`);
-  // Leagues draw at random (the order only sets the fixture list); groups and draws use the organiser's seeding.
-  const drawn = c.format === 'round_robin' || c.format === 'double_round_robin'
-    ? seedEntries(approved.map((e) => e.team_id), 'random', { random: fairRandom })
-    : await seedTeams(service, c, approved);
-  for (const [i, team] of drawn.entries()) {
-    await service.from('competition_entries').update({ seed: i + 1 }).eq('competition_id', c.id).eq('team_id', team);
-  }
-  if (isDrawFormat(c.format)) {
-    await createBracket(service, c.id, drawn, drawConfigOf(c, c.format));
-  } else if (c.format === 'groups_knockout') {
-    const groups = groupDraw(drawn, c.group_count ?? 2);
-    const rows: Record<string, unknown>[] = [];
-    for (const [label, teams] of groups) {
-      for (const t of teams) await service.from('competition_entries').update({ group_label: label }).eq('competition_id', c.id).eq('team_id', t);
-      for (const p of leagueRounds(teams, 1)) {
-        rows.push({ competition_id: c.id, stage: 'group', group_label: label, round: p.round, leg: p.leg, home_team_id: p.home, away_team_id: p.away });
+  return change(async () => {
+    const version = await versionOf(service, 'competitions', competitionId);
+    const c = await loadCompetitionV2(service, competitionId);
+    await requireOrganiser(service, c, userId);
+    if (c.status !== 'registration') throw new ActionError(409, 'The fixtures are already made.');
+    const approved = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved');
+    const minimum = c.format === 'groups_knockout' ? (c.group_count ?? 2) * 2 : 2;
+    if (approved.length < minimum) throw new ActionError(409, `At least ${minimum} approved teams are needed to make the fixtures.`);
+    // Leagues draw at random (the order only sets the fixture list); groups and draws use the organiser's seeding.
+    const drawn = c.format === 'round_robin' || c.format === 'double_round_robin'
+      ? seedEntries(approved.map((e) => e.team_id), 'random', { random: fairRandom })
+      : await seedTeams(service, c, approved);
+    const writes: Write[] = [...seedWrites(c.id, drawn), { op: 'update', table: 'competitions', where: { id: c.id }, set: { status: 'live' }, expect: 1 }];
+    let rows: Record<string, unknown>[];
+    if (isDrawFormat(c.format)) {
+      rows = bracketRows(c.id, drawn, drawConfigOf(c, c.format));
+    } else if (c.format === 'groups_knockout') {
+      rows = [];
+      for (const [label, teams] of groupDraw(drawn, c.group_count ?? 2)) {
+        writes.push({ op: 'update', table: 'competition_entries', where: { competition_id: c.id, team_id: teams }, set: { group_label: label } });
+        for (const p of leagueRounds(teams, 1)) {
+          rows.push({ competition_id: c.id, stage: 'group', group_label: label, round: p.round, leg: p.leg, home_team_id: p.home, away_team_id: p.away });
+        }
       }
+    } else {
+      const legs = c.format === 'double_round_robin' ? 2 : 1;
+      rows = leagueRounds(drawn, legs).map((p) => ({ competition_id: c.id, stage: 'league', round: p.round, leg: p.leg, home_team_id: p.home, away_team_id: p.away }));
     }
-    await insertFixtures(service, rows);
-  } else {
-    const legs = c.format === 'double_round_robin' ? 2 : 1;
-    await insertFixtures(
-      service,
-      leagueRounds(drawn, legs).map((p) => ({ competition_id: c.id, stage: 'league', round: p.round, leg: p.leg, home_team_id: p.home, away_team_id: p.away })),
-    );
-  }
-  const { error } = await service.from('competitions').update({ status: 'live' }).eq('id', c.id);
-  if (error) throw new ActionError(500, 'Could not start the competition.');
-  const fixtures = await fixturesOf(service, c.id);
-  await notifyUsers((await membersOfTeams(service, drawn)).filter((u) => u !== userId), 'competition_started', { competitionId: c.id, name: c.name });
-  return { fixtures: fixtures.length };
+    await commit(service, {
+      checks: [{ table: 'competitions', id: c.id, version }],
+      event: { entity: 'competitions', entity_id: c.id, type: 'start', actor_id: userId, data: { teams: drawn, matches: rows.length } },
+      writes: [...writes, ...fixtureInserts(rows)],
+    });
+    return { fixtures: rows.length };
+  });
 }
 
 export async function startKnockout(service: SupabaseClient, userId: string, competitionId: string): Promise<{ fixtures: number }> {
-  const c = await loadCompetitionV2(service, competitionId);
-  await requireOrganiser(service, c, userId);
-  if (c.format !== 'groups_knockout' || c.status !== 'live') throw new ActionError(409, 'There is no group stage to finish.');
-  const fixtures = await fixturesOf(service, c.id);
-  if (fixtures.some((f) => f.stage === 'knockout')) throw new ActionError(409, 'The knockout is already drawn.');
-  const open = fixtures.filter((f) => f.stage === 'group' && f.status !== 'finished' && f.status !== 'cancelled');
-  if (open.length > 0) throw new ActionError(409, `${open.length} group game${open.length === 1 ? ' is' : 's are'} still to be played.`);
-  const entries = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved' && e.group_label);
-  const byGroup = new Map<string, string[]>();
-  for (const label of [...new Set(entries.map((e) => e.group_label as string))].sort()) {
-    const teams = entries.filter((e) => e.group_label === label).map((e) => e.team_id);
-    const table = leagueTable(teams, fixtures.filter((f) => f.group_label === label), { win: c.points_win, draw: c.points_draw, loss: c.points_loss }, c.tiebreak_order ?? null);
-    byGroup.set(label, table.map((r) => r.teamId));
-  }
-  const seeds = qualifiersToSeeds(byGroup, c.advance_per_group ?? 2);
-  await createBracket(service, c.id, seeds, drawConfigOf(c, 'knockout'));
-  const made = (await fixturesOf(service, c.id)).filter((f) => f.stage === 'knockout').length;
-  await notifyUsers(await membersOfTeams(service, seeds), 'knockout_drawn', { competitionId: c.id, name: c.name });
-  return { fixtures: made };
+  return change(async () => {
+    const version = await versionOf(service, 'competitions', competitionId);
+    const c = await loadCompetitionV2(service, competitionId);
+    await requireOrganiser(service, c, userId);
+    if (c.format !== 'groups_knockout' || c.status !== 'live') throw new ActionError(409, 'There is no group stage to finish.');
+    const fixtures = await fixturesOf(service, c.id);
+    if (fixtures.some((f) => f.stage === 'knockout')) throw new ActionError(409, 'The knockout is already drawn.');
+    const open = fixtures.filter((f) => f.stage === 'group' && f.status !== 'finished' && f.status !== 'cancelled');
+    if (open.length > 0) throw new ActionError(409, `${open.length} group game${open.length === 1 ? ' is' : 's are'} still to be played.`);
+    const entries = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved' && e.group_label);
+    const byGroup = new Map<string, string[]>();
+    const adjustments = await adjustmentsOf(service, c.id);
+    for (const label of [...new Set(entries.map((e) => e.group_label as string))].sort()) {
+      const teams = entries.filter((e) => e.group_label === label).map((e) => e.team_id);
+      const table = leagueTable(teams, fixtures.filter((f) => f.group_label === label), { win: c.points_win, draw: c.points_draw, loss: c.points_loss }, c.tiebreak_order ?? null, adjustments);
+      byGroup.set(label, table.map((r) => r.teamId));
+    }
+    const seeds = qualifiersToSeeds(byGroup, c.advance_per_group ?? 2);
+    const rows = bracketRows(c.id, seeds, drawConfigOf(c, 'knockout'));
+    await commit(service, {
+      checks: [{ table: 'competitions', id: c.id, version, touch: true }],
+      event: { entity: 'competitions', entity_id: c.id, type: 'knockout', actor_id: userId, data: { teams: seeds, matches: rows.length } },
+      writes: fixtureInserts(rows),
+    });
+    return { fixtures: rows.length };
+  });
 }
+
+follows(['competitions:start', 'competitions:knockout'], [
+  {
+    name: 'people',
+    run: async (svc, e) => {
+      const c = await loadCompetitionV2(svc, e.entity_id);
+      const people = await membersOfTeams(svc, (e.data['teams'] as string[] | undefined) ?? []);
+      await notifyUsers(people.filter((u) => u !== e.actor_id), e.type === 'start' ? 'competition_started' : 'knockout_drawn', { competitionId: c.id, name: c.name });
+    },
+  },
+]);
 
 export async function scheduleFixture(service: SupabaseClient, userId: string, input: ScheduleFixtureInput): Promise<void> {
   const f = await loadFixtureV2(service, input.fixtureId);
-  const c = await loadCompetitionV2(service, f.competition_id);
-  await requireOrganiser(service, c, userId);
-  if (f.status === 'finished') throw new ActionError(409, 'This game has a result.');
-  const patch: Record<string, unknown> = {};
-  if (input.startsAt !== undefined) patch['starts_at'] = input.startsAt;
-  if (input.venueId !== undefined) patch['venue_id'] = input.venueId;
-  if (input.venueName !== undefined) patch['venue_name'] = input.venueName || null;
-  if (input.status !== undefined) patch['status'] = input.status;
-  if (Object.keys(patch).length === 0) return;
-  const { error } = await service.from('fixtures').update(patch).eq('id', f.id);
-  if (error) throw new ActionError(500, 'Could not save the fixture.');
-  const teams = [f.home_team_id, f.away_team_id].filter((x): x is string => !!x);
-  await notifyUsers(await membersOfTeams(service, teams), input.status === 'cancelled' ? 'fixture_cancelled' : input.status === 'postponed' ? 'fixture_postponed' : 'fixture_scheduled', {
-    competitionId: c.id,
-    fixtureId: f.id,
-    name: c.name,
-    startsAt: (patch['starts_at'] as string | null | undefined) ?? f.starts_at ?? '',
-  });
+  await requireOrganiser(service, await loadCompetitionV2(service, f.competition_id), userId);
+  await changeFixture(service, userId, input);
 }
 
 // --- Results ----------------------------------------------------------------------------------
 
-async function finalise(service: SupabaseClient, f: Fixture, c: Competition, home: number, away: number, winner: string | null, actorId: string): Promise<void> {
-  await recordFixtureResult(service, f.id, home, away, actorId, winner ?? undefined);
-  const teams = [f.home_team_id, f.away_team_id].filter((x): x is string => !!x);
-  await notifyUsers((await membersOfTeams(service, teams)).filter((u) => u !== actorId), 'game_result_final', {
-    competitionId: c.id,
-    fixtureId: f.id,
-    name: c.name,
-    home,
-    away,
-  });
+/** Organisers, and a league's scorers, whose word on a score is final. */
+async function hasFinalWord(service: SupabaseClient, c: Competition, userId: string): Promise<boolean> {
+  return (await isEventAdmin(service, c, userId)) || (await leagueRole(service, c.league_id, userId)) === 'scorer';
 }
 
 // A captain reports; the other side confirms. The organiser's report is final.
 export async function reportResult(service: SupabaseClient, userId: string, input: ReportResultInput): Promise<{ state: 'final' | 'awaiting_confirmation' | 'disputed' }> {
-  const f = await loadFixtureV2(service, input.fixtureId);
-  const c = await loadCompetitionV2(service, f.competition_id);
-  if (c.status !== 'live' && c.status !== 'finished') throw new ActionError(409, 'This competition is not running.');
-  if (!f.home_team_id || !f.away_team_id) throw new ActionError(409, 'Both teams are not known yet.');
-  if (f.status === 'cancelled') throw new ActionError(409, 'This game was cancelled.');
-  const level = input.homeScore === input.awayScore;
-  let winner: string | null = null;
-  if (f.stage === 'knockout' && level) {
-    if (!input.winnerTeamId || (input.winnerTeamId !== f.home_team_id && input.winnerTeamId !== f.away_team_id)) {
-      throw new ActionError(400, 'A knockout game needs a winner: say who won on penalties.');
-    }
-    winner = input.winnerTeamId;
-  }
-
-  if (await isEventAdmin(service, c, userId)) {
-    if (f.status === 'finished' && f.stage === 'knockout') {
-      // Correcting a draw result is only safe while the matches it fed are unplayed.
-      const blocked = correctionBlockedBy(f, (await fixturesOf(service, c.id)).filter((x) => x.stage === 'knockout'));
-      if (blocked != null) throw new ActionError(409, `Match #${blocked} is already played; this result can no longer change.`);
-    }
-    await finalise(service, f, c, input.homeScore, input.awayScore, winner, userId);
+  const first = await loadFixtureV2(service, input.fixtureId);
+  const c = await loadCompetitionV2(service, first.competition_id);
+  const score = { home: input.homeScore, away: input.awayScore };
+  const chosen = score.home === score.away ? (input.winnerTeamId ?? null) : null;
+  const flags = { ...(input.replace ? { replace: true } : {}), ...(input.endBoard ? { endBoard: true } : {}) };
+  if (await hasFinalWord(service, c, userId)) {
+    if (first.stage === 'knockout' && score.home === score.away && !chosen) throw new ActionError(400, 'A knockout game needs a winner: say who won on penalties.');
+    await recordFixture(service, userId, first.id, { ...score, winner: chosen, source: 'manual', ...flags });
     return { state: 'final' };
   }
-
-  const homeLeader = isLeader(await roleIn(service, f.home_team_id, userId));
-  const awayLeader = isLeader(await roleIn(service, f.away_team_id, userId));
+  const homeLeader = !!first.home_team_id && isLeader(await roleIn(service, first.home_team_id, userId));
+  const awayLeader = !!first.away_team_id && isLeader(await roleIn(service, first.away_team_id, userId));
   if (!homeLeader && !awayLeader) throw new ActionError(403, 'Only a captain of one of these teams can report the score.');
-  if (f.status === 'finished') throw new ActionError(409, 'This result is already in. Ask the organiser to correct it.');
   const side: 'home' | 'away' = homeLeader ? 'home' : 'away';
 
-  if (f.reported_side && f.reported_side !== side && f.reported_home != null && f.reported_away != null) {
-    const same = f.reported_home === input.homeScore && f.reported_away === input.awayScore && (f.reported_winner ?? null) === winner;
-    if (same) {
-      await finalise(service, f, c, input.homeScore, input.awayScore, winner, userId);
-      return { state: 'final' };
+  const out = await moveGame<'awaiting_confirmation' | 'disputed' | 'agreed'>(service, { table: 'fixtures', id: first.id, actor: userId }, (g, board) => {
+    const f = fixtureSchema.parse(g);
+    if (c.status !== 'live') throw new ActionError(409, 'This competition is not running.');
+    if (!f.home_team_id || !f.away_team_id) throw new ActionError(409, 'Both teams are not known yet.');
+    if (f.status === 'cancelled') throw new ActionError(409, 'This game was cancelled.');
+    if (f.status === 'finished') throw new ActionError(409, 'This result is already in. Ask the organiser to correct it.');
+    if (f.status === 'disputed') throw new ActionError(409, 'The two captains reported different scores. The organiser decides now.');
+    if (boardInUse(board) && (board.home_score !== score.home || board.away_score !== score.away)) {
+      throw new ActionError(409, `The scoreboard for this game says ${board.home_score}-${board.away_score}. Finish it, or ask the organiser to enter another score.`);
     }
-    await service.from('fixtures').update({ status: 'disputed' }).eq('id', f.id);
-    await notifyUsers([c.organiser_id, ...(await leadersOf(service, [f.home_team_id, f.away_team_id]))].filter((u) => u !== userId), 'result_disputed', {
-      competitionId: c.id,
-      fixtureId: f.id,
-      name: c.name,
-    });
-    return { state: 'disputed' };
-  }
-
-  const { error } = await service
-    .from('fixtures')
-    .update({
-      reported_by: userId,
-      reported_side: side,
-      reported_home: input.homeScore,
-      reported_away: input.awayScore,
-      reported_winner: winner,
-      reported_at: new Date().toISOString(),
-    })
-    .eq('id', f.id);
-  if (error) throw new ActionError(500, 'Could not save the score.');
-  const other = side === 'home' ? f.away_team_id : f.home_team_id;
-  await notifyUsers(await leadersOf(service, [other]), 'result_to_confirm', {
-    competitionId: c.id,
-    fixtureId: f.id,
-    name: c.name,
-    home: input.homeScore,
-    away: input.awayScore,
+    let winner: string | null = null;
+    if (f.stage === 'knockout' && score.home === score.away) {
+      if (!chosen || (chosen !== f.home_team_id && chosen !== f.away_team_id)) throw new ActionError(400, 'A knockout game needs a winner: say who won on penalties.');
+      winner = chosen;
+    }
+    if (f.reported_side && f.reported_side !== side && f.reported_home != null && f.reported_away != null) {
+      const same = f.reported_home === score.home && f.reported_away === score.away && (f.reported_winner ?? null) === winner;
+      // Both captains say the same: that is the result. It is recorded below, against this exact report.
+      if (same) return { type: 'agree', set: {}, data: { ...score, side }, result: 'agreed' as const };
+      return { type: 'dispute', set: { status: 'disputed' }, data: { ...score, side, theirHome: f.reported_home, theirAway: f.reported_away }, result: 'disputed' as const };
+    }
+    return {
+      type: 'report',
+      set: { reported_by: userId, reported_side: side, reported_home: score.home, reported_away: score.away, reported_winner: winner, reported_at: new Date().toISOString() },
+      data: { ...score, side },
+      result: 'awaiting_confirmation' as const,
+    };
   });
-  return { state: 'awaiting_confirmation' };
+  if (out.result !== 'agreed') return { state: out.result! };
+  await agreeResult(service, userId, first.id, score, side === 'home' ? 'away' : 'home');
+  return { state: 'final' };
+}
+
+/** The reported score stands: record it, unless the report changed in the meantime. */
+async function agreeResult(service: SupabaseClient, userId: string, fixtureId: string, score: { home: number; away: number }, reporter: 'home' | 'away' | null) {
+  const f = await loadFixtureV2(service, fixtureId);
+  await recordFixture(service, userId, fixtureId, {
+    ...score,
+    winner: f.reported_winner ?? null,
+    source: 'manual',
+    endBoard: true,
+    guard: (now) => {
+      if (now.status !== 'scheduled' && now.status !== 'postponed') throw new ActionError(409, 'This result is no longer waiting for confirmation.');
+      if (now.reported_home !== score.home || now.reported_away !== score.away || (reporter && now.reported_side !== reporter)) {
+        throw new ActionError(409, `The reported score has changed to ${now.reported_home}-${now.reported_away}. Check it again.`);
+      }
+    },
+  });
 }
 
 export async function confirmResult(service: SupabaseClient, userId: string, fixtureId: string): Promise<{ state: 'final' }> {
@@ -735,38 +774,61 @@ export async function confirmResult(service: SupabaseClient, userId: string, fix
   }
   if (f.status !== 'scheduled' && f.status !== 'postponed') throw new ActionError(409, 'This result is no longer waiting for confirmation.');
   const otherTeam = f.reported_side === 'home' ? f.away_team_id : f.home_team_id;
-  if (!isLeader(await roleIn(service, otherTeam, userId))) throw new ActionError(403, 'Only a captain of the other team can confirm.');
-  await finalise(service, f, c, f.reported_home, f.reported_away, f.reported_winner ?? null, userId);
+  // The organiser can always settle it; otherwise the other team's captain does.
+  if (!(await hasFinalWord(service, c, userId)) && !isLeader(await roleIn(service, otherTeam, userId))) throw new ActionError(403, 'Only a captain of the other team can confirm.');
+  await agreeResult(service, userId, f.id, { home: f.reported_home, away: f.reported_away }, f.reported_side);
   return { state: 'final' };
 }
 
-// Called after any result: moves the winner (and, in double elimination or second chance, the loser) on through the
-// draw. Re-running it after a correction overwrites the same slots with the right teams.
-export async function advanceKnockout(service: SupabaseClient, fixtureId: string): Promise<{ champion: string | null }> {
+/** The organiser takes a result back: the match is waiting to be played or scored again. */
+export async function withdrawResult(service: SupabaseClient, userId: string, fixtureId: string): Promise<{ state: 'scheduled' }> {
   const f = await loadFixtureV2(service, fixtureId);
-  if (f.stage !== 'knockout' || f.status !== 'finished') return { champion: null };
-  const winner = knockoutWinner(f);
-  if (!winner) return { champion: null };
-  const loser = winner === f.home_team_id ? f.away_team_id : f.home_team_id;
-  const all = (await fixturesOf(service, f.competition_id)).filter((x) => x.stage === 'knockout');
-  for (const mv of advanceMoves(f, all, winner, loser ?? null)) {
-    await service.from('fixtures').update({ [mv.side === 'a' ? 'home_team_id' : 'away_team_id']: mv.entrant }).eq('id', mv.id);
-  }
-  // Both sides of a next match are now known: tell the players who they play and when to look.
-  try {
-    for (const id of new Set(advanceMoves(f, all, winner, loser ?? null).map((mv) => mv.id))) {
-      const next = await loadFixtureV2(service, id);
-      if (!next.home_team_id || !next.away_team_id || next.status !== 'scheduled') continue;
-      const { data: ts } = await service.from('teams').select('id,name').in('id', [next.home_team_id, next.away_team_id]);
-      const nm = new Map(((ts ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
-      const people = await membersOfTeams(service, [next.home_team_id, next.away_team_id]);
-      await notifyUsers(people, 'next_opponent', { competitionId: f.competition_id, matchId: next.id, pool: false, matchNo: next.match_no ?? null, a: nm.get(next.home_team_id) ?? '', b: nm.get(next.away_team_id) ?? '' });
-    }
-  } catch {
-    /* a notification must never undo a result */
-  }
-  return { champion: decidesEvent(f) ? winner : null };
+  if (!(await hasFinalWord(service, await loadCompetitionV2(service, f.competition_id), userId))) throw new ActionError(403, 'Only the organiser can withdraw a result.');
+  await reopenFixture(service, userId, fixtureId);
+  return { state: 'scheduled' };
 }
+
+follows('fixtures:report', [
+  {
+    name: 'people',
+    run: async (svc, e) => {
+      const f = await loadFixtureV2(svc, e.entity_id);
+      if (f.status === 'finished') return;
+      const c = await loadCompetitionV2(svc, f.competition_id);
+      // Nobody has claimed the other team yet: the organiser confirms instead, so the score never waits for no one.
+      const others = await leadersOf(svc, [(e.data['side'] === 'home' ? f.away_team_id : f.home_team_id) ?? '']);
+      await notifyUsers(others.length ? others : await organisersOf(svc, c), 'result_to_confirm', { competitionId: c.id, fixtureId: f.id, name: c.name, home: e.data['home'], away: e.data['away'] });
+    },
+  },
+]);
+follows('fixtures:dispute', [
+  {
+    name: 'people',
+    run: async (svc, e) => {
+      const f = await loadFixtureV2(svc, e.entity_id);
+      const c = await loadCompetitionV2(svc, f.competition_id);
+      const captains = await leadersOf(svc, [f.home_team_id, f.away_team_id].filter((x): x is string => !!x));
+      await notifyUsers([...(await organisersOf(svc, c)), ...captains].filter((u) => u !== e.actor_id), 'result_disputed', { competitionId: c.id, fixtureId: f.id, name: c.name });
+    },
+  },
+]);
+follows('competitions:cancel', [
+  {
+    name: 'people',
+    run: async (svc, e) => {
+      const c = await loadCompetitionV2(svc, e.entity_id);
+      const teams = (await entriesOf(svc, c.id)).filter((x) => x.status === 'approved' || x.status === 'pending').map((x) => x.team_id);
+      const players = await Promise.all(
+        (['pool_entries', 'golf_entries', 'race_entries'] as const).map(async (t) => {
+          const { data } = await svc.from(t).select('user_id,status').eq('competition_id', c.id);
+          return ((data ?? []) as { user_id: string | null; status: string }[]).filter((x) => x.status === 'confirmed' || x.status === 'pending_payment').map((x) => x.user_id);
+        }),
+      );
+      const people = [...new Set([...(await membersOfTeams(svc, teams)), ...players.flat()])].filter((u): u is string => !!u && u !== e.actor_id);
+      await notifyUsers(people, 'competition_cancelled', { competitionId: c.id, name: c.name });
+    },
+  },
+]);
 
 // --- Recurring weekly games ---------------------------------------------------------------------
 
@@ -793,6 +855,7 @@ interface SeriesRow {
   visibility: 'public' | 'private';
   circle_id: string | null;
   status: 'active' | 'ended';
+  version?: number | null;
 }
 
 async function loadSeries(service: SupabaseClient, id: string): Promise<SeriesRow> {
@@ -802,56 +865,65 @@ async function loadSeries(service: SupabaseClient, id: string): Promise<SeriesRo
 }
 
 const UPCOMING = 4;
+/** The day a game falls on in Lusaka: which week of its series it is, even if it is later played on another day. */
+const seriesDay = (iso: string) => new Date(new Date(iso).getTime() + SERIES_TZ_OFFSET_MINUTES * 60_000).toISOString().slice(0, 10);
 
-// Keep the next four games in place. Dates already used (even a skipped,
-// cancelled one) are never recreated.
+// Keep the next four games in place. Each week belongs to its own date, so a skipped week is never made again and a
+// game moved to another day never brings a second one.
 export async function topUpSeries(service: SupabaseClient, seriesId: string, now: Date = new Date()): Promise<string[]> {
+  const created: string[] = [];
   const s = await loadSeries(service, seriesId);
-  if (s.status !== 'active') return [];
+  if (s.status !== 'active') return created;
   const dates = nextSeriesDates({ weekday: s.weekday, time: s.local_time, intervalWeeks: s.interval_weeks, startsOn: s.starts_on, until: s.until }, now, UPCOMING);
-  const { data } = await service.from('matches').select('id,starts_at').eq('series_id', s.id);
-  const used = new Set(((data ?? []) as { starts_at: string }[]).map((m) => new Date(m.starts_at).toISOString()));
+  const { data, error } = await service.from('matches').select('id,starts_at,series_date').eq('series_id', s.id);
+  if (error) throw new ActionError(500, 'Could not load the series.');
+  const used = new Set(((data ?? []) as { starts_at: string; series_date?: string | null }[]).map((m) => m.series_date ?? seriesDay(m.starts_at)));
+  const missing = dates.filter((at) => !used.has(seriesDay(at)));
+  if (!missing.length) return created;
   const { data: regs } = await service.from('series_regulars').select('user_id').eq('series_id', s.id);
   const regulars = ((regs ?? []) as { user_id: string }[]).map((r) => r.user_id).filter((u) => u !== s.organiser_id);
-  const created: string[] = [];
-  for (const at of dates) {
-    if (used.has(at)) continue;
+  for (const at of missing) {
     const id = crypto.randomUUID();
-    const { error } = await service.from('matches').insert({
-      id,
-      organiser_id: s.organiser_id,
-      sport_id: s.sport_id,
-      title: s.title,
-      starts_at: at,
-      venue_id: s.venue_id,
-      venue_name: s.venue_name,
-      place_id: s.place_id,
-      lat: s.lat,
-      lng: s.lng,
-      area: s.area,
-      format: s.format,
-      capacity: s.capacity,
-      level: s.level,
-      kind: 'players',
-      visibility: s.visibility,
-      status: 'open',
-      notes: s.notes,
-      circle_id: s.circle_id,
-      series_id: s.id,
-    });
-    if (error) throw new ActionError(500, 'Could not create the next game in the series.');
     const joiners = [s.organiser_id, ...regulars].slice(0, s.capacity);
-    for (const u of joiners) {
-      await service.from('match_participants').upsert({ match_id: id, user_id: u, status: 'joined' }, { onConflict: 'match_id,user_id' });
+    try {
+      const out = await commit(service, {
+        checks: [{ table: 'match_series', id: s.id, version: s.version }],
+        event: { entity: 'match_series', entity_id: s.id, type: 'game', actor_id: null, key: `series:${s.id}:${seriesDay(at)}`, data: { matchId: id, first: !created.length } },
+        writes: [
+          {
+            op: 'insert',
+            table: 'matches',
+            row: {
+              id, organiser_id: s.organiser_id, sport_id: s.sport_id, title: s.title, starts_at: at, series_date: seriesDay(at), venue_id: s.venue_id, venue_name: s.venue_name, place_id: s.place_id,
+              lat: s.lat, lng: s.lng, area: s.area, format: s.format, capacity: s.capacity, level: s.level, kind: 'players', visibility: s.visibility,
+              status: joiners.length >= s.capacity ? 'full' : 'open', notes: s.notes, circle_id: s.circle_id, series_id: s.id,
+            },
+          },
+          { op: 'insert', table: 'match_participants', rows: joiners.map((u) => ({ match_id: id, user_id: u, status: 'joined' })) },
+        ],
+      });
+      if (!out.duplicate) created.push(id);
+    } catch (err) {
+      // The series was ended or changed, or someone else just made this week's game: nothing more to do here.
+      if (err instanceof StaleError || (err instanceof DbError && err.code === '23505')) break;
+      throw err;
     }
-    if (joiners.length >= s.capacity) await service.from('matches').update({ status: 'full' }).eq('id', id);
-    created.push(id);
-  }
-  if (created.length && regulars.length) {
-    await notifyUsers(regulars, 'series_game_added', { seriesId: s.id, title: s.title, matchId: created[0] });
   }
   return created;
 }
+
+follows('match_series:game', [
+  {
+    // Regulars hear about the first new game, not all four when a series starts.
+    name: 'people',
+    run: async (svc, e) => {
+      if (!e.data['first']) return;
+      const s = await loadSeries(svc, e.entity_id);
+      const { data } = await svc.from('series_regulars').select('user_id').eq('series_id', s.id);
+      await notifyUsers(((data ?? []) as { user_id: string }[]).map((r) => r.user_id).filter((u) => u !== s.organiser_id), 'series_game_added', { seriesId: s.id, title: s.title, matchId: e.data['matchId'] });
+    },
+  },
+]);
 
 /**
  * The daily job: every active series gets its next four games in place even when nothing happened to it (top-ups
@@ -914,10 +986,33 @@ export async function createSeries(service: SupabaseClient, userId: string, inpu
   return { seriesId: id, matchIds };
 }
 
-export async function endSeries(service: SupabaseClient, userId: string, seriesId: string): Promise<void> {
-  const s = await loadSeries(service, seriesId);
-  if (s.organiser_id !== userId) throw new ActionError(403, 'Only the host can end the series.');
-  await service.from('match_series').update({ status: 'ended' }).eq('id', s.id);
+/** Ending a series asks what happens to the games already made: call them off, or leave them to be played. */
+export async function endSeries(service: SupabaseClient, userId: string, seriesId: string, cancelGames = false): Promise<{ cancelled: number; left: number }> {
+  await change(async () => {
+    const s = await loadSeries(service, seriesId);
+    if (s.organiser_id !== userId) throw new ActionError(403, 'Only the host can end the series.');
+    if (s.status === 'ended') return;
+    await commit(service, {
+      checks: [{ table: 'match_series', id: s.id, version: s.version }],
+      event: { entity: 'match_series', entity_id: s.id, type: 'end', actor_id: userId, data: { cancelGames } },
+      writes: [{ op: 'update', table: 'match_series', where: { id: s.id }, set: { status: 'ended' }, expect: 1 }],
+    });
+  });
+  const { data } = await service.from('matches').select('id,status').eq('series_id', seriesId).in('status', ['open', 'full', 'postponed']).gt('starts_at', new Date().toISOString());
+  const games = ((data ?? []) as { id: string }[]).map((r) => r.id);
+  let cancelled = 0;
+  if (cancelGames) {
+    for (const matchId of games) {
+      try {
+        await updateMatch(service, userId, { matchId, status: 'cancelled', reason: 'The weekly game has ended' });
+        cancelled += 1;
+      } catch (err) {
+        // A ticketed game has to be called off on WaitApp, where the money is: it is reported back as still on.
+        if (!(err instanceof ActionError)) throw err;
+      }
+    }
+  }
+  return { cancelled, left: games.length - cancelled };
 }
 
 export async function skipOccurrence(service: SupabaseClient, userId: string, input: { matchId: string; reason?: string }): Promise<void> {
@@ -936,10 +1031,10 @@ export async function joinSeries(service: SupabaseClient, userId: string, series
   for (const m of (data ?? []) as { id: string; status: string }[]) {
     if (m.status !== 'open') continue;
     try {
-      await joinMatch(service, userId, m.id);
-      joined += 1;
-    } catch {
-      // Full or ticketed: the regular simply is not in that one.
+      if ((await takePlace(service, userId, m.id)).changed) joined += 1;
+    } catch (err) {
+      // Filled up in the meantime: the regular simply is not in that one.
+      if (!(err instanceof ActionError)) throw err;
     }
   }
   return { joined };

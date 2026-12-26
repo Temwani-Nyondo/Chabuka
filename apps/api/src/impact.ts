@@ -33,7 +33,7 @@ const metricSchema = z.object({ label: z.string().trim().min(1, 'Name what you c
 
 export async function setImpactMetrics(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = z.object({ competitionId: z.string().uuid(), metrics: z.array(metricSchema).max(8, 'Up to eight numbers.') }).parse(raw);
-  const { data } = await svc.from('competitions').select('organiser_id,org_id').eq('id', input.competitionId).maybeSingle();
+  const { data } = await svc.from('competitions').select('organiser_id,org_id,league_id').eq('id', input.competitionId).maybeSingle();
   if (!data) throw new ActionError(404, 'Competition not found.');
   if (!(await isEventAdmin(svc, data as { organiser_id: string; org_id: string | null }, userId))) throw new ActionError(403, 'Only the organiser can do that.');
   await svc.from('competitions').update({ impact_metrics: input.metrics }).eq('id', input.competitionId);
@@ -145,7 +145,7 @@ export async function draftMatchReport(svc: SupabaseClient, userId: string, raw:
   const fx = f as (Fx & { competition_id: string; venue_name: string | null }) | null;
   if (!fx) throw new ActionError(404, 'Match not found.');
   if (fx.status !== 'finished' || fx.home_score == null || fx.away_score == null) throw new ActionError(409, 'Enter the result first.');
-  const { data: comp } = await svc.from('competitions').select('id,name,organiser_id,org_id,cause_name,host_name').eq('id', fx.competition_id).maybeSingle();
+  const { data: comp } = await svc.from('competitions').select('id,name,organiser_id,org_id,league_id,cause_name,host_name').eq('id', fx.competition_id).maybeSingle();
   const c = comp as { id: string; name: string; organiser_id: string; org_id: string | null; cause_name: string | null; host_name: string | null } | null;
   if (!c || !(await isEventAdmin(svc, c, userId))) throw new ActionError(403, 'Only the organiser can do that.');
   const { data: teams } = await svc.from('teams').select('id,name').in('id', [fx.home_team_id, fx.away_team_id].filter((x): x is string => !!x));

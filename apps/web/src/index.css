@@ -2506,3 +2506,25 @@ button.sheet-item {
   .print-doc { max-width: none; padding: 0; }
   @page { size: A4; margin: 14mm; }
 }
+
+/* Venue booking: one colour for each slot state, the same on every screen. A word goes with each, never colour alone. */
+:root,
+[data-theme='light'] {
+  --slot-free: #15803d;
+  --slot-last: #b45309;
+  --slot-last-bg: #fdf0d5;
+  --slot-game: #1d5fc4;
+  --slot-game-bg: #e4eefc;
+  --slot-mine: #15803d;
+}
+[data-theme='dark'] {
+  --slot-free: #4ade80;
+  --slot-last: #fbbf24;
+  --slot-last-bg: #35270a;
+  --slot-game: #7ab0ff;
+  --slot-game-bg: #12233f;
+  --slot-mine: #1f7a45;
+}
+.slot-hatched {
+  background-image: repeating-linear-gradient(135deg, var(--surface-2) 0 6px, var(--surface-3) 6px 8px);
+}

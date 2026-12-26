@@ -1,4 +1,4 @@
-import type { SpaceSlot, WeeklyHours } from '@chabuka/shared';
+import type { SpaceSlot, WeeklyHours, SlotType } from '@chabuka/shared';
 import { API_BASE } from './api';
 
 // Venue booking (Phase 4). The API answers the same way for a Chabuka-only venue and a WaitApp-linked one, so these
@@ -19,6 +19,9 @@ export interface SpaceView {
   waitapp_type_id: string | null;
   booking_kind?: 'hourly' | 'tee';
   tee?: { intervalMin: number; playersPerSlot: number; pricePerPlayer?: number | null } | null;
+  sessions: SlotType[];
+  min_notice_min: number;
+  max_days_ahead: number | null;
 }
 
 export interface ClosureView {
@@ -50,6 +53,8 @@ export interface CalBooking {
   amount: number | null;
   currency: string | null;
   checkedIn: boolean;
+  sessionName?: string | null;
+  purpose?: 'team' | 'open' | 'private' | null;
 }
 
 export interface SpacesResult {
@@ -67,6 +72,8 @@ export interface AvailabilityView {
   currency: string | null;
   linked: boolean;
   slots: SpaceSlot[];
+  /** Slot types: each slot carries its own type, length and price. */
+  typed?: boolean;
   /** Golf tee sheet: price is per player and each slot's unitsFree is spots left. */
   tee?: { intervalMin: number; playersPerSlot: number; pricePerPlayer?: number | null };
 }
@@ -97,6 +104,8 @@ export interface RequestCard {
   matchId: string | null;
   fixtureId: string | null;
   source: CalBooking['source'];
+  sessionName?: string | null;
+  purpose?: CalBooking['purpose'];
 }
 
 export interface VenueStats {
@@ -142,6 +151,8 @@ export interface MyBooking {
   amount?: number | null;
   currency?: string | null;
   checkoutUrl: string | null;
+  /** The game this was booked for, if any. */
+  matchId?: string | null;
 }
 
 async function get<T>(path: string, token: string, fallback: string): Promise<T> {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 const sent: { ids: string[]; type: string; payload: Record<string, unknown> }[] = [];
@@ -65,7 +65,7 @@ function world() {
     t.profiles!.set(u, { id: u, name, photo_url: null, visibility: 'connections' });
   }
   t.platform_admins!.set(PLATFORM, { user_id: PLATFORM });
-  return { t, client };
+  return { t, client: withRpc(client) };
 }
 
 beforeEach(() => {

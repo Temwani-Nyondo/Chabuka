@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 const sent: { ids: string[]; type: string; payload: Record<string, unknown> }[] = [];
@@ -48,12 +48,12 @@ function client() {
     org_staff: (r) => `${String(r['org_id'])}:${String(r['user_id'])}`,
     competition_entries: (r) => `${String(r['competition_id'])}:${String(r['team_id'])}`,
   };
-  return {
+  return withRpc({
     from: (name: string) => {
       if (!t[name]) t[name] = new Map();
       return new FakeQuery(t[name]!, keys[name] ?? ((r) => String(r['id'])));
     },
-  } as never;
+  }) as never;
 }
 
 function put(table: string, row: Row, key?: string) {
@@ -302,11 +302,12 @@ describe('competition links and captain hand-over', () => {
     const { code } = await inv.captainClaimLink(client(), ORG, PAPER_TEAM, LEAGUE);
     expect((await inv.captainClaimLink(client(), ORG, PAPER_TEAM, LEAGUE)).code).toBe(code);
     expect(await inv.invitePreview(client(), code, { now: NOW })).toMatchObject({ kind: 'team', team: { name: 'Matero Stars', captainClaim: true, competition: { name: 'Saturday League' } } });
-    const out = await inv.claimInvite(client(), P1, { code }, { now: NOW });
+    const taking = client() as unknown as { events: Map<string, Row> };
+    const out = await inv.claimInvite(taking as never, P1, { code }, { now: NOW });
     expect(out).toMatchObject({ teamId: PAPER_TEAM, competitionId: LEAGUE, joined: 'captain' });
     expect(t['team_members']!.get(`${PAPER_TEAM}:${P1}`)).toMatchObject({ role: 'owner' });
     expect(t['teams']!.get(PAPER_TEAM)!['created_by']).toBe(P1);
-    expect(sent.find((s) => s.type === 'captain_claimed')).toMatchObject({ ids: [ORG], payload: { teamName: 'Matero Stars', name: 'Chanda' } });
+    expect([...taking.events.values()].map((e) => (e['data'] as Row)['notes'])).toEqual([[{ to: [ORG], type: 'captain_claimed', payload: expect.objectContaining({ teamName: 'Matero Stars', name: 'Chanda' }) }]]);
     await expect(inv.claimInvite(client(), P2, { code }, { now: NOW })).rejects.toMatchObject({ status: 409 });
     // A new hand-over link is made only for teams still without a captain.
     const again = await inv.captainClaimLink(client(), ORG, PAPER_TEAM, LEAGUE);

@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Building, Link2, Plus } from 'lucide-react';
@@ -32,6 +33,7 @@ export default function VenueDashboardPage() {
   useEffect(() => {
     void load();
   }, [load]);
+  useDataChanged(load);
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-24 pt-4">

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import GameHistory from '../components/GameHistory';
+import LeftoverBooking from '../components/LeftoverBooking';
 import { useDataChanged } from '../lib/dataChanged';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -31,6 +33,7 @@ import type { MatchDetail } from '../lib/matches';
 import { checkoutLink, priceLabel, ticketLookupUrl } from '../lib/waitapp';
 import { useMatchActions } from '../lib/useMatchActions';
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
+import ResultSheet from '../components/ResultSheet';
 import TicketingPanel from '../components/TicketingPanel';
 import { BandBadge, FreeNearbyPanel } from '../components/Records';
 import { fetchVersus } from '../lib/records';
@@ -186,6 +189,9 @@ export default function GamePage() {
   const started = new Date(match.starts_at).getTime() <= now;
   const finished = match.status === 'finished';
   const cancelled = match.status === 'cancelled';
+  const noResult = match.status === 'no_result';
+  // Nothing more to play: only its result can change.
+  const over = finished || noResult;
   const hasScore = match.home_score != null && match.away_score != null;
   const actions = availableActions({
     status: match.status,
@@ -275,7 +281,7 @@ export default function GamePage() {
             <span className="tnum text-[30px] font-extrabold leading-none tracking-[-0.03em]">{timeLabel(match.starts_at)}</span>
             <span className="text-[15px] font-semibold">{fullDate.format(new Date(match.starts_at))}</span>
           </div>
-          {!cancelled && !finished ? <p className="mt-1.5 text-[13px] font-semibold text-brand-text">{started ? (status?.label ?? 'Under way') : countdown(match.starts_at, now)}</p> : null}
+          {!cancelled && !over ? <p className="mt-1.5 text-[13px] font-semibold text-brand-text">{started ? (status?.label ?? 'Under way') : countdown(match.starts_at, now)}</p> : null}
           {hasScore ? (
             <div className="mt-3 flex items-center gap-3 rounded-2xl bg-surface-2 px-4 py-3">
               <Trophy size={18} className="text-brand-text" />
@@ -291,7 +297,7 @@ export default function GamePage() {
 
       <div className="flex flex-col gap-5 px-4">
         {sides ? <VersusStrip home={sides.home.teamId} away={sides.away.teamId} /> : null}
-        {isOrganiser && !cancelled && !finished ? <FreeNearbyPanel matchId={match.id} /> : null}
+        {isOrganiser && !cancelled && !over && !started ? <FreeNearbyPanel matchId={match.id} /> : null}
         {/* Share link: anyone can pass on a public game; a private one only its players. */}
         {match.kind === 'players' && !cancelled && !finished && !started && (isOrganiser || isParticipant || match.visibility !== 'private') ? (
           <Card className="flex items-center justify-between gap-3 p-3.5">
@@ -312,6 +318,7 @@ export default function GamePage() {
             {ticketing ? <span className="text-muted"> Ticket holders are refunded by WaitApp.</span> : null}
           </Card>
         ) : null}
+        {cancelled && isOrganiser && token ? <LeftoverBooking token={token} matchId={match.id} /> : null}
         {match.status === 'postponed' ? (
           <Card className="p-3.5 text-[14px]">
             <strong>Postponed.</strong> <span className="text-muted">The host will set a new time; you will get a notification.</span>
@@ -423,7 +430,7 @@ export default function GamePage() {
 
         {!cancelled ? (
           <>
-            {sides && !finished ? <AvailabilityCard type="match" id={match.id} title="Availability" /> : null}
+            {(sides || match.team_id) && !finished ? <AvailabilityCard type="match" id={match.id} title="Availability" /> : null}
             <LineupsPanel type="match" id={match.id} title={sides ? 'Lineups' : 'Sides'} compactWhenEmpty={!sides} />
           </>
         ) : null}
@@ -486,19 +493,19 @@ export default function GamePage() {
         {isOrganiser && !cancelled ? (
           <Section title="Host tools">
             <Card className="overflow-hidden">
-              {!finished ? <ToolRow icon={<Pencil size={18} />} title="Edit game" sub="Time, spots, level and notes" onClick={() => setSheet('edit')} /> : null}
+              {!over ? <ToolRow icon={<Pencil size={18} />} title="Edit game" sub="Time, spots, level and notes" onClick={() => setSheet('edit')} /> : null}
               {started ? (
                 <ToolRow
                   icon={<Trophy size={18} />}
-                  title={hasScore ? 'Change the score' : 'Record the result'}
-                  sub={finished ? 'Final score' : 'Closes the game and counts it in everyone’s record'}
+                  title={hasScore ? 'Correct the score' : over ? 'Add a score' : 'Record the result'}
+                  sub={hasScore ? 'Shows the old and new score before it changes' : noResult ? 'Closed with no result. A score can still be added.' : 'Closes the game and counts it in everyone’s record'}
                   onClick={() => setSheet('result')}
                 />
               ) : null}
               {!started && match.status !== 'postponed' ? (
                 <ToolRow icon={<Clock size={18} />} title="Postpone" sub="Keep the players, set a time later" onClick={() => setSheet('postpone')} />
               ) : null}
-              {!finished ? <ToolRow icon={<Ban size={18} />} title="Cancel game" sub="Everyone who joined is told" onClick={() => setSheet('cancel')} danger /> : null}
+              {!over ? <ToolRow icon={<Ban size={18} />} title="Cancel game" sub="Everyone who joined is told" onClick={() => setSheet('cancel')} danger /> : null}
             </Card>
             {scoreboardInTools ? (
               <Card className="flex flex-col gap-3 p-3.5">
@@ -510,9 +517,10 @@ export default function GamePage() {
               </Card>
             ) : null}
             {venue?.waitapp_restaurant_id ? <GameVenueBooking matchId={match.id} venueId={venue.id} startsAt={match.starts_at} /> : null}
-            {match.kind === 'players' && !finished ? <TicketingPanel matchId={match.id} ticketing={ticketing} onChanged={() => void reload()} /> : null}
+            {match.kind === 'players' && !over ? <TicketingPanel matchId={match.id} ticketing={ticketing} onChanged={() => void reload()} /> : null}
           </Section>
         ) : null}
+        {token ? <GameHistory token={token} kind="match" id={match.id} /> : null}
       </div>
 
       {/* Action bar */}
@@ -524,6 +532,8 @@ export default function GamePage() {
                 ? 'Cancelled'
                 : finished
                   ? 'Full time'
+                  : noResult
+                    ? 'Closed with no result'
                   : isOrganiser
                     ? 'You’re hosting'
                     : isParticipant
@@ -557,7 +567,7 @@ export default function GamePage() {
               Leave
             </Button>
           ) : null}
-          {isOrganiser && started && !finished && !cancelled ? (
+          {isOrganiser && started && !over && !cancelled ? (
             <Button variant="primary" size="lg" onClick={() => setSheet('result')}>
               Add result
             </Button>
@@ -592,15 +602,29 @@ export default function GamePage() {
         />
       </Sheet>
 
-      <Sheet open={sheet === 'result'} onClose={() => setSheet(null)} title={hasScore ? 'Change the score' : 'Record the result'}>
-        <ResultForm
-          names={sideNames}
-          initial={[match.home_score ?? 0, match.away_score ?? 0]}
-          busy={busy}
-          error={sheetError}
-          onSubmit={(home, away) => void run((t) => reportScoreAction({ matchId: match.id, homeScore: home, awayScore: away }, t))}
-          onNoScore={finished ? undefined : () => void run((t) => updateMatchAction({ matchId: match.id, status: 'finished' }, t))}
-        />
+      <Sheet open={sheet === 'result'} onClose={() => setSheet(null)} title={hasScore ? 'Correct the score' : 'How did it finish?'}>
+        {token ? (
+          <ResultSheet
+            token={token}
+            target={{ matchId: match.id }}
+            home={sideNames[0] ?? 'Home'}
+            away={sideNames[1] ?? 'Away'}
+            sport={sport?.name}
+            current={finished && hasScore ? { home: match.home_score!, away: match.away_score!, confirmed: match.result_confirmed !== false } : null}
+            finalWord
+            busy={busy}
+            error={sheetError}
+            onSave={(r) =>
+              void run((t) =>
+                reportScoreAction({ matchId: match.id, homeScore: r.home, awayScore: r.away, ...(r.replace ? { replace: true } : {}), ...(r.endBoard ? { endBoard: true } : {}) }, t),
+              )
+            }
+            onPostpone={over ? undefined : () => void run((t) => updateMatchAction({ matchId: match.id, status: 'postponed' }, t))}
+            onNoResult={over ? undefined : () => void run((t) => updateMatchAction({ matchId: match.id, status: 'no_result' }, t))}
+            onNoScore={over ? undefined : () => void run((t) => updateMatchAction({ matchId: match.id, status: 'finished' }, t))}
+            onWithdraw={over ? () => void run((t) => updateMatchAction({ matchId: match.id, status: 'open' }, t)) : undefined}
+          />
+        ) : null}
       </Sheet>
 
       <Sheet open={sheet === 'cancel' || sheet === 'postpone'} onClose={() => setSheet(null)} title={sheet === 'cancel' ? 'Cancel this game?' : 'Postpone this game?'}>
@@ -725,56 +749,6 @@ function EditForm({
         {busy ? 'Saving…' : 'Save changes'}
       </Button>
     </form>
-  );
-}
-
-function ResultForm({
-  names,
-  initial,
-  busy,
-  error,
-  onSubmit,
-  onNoScore,
-}: {
-  names: string[];
-  initial: [number, number];
-  busy: boolean;
-  error: string | null;
-  onSubmit: (home: number, away: number) => void;
-  onNoScore?: () => void;
-}) {
-  const [home, setHome] = useState(initial[0]);
-  const [away, setAway] = useState(initial[1]);
-  const stepper = (value: number, set: (n: number) => void, name: string) => (
-    <div className="flex flex-col items-center gap-2">
-      <span className="max-w-[140px] truncate text-center text-[13px] font-bold">{name}</span>
-      <div className="flex items-center gap-2">
-        <Button aria-label={`One less for ${name}`} size="md" onClick={() => set(Math.max(0, value - 1))}>
-          −
-        </Button>
-        <span className="tnum w-12 text-center text-[36px] font-extrabold">{value}</span>
-        <Button aria-label={`One more for ${name}`} size="md" onClick={() => set(Math.min(99, value + 1))}>
-          +
-        </Button>
-      </div>
-    </div>
-  );
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-3">
-        {stepper(home, setHome, names[0] ?? 'Home')}
-        {stepper(away, setAway, names[1] ?? 'Away')}
-      </div>
-      <ErrorNote>{error}</ErrorNote>
-      <Button variant="primary" size="lg" block disabled={busy} onClick={() => onSubmit(home, away)}>
-        {busy ? 'Saving…' : 'Save final score'}
-      </Button>
-      {onNoScore ? (
-        <Button variant="ghost" block disabled={busy} onClick={onNoScore}>
-          Finish without a score
-        </Button>
-      ) : null}
-    </div>
   );
 }
 

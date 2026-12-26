@@ -5,6 +5,10 @@ import { confirmSponsorFromTicket, sponsorEventFor, sponsorTicketsRefunded } fro
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError, notifyUsers } from './actions.js';
+import { canMove } from '@chabuka/shared';
+import { change, commit } from './lifecycle.js';
+import { notes } from './notes.js';
+import { followTicketing, leavePlace, takePlace } from './games.js';
 import { confirmRaceFromTicket, raceForEvent, raceTicketsRefunded } from './races.js';
 import { confirmGolfFromTicket, golfDayForEvent, golfTicketsRefunded } from './golfDays.js';
 import { confirmPoolFromTicket, poolEventForEvent, poolTicketsRefunded } from './pool.js';
@@ -417,12 +421,8 @@ export async function applyTicketsIssued(service: SupabaseClient, t: IssuedTicke
   }));
   const { error } = await service.from('ticket_orders').upsert(rows, { onConflict: 'ticket_id', ignoreDuplicates: true });
   if (error) throw new ActionError(500, 'Could not record the tickets.');
-  if (userId) {
-    const { error: partErr } = await service
-      .from('match_participants')
-      .upsert({ match_id: t.matchId, user_id: userId, status: 'joined' }, { onConflict: 'match_id,user_id' });
-    if (partErr) throw new ActionError(500, 'Could not add the buyer to the game.');
-  }
+  // Paid for, so there is a place for them even if the game filled up in the meantime.
+  if (userId) await takePlace(service, userId, t.matchId, { paid: true });
   await recount(service, t.matchId);
   return { userId };
 }
@@ -504,17 +504,18 @@ export async function setTicketStatus(
   // Only forward moves: a refunded ticket never goes back to used, and an
   // already-used ticket is never marked used twice.
   const from = status === 'used' ? ['valid'] : ['valid', 'used'];
-  const { data: changed, error } = await service
+  const { error } = await service
     .from('ticket_orders')
     .update({ status })
     .eq('match_id', matchId)
     .in('ticket_id', ticketIds)
-    .in('status', from)
-    .select('user_id');
+    .in('status', from);
   if (error) throw new ActionError(500, 'Could not update the tickets.');
 
   if (status !== 'used') {
-    const affected = [...new Set(((changed ?? []) as { user_id: string | null }[]).map((r) => r.user_id).filter((u): u is string => !!u))];
+    // Everyone holding one of these tickets, not only those changed just now: a retry finishes what was cut short.
+    const { data: holders } = await service.from('ticket_orders').select('user_id').eq('match_id', matchId).in('ticket_id', ticketIds);
+    const affected = [...new Set(((holders ?? []) as { user_id: string | null }[]).map((r) => r.user_id).filter((u): u is string => !!u))];
     const title = await gameTitle(service, matchId);
     for (const uid of affected) {
       const { count } = await service
@@ -524,8 +525,8 @@ export async function setTicketStatus(
         .eq('user_id', uid)
         .in('status', ['valid', 'used']);
       if ((count ?? 0) === 0) {
-        await service.from('match_participants').update({ status: 'withdrawn' }).eq('match_id', matchId).eq('user_id', uid);
-        await notifyUsers([uid], 'ticket_refunded', { matchId, title });
+        const { changed } = await leavePlace(service, uid, matchId, { refunded: true });
+        if (changed) await notifyUsers([uid], 'ticket_refunded', { matchId, title });
       }
     }
   }
@@ -619,26 +620,15 @@ export async function handleWebhook(
     case 'event.cancelled': {
       const data = eventSchema.parse(envelope.data);
       const matchId = await requireTicketedMatch(service, data.chabukaMatchId, data.eventId);
-      const players = await participantIds(service, matchId);
-      const title = await gameTitle(service, matchId);
+      await followTicketing(service, matchId, { cancelled: data.reason ?? null });
       await service.from('match_ticketing').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('match_id', matchId);
-      await service.from('matches').update({ status: 'cancelled' }).eq('id', matchId);
-      await notifyUsers(players, 'game_cancelled', { matchId, title, reason: data.reason ?? null });
       return { handled: true };
     }
     case 'event.postponed': {
       const data = eventSchema.parse(envelope.data);
       const matchId = await requireTicketedMatch(service, data.chabukaMatchId, data.eventId);
       if (!data.newDate || Number.isNaN(Date.parse(data.newDate))) throw new ActionError(400, 'Bad payload.');
-      const players = await participantIds(service, matchId);
-      const title = await gameTitle(service, matchId);
-      await service.from('matches').update({ starts_at: new Date(data.newDate).toISOString() }).eq('id', matchId);
-      await notifyUsers(players, 'game_postponed', {
-        matchId,
-        title,
-        newDate: data.newDate,
-        refundChoiceDeadline: data.refundChoiceDeadline ?? null,
-      });
+      await followTicketing(service, matchId, { startsAt: new Date(data.newDate).toISOString(), refundChoiceDeadline: data.refundChoiceDeadline ?? null });
       return { handled: true };
     }
     case 'booking.accepted':
@@ -674,34 +664,40 @@ async function applyBookingEvent(
   const data = bookingEventSchema.parse(rawData);
   const next =
     type === 'booking.paid' ? 'paid' : type === 'booking.cancelled' ? 'cancelled' : type === 'booking.declined' ? 'declined' : 'accepted';
-  const { data: row, error } = await service
-    .from('waitapp_bookings')
-    .select('id,venue_id,user_id,match_id,status,space_name,starts_at')
-    .eq('waitapp_reservation_id', data.reservationId)
-    .maybeSingle();
-  if (error) throw new ActionError(500, 'Could not read the booking.');
-  const booking = row as { id: string; venue_id: string; user_id: string | null; match_id: string | null; status: string; space_name: string; starts_at: string } | null;
-  if (!booking) return { handled: false };
-  const rank: Record<string, number> = { pending: 0, accepted: 1, paid: 2, cancelled: 3, declined: 3 };
-  // Same or older news than we already hold (a repeated or late webhook): nothing to do.
-  if ((rank[next] ?? 0) <= (rank[booking.status] ?? 0)) return { handled: true };
-  const patch: Record<string, unknown> = { status: next, updated_at: new Date().toISOString() };
-  if (data.depositDueBy) patch['deposit_due_by'] = data.depositDueBy;
-  const { error: updErr } = await service.from('waitapp_bookings').update(patch).eq('id', booking.id);
-  if (updErr) throw new ActionError(500, 'Could not update the booking.');
-
-  const { data: venue } = await service.from('venues').select('name,owner_id').eq('id', booking.venue_id).maybeSingle();
-  const v = venue as { name: string; owner_id: string | null } | null;
-  const payload = { bookingId: booking.id, venueId: booking.venue_id, title: v?.name ?? '', spaceName: booking.space_name, startsAt: booking.starts_at };
-  // Bookings made on WaitApp itself have no Chabuka player to tell.
-  if (booking.user_id) await notifyUsers([booking.user_id], `space_booking_${next}`, payload);
-  if (next === 'paid' && v?.owner_id) await notifyUsers([v.owner_id], 'space_booking_paid_owner', payload);
-  // A game's space is now paid for: the players hear that the venue is secured.
-  if (next === 'paid' && booking.match_id) {
-    const players = (await participantIds(service, booking.match_id)).filter((id) => id !== booking.user_id);
-    await notifyUsers(players, 'game_venue_booked', { matchId: booking.match_id, title: await gameTitle(service, booking.match_id), venue: v?.name ?? '', spaceName: booking.space_name, startsAt: booking.starts_at });
-  }
-  return { handled: true };
+  return change(async () => {
+    const { data: row, error } = await service
+      .from('waitapp_bookings')
+      .select('id,venue_id,user_id,match_id,status,space_name,starts_at,version')
+      .eq('waitapp_reservation_id', data.reservationId)
+      .maybeSingle();
+    if (error) throw new ActionError(500, 'Could not read the booking.');
+    const booking = row as { id: string; venue_id: string; user_id: string | null; match_id: string | null; status: string; space_name: string; starts_at: string; version?: number } | null;
+    if (!booking) return { handled: false };
+    const rank: Record<string, number> = { pending: 0, accepted: 1, paid: 2, cancelled: 3, declined: 3 };
+    // Same or older news than we already hold (a repeated or late webhook): nothing to do.
+    if ((rank[next] ?? 0) <= (rank[booking.status] ?? 0) || !canMove('waitapp_bookings', booking.status, next)) return { handled: true };
+    const { data: venue } = await service.from('venues').select('name,owner_id').eq('id', booking.venue_id).maybeSingle();
+    const v = venue as { name: string; owner_id: string | null } | null;
+    const payload = { bookingId: booking.id, venueId: booking.venue_id, title: v?.name ?? '', spaceName: booking.space_name, startsAt: booking.starts_at };
+    // A game's space is now paid for: the players hear that the venue is secured.
+    const players = next === 'paid' && booking.match_id ? (await participantIds(service, booking.match_id)).filter((id) => id !== booking.user_id) : [];
+    await commit(service, {
+      checks: [{ table: 'waitapp_bookings', id: booking.id, version: booking.version }],
+      event: {
+        entity: 'waitapp_bookings',
+        entity_id: booking.id,
+        type: next,
+        data: notes(null, [
+          // Bookings made on WaitApp itself have no Chabuka player to tell.
+          { to: [booking.user_id], type: `space_booking_${next}`, payload },
+          next === 'paid' && { to: [v?.owner_id], type: 'space_booking_paid_owner', payload },
+          players.length > 0 && { to: players, type: 'game_venue_booked', payload: { matchId: booking.match_id, title: await gameTitle(service, booking.match_id!), venue: v?.name ?? '', spaceName: booking.space_name, startsAt: booking.starts_at } },
+        ]),
+      },
+      writes: [{ op: 'update', table: 'waitapp_bookings', where: { id: booking.id }, set: { status: next, updated_at: new Date().toISOString(), ...(data.depositDueBy ? { deposit_due_by: data.depositDueBy } : {}) }, expect: 1 }],
+    });
+    return { handled: true };
+  });
 }
 
 const bookingRequestedSchema = z.object({
@@ -828,7 +824,7 @@ export async function claimTickets(service: SupabaseClient, userId: string): Pro
     .is('user_id', null);
   if (error) throw new ActionError(500, 'Could not attach your tickets.');
   for (const matchId of new Set(rows.map((r) => r.match_id))) {
-    await service.from('match_participants').upsert({ match_id: matchId, user_id: userId, status: 'joined' }, { onConflict: 'match_id,user_id' });
+    await takePlace(service, userId, matchId, { paid: true });
   }
   return { claimed: rows.length };
 }

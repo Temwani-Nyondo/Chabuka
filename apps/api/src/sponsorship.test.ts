@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 vi.mock('./actions.js', async (importOriginal) => {
@@ -29,7 +29,7 @@ function world() {
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const client = { from: (table: string) => new FakeQuery(t[table]!, (x) => String(x['id'])) };
   t['competitions']!.set(COMP, { id: COMP, name: 'Testing Day Cup', kind: 'tournament', status: 'registration', organiser_id: ORGANISER, season_id: null, org_id: null, starts_on: '2027-03-14', visibility: 'public', sponsor_sale_id: null, sponsor_checkout_url: null, sponsor_event_id: null });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 const company = { company: 'Zanaco', logoUrl: 'https://x.test/z.png', website: 'https://zanaco.test', contactName: 'Mwila Phiri', contactEmail: 'Mwila@Zanaco.test' };

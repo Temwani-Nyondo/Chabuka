@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import { Plus, Shield, Swords } from 'lucide-react';
 import { TEAM_CATEGORY_LABELS } from '@chabuka/shared';
@@ -21,6 +22,7 @@ export default function TeamsPage() {
     if (!user) return;
     setTeams(await fetchMyTeams(user.id));
   }, [user]);
+  useDataChanged(reload);
 
   useEffect(() => {
     reload()

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 const notify = vi.fn(async () => undefined);
@@ -37,7 +37,7 @@ function world() {
     id: MATCH, competition_id: COMP, stage: 'league', round: 1, slot: 1, entry_a: id(71), entry_b: id(72), game: '8-ball', race_to: 2,
     frames_a: 0, frames_b: 0, status: 'scheduled', match_no: 1, round_label: 'Round 1', court_id: COURT, called_at: '2026-12-20T10:00:00Z',
   });
-  return { t, svc };
+  return { t, svc: withRpc(svc) };
 }
 
 const ev = (type: string, extra: Record<string, unknown> = {}) => ({ clientId: crypto.randomUUID(), type, at: Date.now(), ...extra });

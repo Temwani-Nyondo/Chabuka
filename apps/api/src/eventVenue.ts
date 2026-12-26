@@ -25,7 +25,7 @@ export async function bookEventVenue(svc: SupabaseClient, userId: string, raw: u
       note: z.string().trim().max(300).optional(),
     })
     .parse(raw);
-  const { data } = await svc.from('competitions').select('id,name,organiser_id,org_id,venue_id').eq('id', input.competitionId).maybeSingle();
+  const { data } = await svc.from('competitions').select('id,name,organiser_id,org_id,league_id,venue_id').eq('id', input.competitionId).maybeSingle();
   const c = data as { id: string; name: string; organiser_id: string; org_id: string | null; venue_id: string | null } | null;
   if (!c) throw new ActionError(404, 'Competition not found.');
   if (!(await isEventAdmin(svc, c, userId))) throw new ActionError(403, 'Only the event organisers can book the venue for it.');
@@ -66,7 +66,7 @@ export async function bookEventVenue(svc: SupabaseClient, userId: string, raw: u
 
 /** The bookings made for an event, from both kinds of venue, for its organisers. */
 export async function eventVenueBookings(svc: SupabaseClient, userId: string, competitionId: string) {
-  const { data } = await svc.from('competitions').select('organiser_id,org_id').eq('id', competitionId).maybeSingle();
+  const { data } = await svc.from('competitions').select('organiser_id,org_id,league_id').eq('id', competitionId).maybeSingle();
   if (!data) throw new ActionError(404, 'Competition not found.');
   if (!(await isEventAdmin(svc, data as { organiser_id: string; org_id: string | null }, userId))) throw new ActionError(403, 'Only the event organisers can see this.');
   const [{ data: native }, { data: linked }] = await Promise.all([

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 const notify = vi.fn(async () => undefined);
@@ -42,7 +42,7 @@ function world(kind: 'tournament' | 'pool' = 'tournament') {
   fx(1, T[0]!, T[1]!);
   fx(2, T[2]!, T[3]!);
   fx(3, null, null);
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 const fixture = (w: ReturnType<typeof world>, no: number) => w.t['fixtures']!.get(id(100 + no))!;

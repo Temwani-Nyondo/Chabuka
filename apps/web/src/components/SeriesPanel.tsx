@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Repeat } from 'lucide-react';
@@ -26,6 +27,7 @@ export default function SeriesPanel({ seriesId, matchId, onChanged }: { seriesId
     if (!token) return;
     setView(await fetchSeries(token, seriesId));
   }, [token, seriesId]);
+  useDataChanged(load);
 
   useEffect(() => {
     load().catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the series.'));
@@ -33,15 +35,16 @@ export default function SeriesPanel({ seriesId, matchId, onChanged }: { seriesId
 
   if (!view) return error ? <ErrorNote>{error}</ErrorNote> : null;
 
-  const run = async (fn: (t: string) => Promise<unknown>, done: string) => {
+  const run = async (fn: (t: string) => Promise<unknown>, done: string | ((r: unknown) => string)) => {
     if (!token) return;
     setBusy(true);
     setError(null);
     try {
-      await fn(token);
+      const r = await fn(token);
+      setConfirmEnd(false);
+      setNotice(typeof done === 'string' ? done : done(r));
       await load();
       onChanged();
-      setNotice(done);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'That did not work.');
     } finally {
@@ -50,6 +53,17 @@ export default function SeriesPanel({ seriesId, matchId, onChanged }: { seriesId
   };
 
   const when = `${view.intervalWeeks === 2 ? 'Every other ' : 'Every '}${(LONG_DAYS[view.weekday] ?? WEEK_DAYS[view.weekday] ?? '').replace(/s$/, '')} at ${view.time}`;
+  const ahead = view.upcoming.filter((u) => u.status !== 'cancelled' && new Date(u.startsAt).getTime() > Date.now()).length;
+  const end = (cancelGames: boolean) =>
+    run(
+      (t) => runAction('end_series', { seriesId, cancelGames }, t),
+      (r) => {
+        const { cancelled = 0, left = 0 } = (r ?? {}) as { cancelled?: number; left?: number };
+        const n = (x: number) => `${x} game${x === 1 ? '' : 's'}`;
+        if (!cancelGames) return left ? `The series has ended. ${n(left)} already listed still go${left === 1 ? 'es' : ''} ahead.` : 'The series has ended.';
+        return `The series has ended and ${n(cancelled)} cancelled. Players who joined are told.${left ? ` ${n(left)} with tickets must be cancelled on WaitApp.` : ''}`;
+      },
+    );
   const upcoming = view.upcoming.filter((u) => u.matchId !== matchId).slice(0, 4);
 
   return (
@@ -110,22 +124,40 @@ export default function SeriesPanel({ seriesId, matchId, onChanged }: { seriesId
                 >
                   Skip this week
                 </Button>
-                {confirmEnd ? (
-                  <>
-                    <Button size="sm" variant="danger" disabled={busy} onClick={() => void run((t) => runAction('end_series', { seriesId }, t), 'Series ended. Games already listed still go ahead.')}>
-                      End the series
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setConfirmEnd(false)}>
-                      Keep it
-                    </Button>
-                  </>
-                ) : (
+                {!confirmEnd ? (
                   <Button size="sm" variant="ghost" onClick={() => setConfirmEnd(true)}>
                     End series
                   </Button>
-                )}
+                ) : null}
               </>
             )}
+          </div>
+        ) : null}
+        {confirmEnd && view.status === 'active' ? (
+          <div className="flex flex-col gap-2 rounded-xl bg-surface-2 p-3">
+            <strong className="text-[14px]">End the weekly game?</strong>
+            <span className="text-[13px] text-muted">
+              {ahead ? `No new games will be made. ${ahead} already listed: should ${ahead === 1 ? 'it' : 'they'} still go ahead?` : 'No new games will be made.'}
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {ahead ? (
+                <>
+                  <Button size="sm" disabled={busy} onClick={() => void end(false)}>
+                    End it, play the listed game{ahead === 1 ? '' : 's'}
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => void end(true)}>
+                    End it and cancel {ahead === 1 ? 'the game' : `all ${ahead}`}
+                  </Button>
+                </>
+              ) : (
+                <Button size="sm" variant="danger" disabled={busy} onClick={() => void end(false)}>
+                  End the series
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmEnd(false)}>
+                Keep it
+              </Button>
+            </div>
           </div>
         ) : null}
         {notice ? <span className="text-[13px] font-semibold text-brand-text">{notice}</span> : null}

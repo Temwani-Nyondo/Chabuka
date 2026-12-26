@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link2, Plus, Trash2, UserPlus } from 'lucide-react';
 import { DAY_LABELS, venueInstant, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
-import type { DayKey, WeeklyHours } from '@chabuka/shared';
+import type { DayKey, SlotType, WeeklyHours } from '@chabuka/shared';
 import { runAction } from '../lib/api';
 import { fetchStaff, fetchWaitAppInfo, setWaitAppLink, startWaitAppConnect } from '../lib/venueBooking';
 import type { CalendarView, ClosureView, SpaceView, StaffView, WaitAppVenueInfo } from '../lib/venueBooking';
 import { Badge, Button, ButtonLink, Card, ErrorNote, ListRow, Section, Segmented, Sheet } from './ui';
 import { Field, ImageField, fieldCls } from './CompetitionForms';
+import SlotTypesEditor, { slotTypesProblem } from './venue/SlotTypesEditor';
 
 // Venue setup: spaces, opening hours, closures, staff and the WaitApp link. Every change goes through the API, which
 // writes to Chabuka for a Chabuka-only venue and to WaitApp for a linked one, so both apps always agree.
@@ -30,6 +31,10 @@ interface SpaceForm {
   kind: 'hourly' | 'tee';
   teeInterval: number;
   teePlayers: number;
+  sessions: SlotType[];
+  /** Minutes of notice players must give, and how far ahead they can book (empty = no limit). */
+  notice: number;
+  daysAhead: string;
 }
 
 const blankSpace = (sports: string[]): SpaceForm => ({
@@ -46,6 +51,9 @@ const blankSpace = (sports: string[]): SpaceForm => ({
   kind: sports.some((s) => s.toLowerCase() === 'golf') ? 'tee' : 'hourly',
   teeInterval: 10,
   teePlayers: 4,
+  sessions: [],
+  notice: 0,
+  daysAhead: '',
 });
 
 export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId: string; cal: CalendarView; token: string; act: Act; venueSports: string[] }) {
@@ -71,11 +79,15 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
             kind: s.booking_kind === 'tee' ? 'tee' : 'hourly',
             teeInterval: s.tee?.intervalMin ?? 10,
             teePlayers: s.tee?.playersPerSlot ?? 4,
+            sessions: s.sessions ?? [],
+            notice: s.min_notice_min ?? 0,
+            daysAhead: s.max_days_ahead != null ? String(s.max_days_ahead) : '',
             ...(s.booking_kind === 'tee' && s.tee?.pricePerPlayer != null ? { price: String(s.tee.pricePerPlayer) } : {}),
           },
     );
   };
 
+  const problem = form.kind === 'tee' ? null : slotTypesProblem(form.sessions);
   const save = async () => {
     const price = form.price.trim() ? Number(form.price) : null;
     const ok = await act(
@@ -91,7 +103,10 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
             ...(form.sizeNote.trim() ? { sizeNote: form.sizeNote.trim() } : {}),
             unitCount: form.unitCount,
             hourlyPrice: price != null && !Number.isNaN(price) ? price : null,
-            ...(price ? { currency: form.currency.trim().toUpperCase() || 'ZMW' } : {}),
+            ...(price || form.sessions.some((t) => t.price) ? { currency: form.currency.trim().toUpperCase() || 'ZMW' } : {}),
+            sessions: form.kind === 'tee' ? [] : form.sessions.map((t) => ({ ...t, name: t.name.trim() })),
+            minNoticeMin: form.notice,
+            maxDaysAhead: form.daysAhead.trim() ? Math.max(1, Math.min(365, Math.round(Number(form.daysAhead) || 1))) : null,
             bookingMode: form.bookingMode,
             photos: form.photo ? [form.photo] : [],
             active: form.active,
@@ -123,7 +138,9 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
                 s.booking_kind !== 'tee' && s.unit_count > 1 ? `${s.unit_count} units` : null,
                 s.booking_kind === 'tee'
                   ? s.tee?.pricePerPlayer ? `${formatMoney(s.tee.pricePerPlayer, s.currency)} per player` : 'Free'
-                  : s.hourly_price ? `${formatMoney(s.hourly_price, s.currency)}/hr` : 'Free',
+                  : s.sessions?.length
+                    ? `${s.sessions.length} slot type${s.sessions.length === 1 ? '' : 's'}`
+                    : s.hourly_price ? `${formatMoney(s.hourly_price, s.currency)}/hr` : 'Free',
                 s.booking_mode === 'instant' ? 'Instant, paid up front' : 'You approve each request',
               ]
                 .filter(Boolean)
@@ -178,11 +195,28 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
           )}
           {form.kind === 'tee' ? <p className="m-0 text-[13px] text-muted">Your closing time is the last tee time. Golfers pay at the course.</p> : null}
           <div className="grid grid-cols-[1fr_90px] gap-3">
-            <Field label={form.kind === 'tee' ? 'Green fee per player' : 'Price per hour'} hint={cal.linked ? 'Paid through WaitApp' : 'Leave empty if free. Players pay at the venue.'}>
+            <Field label={form.kind === 'tee' ? 'Green fee per player' : form.sessions.length ? 'Price per hour (not used: see slot types)' : 'Price per hour'} hint={cal.linked ? 'Paid through WaitApp' : 'Leave empty if free. Players pay at the venue.'}>
               <input className={fieldCls} inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} placeholder="0" />
             </Field>
             <Field label="Currency">
               <input className={fieldCls} value={form.currency} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} />
+            </Field>
+          </div>
+          {form.kind === 'tee' ? null : (
+            <SlotTypesEditor value={form.sessions} onChange={(sessions) => setForm((f) => ({ ...f, sessions }))} hours={cal.hours} currency={form.currency || 'ZMW'} />
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Notice needed">
+              <select className={fieldCls} value={form.notice} onChange={(e) => setForm({ ...form, notice: Number(e.target.value) })}>
+                {[...new Set([0, 30, 60, 120, 240, 720, 1440, 2880, form.notice])].sort((a, b) => a - b).map((m) => (
+                  <option key={m} value={m}>
+                    {m === 0 ? 'None' : m < 60 ? `${m} minutes` : m < 1440 ? `${m / 60} hour${m === 60 ? '' : 's'}` : `${m / 1440} day${m === 1440 ? '' : 's'}`}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Days ahead">
+              <input className={fieldCls} inputMode="numeric" value={form.daysAhead} placeholder="No limit" onChange={(e) => setForm({ ...form, daysAhead: e.target.value.replace(/\D/g, '') })} />
             </Field>
           </div>
           {cal.linked ? (
@@ -201,8 +235,9 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
             <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} className="h-5 w-5" />
             Show to players
           </label>
+          {problem ? <ErrorNote>{problem}</ErrorNote> : null}
           <div className="flex gap-2">
-            <Button variant="primary" block disabled={form.name.trim().length === 0} onClick={() => void save()}>
+            <Button variant="primary" block disabled={form.name.trim().length === 0 || !!problem} onClick={() => void save()}>
               Save space
             </Button>
             {editing && editing !== 'new' ? (
@@ -255,6 +290,9 @@ export function HoursCard({ venueId, hours, token, act }: { venueId: string; hou
             )}
           </div>
         ))}
+        <Button onClick={() => setDraft((h) => { const first = ORDER.map((d) => h[d]).find((x) => !x.closed) ?? h.mon; return Object.fromEntries(ORDER.map((d) => [d, h[d].closed ? h[d] : { ...first }])) as Required<WeeklyHours>; })}>
+          Copy the first open day to the other open days
+        </Button>
         <Button variant="primary" onClick={() => void act(() => runAction('set_hours', { venueId, hours: draft }, token), 'Opening hours saved.')}>
           Save hours
         </Button>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formationsFor } from '@chabuka/shared';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import {
   getAvailability,
@@ -87,7 +87,7 @@ function world() {
   for (const u of [ORGANISER, PLAYER_H, PLAYER_A, STRANGER]) {
     t.match_participants!.set(`${PICKUP}:${u}`, { match_id: PICKUP, user_id: u, status: 'joined' });
   }
-  return { t, client };
+  return { t, client: withRpc(client) };
 }
 
 const fiveSlots = (ids: (string | null)[]) =>

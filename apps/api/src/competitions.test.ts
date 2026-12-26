@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import {
   addEntryTeam,
@@ -74,7 +74,7 @@ function world(teams = 4) {
   }
   t.teams!.set(team(99), { id: team(99), name: 'Netball side', sport_id: OTHER_SPORT });
   t.team_members!.set(`${team(99)}:${captain(99)}`, { team_id: team(99), user_id: captain(99), role: 'captain' });
-  return { t, client };
+  return { t, client: withRpc(client) };
 }
 
 const base = { name: 'Charity Cup', sportId: SPORT, kind: 'tournament' as const, category: 'charity' as const, area: 'Lusaka', startsOn: '2026-12-05', maxEntries: 8 };

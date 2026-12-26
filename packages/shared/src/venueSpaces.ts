@@ -95,6 +95,12 @@ export interface SpaceSlot {
   startsAt: string; // ISO
   maxHours: number; // longest booking that fits from this start
   unitsFree: number; // units free for at least one hour from this start
+  // Spaces with slot types: the slot's own length and price (maxHours is 0).
+  sessionId?: string;
+  name?: string;
+  minutes?: number;
+  price?: number | null;
+  end?: string;
 }
 
 export interface SpaceSlotInput {
@@ -276,6 +282,205 @@ export function hourCells(input: {
   return out;
 }
 
+// --- Slot types -------------------------------------------------------------------------
+//
+// A space may sell named slot types instead of plain hours: a fixed length, one price for the whole slot, and the days and
+// times it runs ("Evening 5-a-side", 90 minutes, Mon to Fri 17:00 to 22:00). Peak prices are just two types with different
+// hours. Types may overlap: the first booking takes the unit and the other type loses that time. WaitApp's
+// lib/utils/slotTypes.ts is a port of this block with the same test cases, so both apps offer and price the same slots.
+
+export const START_STEPS = [0, 15, 30, 60] as const; // 0 = back to back
+
+/** Minutes since midnight of a closing time, where "00:00" and "24:00" both mean the end of the day. */
+function endMinutes(v: string): number {
+  const m = toMinutes(v) ?? 1440;
+  return m === 0 ? 1440 : m;
+}
+
+export const slotTypeSchema = z
+  .object({
+    id: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/),
+    name: z.string().trim().min(1, 'Name the slot type').max(40),
+    minutes: z.number().int().min(15).max(720).multipleOf(15),
+    /** For the whole slot. Null or 0 is free. */
+    price: z.number().min(0).max(1_000_000).nullable(),
+    days: z.array(z.enum(DAY_KEYS)).min(1, 'Choose at least one day'),
+    from: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Choose a time'),
+    to: z.string().regex(/^([01]\d|2[0-4]):[0-5]\d$/, 'Choose a time'),
+    everyMin: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60)]),
+  })
+  .refine((v) => endMinutes(v.to) - (toMinutes(v.from) ?? 0) >= v.minutes, { message: 'The hours are shorter than one slot.' });
+export type SlotType = z.infer<typeof slotTypeSchema>;
+
+export const slotTypesSchema = z
+  .array(slotTypeSchema)
+  .max(20)
+  .refine((v) => new Set(v.map((t) => t.id)).size === v.length, { message: 'Two slot types share an id.' });
+
+export type SlotState = 'free' | 'last' | 'booked' | 'closed' | 'past' | 'soon' | 'far';
+
+export interface DaySlot {
+  /** Unique within a day: slot type and start time. */
+  key: string;
+  sessionId: string;
+  name: string;
+  minutes: number;
+  price: number | null;
+  start: string;
+  end: string;
+  startsAt: string;
+  endsAt: string;
+  units: number;
+  unitsFree: number;
+  state: SlotState;
+  /** Why it is closed, as the venue wrote it. */
+  reason: string | null;
+}
+
+export interface DaySlotsInput {
+  date: string;
+  window: { open: number; close: number } | null;
+  types: SlotType[];
+  unitIds: string[];
+  /** Confirmed bookings only. */
+  bookings: UnitBooking[];
+  /** Closures that cover this space (its own and venue-wide). */
+  closures?: { startsAt: string; endsAt: string; reason?: string | null }[];
+  now?: Date;
+  minNoticeMin?: number;
+  maxDaysAhead?: number | null;
+}
+
+/** True when `date` is further ahead than the venue takes bookings. */
+export function beyondDaysAhead(date: string, maxDaysAhead: number | null | undefined, now: Date = new Date()): boolean {
+  return maxDaysAhead != null && date > addDaysYmd(venueYmd(now), maxDaysAhead);
+}
+
+/** Every slot the space sells on a day, with its state. Slots that can't be booked are kept so a busy day looks busy. */
+export function daySlots(input: DaySlotsInput): DaySlot[] {
+  const { date, window, unitIds, bookings } = input;
+  if (!window || unitIds.length === 0) return [];
+  const now = (input.now ?? new Date()).getTime();
+  const notice = Math.max(0, input.minNoticeMin ?? 0) * 60_000;
+  const far = beyondDaysAhead(date, input.maxDaysAhead, input.now ?? new Date());
+  const dayStart = venueInstant(date).getTime();
+  const day = DAY_KEYS[weekdayOf(date)]!;
+  const out: DaySlot[] = [];
+  for (const t of input.types) {
+    if (!t.days.includes(day)) continue;
+    const step = t.everyMin || t.minutes;
+    const last = Math.min(endMinutes(t.to), window.close) - t.minutes;
+    for (let min = toMinutes(t.from) ?? 0; min <= last; min += step) {
+      if (min < window.open) continue;
+      const startMs = dayStart + min * 60_000;
+      const endMs = startMs + t.minutes * 60_000;
+      const startsAt = new Date(startMs).toISOString();
+      const endsAt = new Date(endMs).toISOString();
+      const closure = (input.closures ?? []).find((c) => overlaps(c.startsAt, c.endsAt, startsAt, endsAt));
+      const unitsFree = closure ? 0 : unitIds.filter((u) => !bookings.some((b) => b.unitId === u && overlaps(b.startsAt, b.endsAt, startsAt, endsAt))).length;
+      let state: SlotState;
+      if (startMs <= now) state = 'past';
+      else if (closure) state = 'closed';
+      else if (unitsFree === 0) state = 'booked';
+      else if (startMs < now + notice) state = 'soon';
+      else if (far) state = 'far';
+      else state = unitsFree === 1 && unitIds.length > 1 ? 'last' : 'free';
+      out.push({
+        key: `${t.id}@${hhmm(min)}`,
+        sessionId: t.id,
+        name: t.name,
+        minutes: t.minutes,
+        price: t.price,
+        start: hhmm(min),
+        end: hhmm(min + t.minutes),
+        startsAt,
+        endsAt,
+        units: unitIds.length,
+        unitsFree,
+        state,
+        reason: closure?.reason ?? null,
+      });
+    }
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start) || a.minutes - b.minutes || a.name.localeCompare(b.name));
+}
+
+export const isBookable = (s: Pick<DaySlot, 'state'>) => s.state === 'free' || s.state === 'last';
+
+/** The bookable slots, in the shape every availability answer uses. */
+export function openSlots(slots: DaySlot[]): SpaceSlot[] {
+  return slots
+    .filter(isBookable)
+    .map((s) => ({ start: s.start, startsAt: s.startsAt, maxHours: 0, unitsFree: s.unitsFree, sessionId: s.sessionId, name: s.name, minutes: s.minutes, price: s.price, end: s.end }));
+}
+
+/** A space without slot types, shown as one-hour slots at its hourly price. */
+export function hourlySlotType(window: { open: number; close: number }, hourlyPrice: number | null): SlotType {
+  return { id: 'hour', name: '', minutes: 60, price: hourlyPrice, days: [...DAY_KEYS], from: hhmm(window.open), to: window.close >= 1440 ? '24:00' : hhmm(window.close), everyMin: 60 };
+}
+
+export type DayLoad = 'plenty' | 'some' | 'almost' | 'full' | 'closed' | 'past';
+
+/** How free a day is, for the calendar. */
+export function dayLoad(slots: DaySlot[]): DayLoad {
+  if (slots.length === 0 || slots.every((s) => s.state === 'closed')) return 'closed';
+  const ahead = slots.filter((s) => s.state !== 'past' && s.state !== 'closed');
+  if (ahead.length === 0) return 'past';
+  const share = ahead.filter(isBookable).length / ahead.length;
+  if (share === 0) return 'full';
+  if (share <= 0.25) return 'almost';
+  return share <= 0.6 ? 'some' : 'plenty';
+}
+
+export interface OpenStatus {
+  open: boolean;
+  /** Open with no hours set, or around the clock. */
+  always: boolean;
+  /** When open: the time it closes today (HH:MM). */
+  closesAt: string | null;
+  /** When closed: the next opening, within a week. */
+  next: { ymd: string; time: string } | null;
+}
+
+/** "Open now, closes 22:00" or "Closed, opens 08:00 tomorrow", from the weekly hours and venue-wide closures. */
+export function openStatus(hours: WeeklyHours | null | undefined, closures: ClosureLike[] = [], now: Date = new Date()): OpenStatus {
+  const whole = closures.filter((c) => !c.space_id);
+  const closedAt = (ms: number) => whole.find((c) => new Date(c.starts_at).getTime() <= ms && new Date(c.ends_at).getTime() > ms);
+  const today = venueYmd(now);
+  const nowMs = now.getTime();
+  for (let i = 0; i <= 7; i += 1) {
+    const ymd = addDaysYmd(today, i);
+    const w = openWindowFor(ymd, hours);
+    if (!w) continue;
+    const start = venueInstant(ymd).getTime();
+    const opens = start + w.open * 60_000;
+    const shuts = start + w.close * 60_000;
+    if (shuts <= nowMs) continue;
+    const at = Math.max(opens, nowMs);
+    const closure = closedAt(at);
+    if (closure) {
+      const reopens = new Date(closure.ends_at).getTime();
+      if (reopens < shuts) return { open: false, always: false, closesAt: null, next: { ymd: venueYmd(new Date(reopens)), time: venueTime(new Date(reopens)) } };
+      continue;
+    }
+    if (opens <= nowMs) {
+      const always = !hours || Object.keys(hours).length === 0;
+      return { open: true, always, closesAt: always ? null : hhmm(w.close), next: null };
+    }
+    return { open: false, always: false, closesAt: null, next: { ymd, time: hhmm(w.open) } };
+  }
+  return { open: false, always: false, closesAt: null, next: null };
+}
+
+/** The cheapest thing the space sells, for "from K300". Null when anything on it is free or unpriced. */
+export function fromPrice(space: { hourly_price?: number | null; sessions?: SlotType[] | null }): number | null {
+  if (space.sessions?.length) {
+    const prices = space.sessions.map((t) => t.price ?? 0);
+    return Math.min(...prices) || null;
+  }
+  return space.hourly_price || null;
+}
+
 // --- Rows -----------------------------------------------------------------------------
 
 export const BOOKING_MODES = ['request', 'instant'] as const;
@@ -313,6 +518,9 @@ export const venueSpaceSchema = z.object({
   waitapp_type_id: z.string().nullable().optional(),
   booking_kind: z.enum(SPACE_KINDS).default('hourly'),
   tee: teeConfigSchema.nullable().optional(),
+  sessions: z.array(slotTypeSchema).default([]),
+  min_notice_min: z.number().int().nonnegative().default(0),
+  max_days_ahead: z.number().int().positive().nullable().optional(),
 });
 export type VenueSpace = z.infer<typeof venueSpaceSchema>;
 
@@ -353,6 +561,10 @@ export const upsertSpaceSchema = z.object({
   active: z.boolean().default(true),
   bookingKind: z.enum(SPACE_KINDS).default('hourly'),
   tee: teeConfigSchema.optional(),
+  /** Left out = unchanged. An empty list goes back to booking by the hour. */
+  sessions: slotTypesSchema.optional(),
+  minNoticeMin: z.number().int().min(0).max(10_080).optional(),
+  maxDaysAhead: z.number().int().min(1).max(365).nullable().optional(),
 });
 export type UpsertSpaceInput = z.infer<typeof upsertSpaceSchema>;
 
@@ -382,7 +594,9 @@ export const walkInBookingSchema = z.object({
   spaceId: z.string().min(1).max(80),
   date: ymdSchema,
   startTime: timeSchema,
-  hours: z.number().int().min(1).max(12),
+  hours: z.number().int().min(1).max(12).default(1),
+  /** Spaces with slot types: which one (it sets the length and price). */
+  sessionId: z.string().min(1).max(40).optional(),
   /** Tee times: how many golfers. */
   players: z.number().int().min(1).max(4).optional(),
   guestName: z.string().trim().min(2, 'Who is it for?').max(80),
@@ -396,7 +610,8 @@ export const requestSpaceSchema = z.object({
   spaceId: z.string().min(1).max(80),
   date: ymdSchema,
   startTime: timeSchema,
-  hours: z.number().int().min(1).max(8),
+  hours: z.number().int().min(1).max(8).default(1),
+  sessionId: z.string().min(1).max(40).optional(),
   /** Tee times: how many golfers (the tee time's length is the venue's interval, so `hours` is ignored). */
   players: z.number().int().min(1).max(4).optional(),
   weeks: z.number().int().min(1).max(12).default(1),
@@ -409,6 +624,23 @@ export const requestSpaceSchema = z.object({
   // Linked (WaitApp) venues need a contact for the venue; native venues use the profile.
   name: z.string().trim().min(2).max(80).optional(),
   phone: z.string().trim().min(6).max(30).optional(),
+  // Who it is for. Once the venue confirms: a team hears and says if they are in, an open game goes public, and a
+  // private booking stays private.
+  purpose: z.enum(['team', 'open', 'private']).optional(),
+  game: z
+    .object({
+      /** Team bookings: a training session or a match. */
+      kind: z.enum(['training', 'match']).optional(),
+      opponentTeamId: uuid.optional(),
+      sportId: uuid.optional(),
+      capacity: z.number().int().min(2).max(100).optional(),
+      level: z.enum(['recreational', 'intermediate', 'competitive']).optional(),
+      circleId: uuid.optional(),
+      title: z.string().trim().max(80).optional(),
+      /** Private bookings: make a private game so people can be invited. */
+      invite: z.boolean().optional(),
+    })
+    .optional(),
   // Send even though some weeks are taken (the player saw the list and agreed).
   skipTaken: z.boolean().default(false),
 });
@@ -433,6 +665,8 @@ export const cancelSpaceBookingSchema = z
     bookingId: z.string().min(1).max(80).optional(),
     groupId: uuid.optional(),
     reason: z.string().trim().max(200).optional(),
+    /** The booker also calls off the game the booking made. */
+    cancelGame: z.boolean().optional(),
   })
   .refine((v) => Boolean(v.bookingId || v.groupId), { message: 'Pick a booking.' });
 export type CancelSpaceBookingInput = z.infer<typeof cancelSpaceBookingSchema>;
@@ -452,3 +686,21 @@ export function priceLine(space: { hourly_price?: number | null; currency?: stri
   const amount = `${space.currency ?? ''} ${total.toLocaleString('en', { maximumFractionDigits: 2 })}`.trim();
   return linked ? `${amount}, paid through WaitApp` : `${amount}, pay at the venue`;
 }
+
+/** Booking without an account: the slot, and how to reach the person. Private bookings only. */
+export const guestBookingSchema = z.object({
+  venueId: uuid,
+  spaceId: z.string().min(1).max(80),
+  date: ymdSchema,
+  startTime: timeSchema,
+  hours: z.number().int().min(1).max(8).default(1),
+  sessionId: z.string().min(1).max(40).optional(),
+  players: z.number().int().min(1).max(4).optional(),
+  weeks: z.number().int().min(1).max(12).default(1),
+  note: z.string().trim().max(300).optional(),
+  email: z.string().trim().toLowerCase().email().max(120),
+  name: z.string().trim().min(2).max(80),
+  phone: z.string().trim().min(6).max(30),
+  ageConfirmed: z.literal(true, { message: 'You need to be 13 or older to book.' }),
+});
+export type GuestBookingInput = z.infer<typeof guestBookingSchema>;

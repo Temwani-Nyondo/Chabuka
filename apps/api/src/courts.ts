@@ -4,6 +4,9 @@ import { COURT_CODE_ALPHABET, addCourtsSchema, courtKindFor, courtWords, removeC
 import type { CourtKind, DayBoardView, DayCourt, DayMatch } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
 import { isEventAdmin, membersOfTeams } from './competitions.js';
+import { boardInUse, moveGame } from './games.js';
+import { follows, versionOf } from './lifecycle.js';
+import type { Check } from './lifecycle.js';
 
 // Courts, tables and pitches for a competition (team fixtures or a pool event), and the Day board that runs the day:
 // what is on each court now, what is ready to play, and "send to court". Everything is checked here, in one place.
@@ -29,7 +32,7 @@ interface CourtRow {
 }
 
 async function loadComp(svc: SupabaseClient, id: string): Promise<CompRow> {
-  const { data } = await svc.from('competitions').select('id,name,kind,sport_id,organiser_id,org_id').eq('id', id).maybeSingle();
+  const { data } = await svc.from('competitions').select('id,name,kind,sport_id,organiser_id,org_id,league_id').eq('id', id).maybeSingle();
   if (!data) throw new ActionError(404, 'Competition not found.');
   return data as CompRow;
 }
@@ -291,51 +294,66 @@ export async function sendToCourt(svc: SupabaseClient, userId: string, raw: unkn
   const c = await loadComp(svc, input.competitionId);
   await requireAdmin(svc, c, userId);
   if ((input.matchKind === 'pool') !== (c.kind === 'pool')) throw new ActionError(400, 'That match is not part of this event.');
-  const { matches, names, users } = await loadMatches(svc, c);
-  const m = matches.find((x) => x.id === input.matchId && x.kind === input.matchKind);
-  if (!m) throw new ActionError(404, 'Match not found.');
-  const table = input.matchKind === 'pool' ? 'pool_matches' : 'fixtures';
+  const table = input.matchKind === 'pool' ? ('pool_matches' as const) : ('fixtures' as const);
+  const court = input.courtId === null ? null : await loadCourt(svc, input.courtId);
+  if (court && court.competition_id !== c.id) throw new ActionError(400, 'That court belongs to another event.');
+  let told = 0;
 
-  if (input.courtId === null) {
-    if (m.status === 'finished') throw new ActionError(409, 'That match is already played.');
-    await svc.from(table).update({ court_id: null, called_at: null, started_at: null }).eq('id', m.id);
-    return { state: 'cleared' };
-  }
-
-  const court = await loadCourt(svc, input.courtId);
-  if (court.competition_id !== c.id) throw new ActionError(400, 'That court belongs to another event.');
-  if (done(m)) throw new ActionError(409, 'That match is already played.');
-  if (!m.a || !m.b) throw new ActionError(409, 'Both sides are not known yet.');
-  const live = matches.filter((x) => !done(x) && x.court_id && x.id !== m.id);
-  const there = live.find((x) => x.court_id === court.id);
-  if (there) throw new ActionError(409, `${court.label} is busy with ${there.match_no != null ? `match #${there.match_no}` : 'another match'}. Finish it or take it off first.`);
-  const clash = live.find((x) => [x.a, x.b].some((s) => s && (s === m.a || s === m.b)));
-  if (clash) {
-    const who = [clash.a, clash.b].find((s) => s && (s === m.a || s === m.b));
-    const where = courtLabel(await courtsOf(svc, c.id), clash.court_id);
-    throw new ActionError(409, `${names.get(who as string) ?? 'A side'} is already playing on ${where}.`);
-  }
-
-  const at = new Date().toISOString();
-  const { error } = await svc.from(table).update({ court_id: court.id, called_at: at, started_at: null }).eq('id', m.id);
-  if (error) throw new ActionError(500, 'Could not send the match to the court.');
-
-  const recipients =
-    input.matchKind === 'pool'
-      ? [m.a, m.b].flatMap((e) => (e ? users.get(e) ?? [] : []))
-      : await membersOfTeams(svc, [m.a, m.b]);
-  await notifyUsers(recipients.filter((u) => u !== userId), 'match_called', {
-    competitionId: c.id,
-    matchId: m.id,
-    pool: input.matchKind === 'pool',
-    name: c.name,
-    court: court.label,
-    matchNo: m.match_no,
-    a: names.get(m.a) ?? '',
-    b: names.get(m.b) ?? '',
+  const out = await moveGame(svc, { table, id: input.matchId, actor: userId }, async (_row, scoreboard) => {
+    // Everyone sending matches to courts in this event takes turns, so a court or a player is never double-booked.
+    const event: Check = { table: 'competitions', id: c.id, version: await versionOf(svc, 'competitions', c.id), touch: true };
+    const { matches, names, users } = await loadMatches(svc, c);
+    const m = matches.find((x) => x.id === input.matchId && x.kind === input.matchKind);
+    if (!m) throw new ActionError(404, 'Match not found.');
+    if (done(m)) throw new ActionError(409, 'That match is already played.');
+    const running = boardInUse(scoreboard);
+    if (!court) {
+      if (!m.court_id) return null;
+      // A match being scored keeps its score when it leaves its court; it carries on wherever it goes next.
+      return { type: 'off_court', set: { court_id: null, called_at: null, ...(running ? {} : { started_at: null }) }, checks: [event], writes: scoreboard ? [{ op: 'update', table: 'scoreboards', where: { id: scoreboard.id }, set: { court_id: null } }] : [], result: 'cleared' };
+    }
+    if (!m.a || !m.b) throw new ActionError(409, 'Both sides are not known yet.');
+    if (m.status === 'postponed') throw new ActionError(409, 'That match is postponed. Put it back on the schedule first.');
+    if (m.court_id === court.id) return null;
+    const live = matches.filter((x) => !done(x) && x.court_id && x.id !== m.id);
+    const there = live.find((x) => x.court_id === court.id);
+    if (there) throw new ActionError(409, `${court.label} is busy with ${there.match_no != null ? `match #${there.match_no}` : 'another match'}. Finish it or take it off first.`);
+    const clash = live.find((x) => [x.a, x.b].some((s) => s && (s === m.a || s === m.b)));
+    if (clash) {
+      const who = [clash.a, clash.b].find((s) => s && (s === m.a || s === m.b));
+      const where = courtLabel(await courtsOf(svc, c.id), clash.court_id);
+      throw new ActionError(409, `${names.get(who as string) ?? 'A side'} is already playing on ${where}.`);
+    }
+    const recipients = (input.matchKind === 'pool' ? [m.a, m.b].flatMap((e) => (e ? users.get(e) ?? [] : [])) : await membersOfTeams(svc, [m.a, m.b])).filter((u) => u !== userId);
+    told = recipients.length;
+    return {
+      type: 'called',
+      set: { court_id: court.id, called_at: new Date().toISOString(), ...(running ? {} : { started_at: null }) },
+      checks: [event],
+      writes: scoreboard ? [{ op: 'update', table: 'scoreboards', where: { id: scoreboard.id }, set: { court_id: court.id } }] : [],
+      data: { people: recipients, court: court.label, name: c.name, competitionId: c.id, matchNo: m.match_no, a: names.get(m.a) ?? '', b: names.get(m.b) ?? '' },
+      result: 'sent',
+    };
   });
-  return { state: 'sent', court: court.label, told: recipients.length };
+  return court ? { state: out.changed ? 'sent' : 'unchanged', court: court.label, told } : { state: 'cleared' };
 }
+
+follows(['fixtures:called', 'pool_matches:called'], [
+  {
+    name: 'people',
+    run: (_svc, e) =>
+      notifyUsers((e.data['people'] as string[] | undefined) ?? [], 'match_called', {
+        competitionId: e.data['competitionId'],
+        matchId: e.entity_id,
+        pool: e.entity === 'pool_matches',
+        name: e.data['name'],
+        court: e.data['court'],
+        matchNo: e.data['matchNo'] ?? null,
+        a: e.data['a'],
+        b: e.data['b'],
+      }),
+  },
+]);
 
 function courtLabel(courts: CourtRow[], id: string | null): string {
   return courts.find((x) => x.id === id)?.label ?? 'another court';

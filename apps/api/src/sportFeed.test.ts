@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { readSportFeed } from './sportFeed.js';
 
@@ -22,7 +22,7 @@ function world() {
   t.sports!.set(FOOTBALL, { id: FOOTBALL, name: 'Football' });
   t.sports!.set(RUNNING, { id: RUNNING, name: 'running' });
   t.sports!.set(id(3), { id: id(3), name: 'golf' });
-  return { t, client };
+  return { t, client: withRpc(client) };
 }
 
 const game = (n: number, extra: Row = {}): Row => ({

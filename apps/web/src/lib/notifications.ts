@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
+import { useDataChanged } from './dataChanged';
 import { supabase } from './supabase';
 
 export type { Note } from '@chabuka/shared';
@@ -32,6 +33,7 @@ export function useUnreadCount(): number {
     void refresh();
   }, [refresh, location.pathname]);
 
+  useDataChanged(refresh);
   useEffect(() => {
     const onRead = () => void refresh();
     window.addEventListener(READ_EVENT, onRead);

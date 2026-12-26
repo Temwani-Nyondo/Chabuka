@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -100,6 +101,7 @@ export default function TeamDetailPage() {
     setDetail(d);
     setAdmin(a);
   }, [user, id, token]);
+  useDataChanged(reload);
 
   useEffect(() => {
     reload()

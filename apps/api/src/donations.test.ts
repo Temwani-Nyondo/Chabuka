@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 const sales: unknown[] = [];
@@ -39,7 +39,7 @@ function world(charity = 'verified') {
   t['competition_entries']!.set(`${COMP}:${TEAM_B}`, { competition_id: COMP, team_id: TEAM_B, status: 'approved' });
   t['teams']!.set(TEAM_A, { id: TEAM_A, name: 'Kalingalinga Stars' });
   t['teams']!.set(TEAM_B, { id: TEAM_B, name: 'Bauleni United' });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 describe('donations', () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ActionError,
   acceptChallenge,
@@ -45,7 +45,7 @@ import {
   updateVenueSlot,
   withdrawMatch,
 } from './actions.js';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 
 type Row = Record<string, unknown>;
 
@@ -132,7 +132,7 @@ function fakeDb() {
       throw new Error(`unexpected table ${table}`);
     },
   };
-  return { circleAdmins, circlePosts, userFollows, client: client as never, matches, participants, teams, members, challenges, venues, slots, bookings, tickets, polls, pollResponses, profiles, availability, places, gameTypes, sports, userSports, invites, reports, blocks, entries, circles, circleMembers, ticketing, claims };
+  return { circleAdmins, circlePosts, userFollows, client: withRpc(client) as never, matches, participants, teams, members, challenges, venues, slots, bookings, tickets, polls, pollResponses, profiles, availability, places, gameTypes, sports, userSports, invites, reports, blocks, entries, circles, circleMembers, ticketing, claims };
 }
 
 const ORGANISER = '11111111-1111-4111-8111-111111111111';
@@ -278,7 +278,14 @@ function challengeInput(teamId: string) {
   };
 }
 
+/** These stories happen in autumn 2026. */
+const october = () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-20T08:00:00Z') }));
+  afterEach(() => void vi.useRealTimers());
+};
+
 describe('teams and challenges', () => {
+  october();
   it('creates a team with the creator as owner', async () => {
     const { client, members } = fakeDb();
     const { homeId } = await twoTeams(client);
@@ -342,6 +349,7 @@ async function venueWithSlot(client: never, capacity = 1, approveIn?: Map<string
 }
 
 describe('venue bookings (free)', () => {
+  october();
   it('confirming a booking issues a free ticket the owner can check in', async () => {
     const { client, tickets, venues } = fakeDb();
     const { venueId, slotId } = await venueWithSlot(client, 1, venues);
@@ -388,6 +396,7 @@ describe('venue bookings (free)', () => {
 });
 
 describe('venue approval and slot prices', () => {
+  october();
   it('a new venue starts pending and cannot take bookings', async () => {
     const { client, venues } = fakeDb();
     const { venueId, slotId } = await venueWithSlot(client);
@@ -535,6 +544,8 @@ describe('reportScore', () => {
   it('lets the organiser report the score', async () => {
     const { client, matches } = fakeDb();
     const created = await createMatch(client, ORGANISER, matchInput(4));
+    await expect(reportScore(client, ORGANISER, { matchId: created.matchId, homeScore: 3, awayScore: 2 })).rejects.toThrow(/not been played yet/);
+    matches.get(created.matchId)!['starts_at'] = new Date(Date.now() - 3_600_000).toISOString();
     const result = (await reportScore(client, ORGANISER, {
       matchId: created.matchId,
       homeScore: 3,
@@ -683,9 +694,11 @@ describe('onboarding profile (Amendment 3)', () => {
     expect(gameTypes.size).toBe(2);
   });
 
-  it('sets a position and joins the team when needed', async () => {
+  it('sets a position for someone in the team, and never adds them to it', async () => {
     const { client, members } = fakeDb();
     const TEAM = await oneTeam(client, ORGANISER);
+    await expect(setPosition(client, PLAYER_A, { teamId: TEAM, position: 'Point guard' })).rejects.toMatchObject({ status: 403 });
+    members.set(`${TEAM}:${PLAYER_A}`, { team_id: TEAM, user_id: PLAYER_A, role: 'player' });
     const out = (await setPosition(client, PLAYER_A, { teamId: TEAM, position: 'Point guard' })) as {
       position: string;
     };
@@ -901,6 +914,7 @@ describe('team management (Amendment 4, section 1)', () => {
 });
 
 describe('venue owner tools', () => {
+  october();
   it('refuses a slot that overlaps an existing one', async () => {
     const { client, venues } = fakeDb();
     const { venueId } = await venueWithSlot(client, 1, venues);

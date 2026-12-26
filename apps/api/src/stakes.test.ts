@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 vi.mock('./actions.js', async (importOriginal) => {
@@ -42,7 +42,7 @@ function world() {
     },
   };
   const on = { enabled: true, provider, now: NOW, config: { rakePct: 10, maxStake: 500, dailyMax: 1000, pairWeeklyLimit: 3 } };
-  return { t, svc: client as never, on, paid };
+  return { t, svc: withRpc(client) as never, on, paid };
 }
 
 describe('switched off', () => {

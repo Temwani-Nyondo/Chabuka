@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Check, Copy, Download, Plus, Upload, UserPlus } from 'lucide-react';
@@ -179,6 +180,7 @@ export default function OrgPage() {
     api.fetchOrg(token, id).then(setView).catch((e: Error) => setError(e.message));
   }, [token, id]);
   useEffect(load, [load]);
+  useDataChanged(load);
   useEffect(() => {
     fetchSports().then(setSports).catch(() => setSports([]));
   }, []);

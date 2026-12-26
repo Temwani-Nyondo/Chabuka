@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataChanged } from '../../lib/dataChanged';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { createBoard, fetchTargetInfo } from '../../lib/scoreboard';
@@ -22,6 +23,8 @@ export default function ScoreboardButton({ target, watchOnly = false }: Props) {
   const fixtureId = 'fixtureId' in target ? target.fixtureId : undefined;
   const matchId = 'matchId' in target ? target.matchId : undefined;
 
+  const [version, setVersion] = useState(0);
+  useDataChanged(useCallback(() => setVersion((v) => v + 1), []));
   useEffect(() => {
     if (!token) return;
     let cancelled = false;
@@ -33,7 +36,7 @@ export default function ScoreboardButton({ target, watchOnly = false }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [token, fixtureId, matchId]);
+  }, [token, fixtureId, matchId, version]);
 
   if (!info) return null;
 
@@ -41,13 +44,13 @@ export default function ScoreboardButton({ target, watchOnly = false }: Props) {
     const b = info.board;
     return (
       <span className="actions-row">
-        {b.canManage && !watchOnly ? (
+        {b.canManage && !watchOnly && b.care !== 'closed' ? (
           <Link className="btn" to={`/scoreboard/${b.id}/control`}>
-            {b.isOfficial ? 'Run scoreboard' : 'Manage scoreboard'}
+            {b.care === 'quiet' || b.care === 'stopped' ? 'Finish or continue' : b.isOfficial ? 'Run scoreboard' : 'Manage scoreboard'}
           </Link>
         ) : null}
         <Link className="btn btn-ghost" to={`/s/${b.shareCode}`}>
-          {b.status === 'ended' ? 'Match report' : b.status === 'setup' ? 'Scoreboard' : 'Watch live'}
+          {b.status === 'ended' ? 'Match report' : b.status === 'setup' ? 'Scoreboard' : b.care !== 'open' ? 'See the scoreboard' : 'Watch live'}
         </Link>
       </span>
     );

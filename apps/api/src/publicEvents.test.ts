@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { eventPageHtml, getPublicEvent, withEventMeta } from './publicEvents.js';
 
@@ -38,7 +38,7 @@ function world() {
   t['competition_entries']!.set(id(42), { id: id(42), competition_id: PUBLIC, team_id: B, status: 'approved' });
   t['fixtures']!.set(id(51), { id: id(51), competition_id: PUBLIC, home_team_id: A, away_team_id: B, home_score: 2, away_score: 1, status: 'finished', stage: 'league', round: 1, reported_by: ORGANISER });
   t['competition_sponsors']!.set(id(61), { id: id(61), competition_id: PUBLIC, name: 'Zanaco', tier: 'title', sort: 0 });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 describe('public event page', () => {

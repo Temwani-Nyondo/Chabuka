@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import {
   addScoreboardEvents,
@@ -91,7 +91,7 @@ function world() {
   t.entries.set(`${COMP}:${TEAM_H}`, { competition_id: COMP, team_id: TEAM_H, status: 'registered' });
   t.entries.set(`${COMP}:${TEAM_A}`, { competition_id: COMP, team_id: TEAM_A, status: 'registered' });
   t.fixtures.set(FIXTURE, { id: FIXTURE, competition_id: COMP, home_team_id: TEAM_H, away_team_id: TEAM_A, status: 'scheduled' });
-  return { client: client as never, t };
+  return { client: withRpc(client) as never, t };
 }
 
 let seqCounter = 0;
@@ -136,7 +136,7 @@ describe('creating a scoreboard', () => {
   it('a pickup game: only its organiser, joined players split into two sides', async () => {
     const w = world();
     const MATCH = id(50);
-    w.t.matches.set(MATCH, { id: MATCH, organiser_id: ORGANISER, sport_id: SPORT_FOOTBALL, title: 'Sunday kickabout', kind: 'players' });
+    w.t.matches.set(MATCH, { id: MATCH, organiser_id: ORGANISER, sport_id: SPORT_FOOTBALL, title: 'Sunday kickabout', kind: 'players', status: 'open', capacity: 10, starts_at: new Date().toISOString() });
     for (const u of [ORGANISER, PLAYER_H, PLAYER_A, STRANGER]) {
       w.t.participants.set(`${MATCH}:${u}`, { match_id: MATCH, user_id: u, status: 'joined' });
     }
@@ -321,7 +321,7 @@ describe('finishing', () => {
   it('a pickup game stores its score on the game', async () => {
     const w = world();
     const MATCH = id(50);
-    w.t.matches.set(MATCH, { id: MATCH, organiser_id: ORGANISER, sport_id: SPORT_FOOTBALL, title: 'Sunday kickabout', kind: 'players' });
+    w.t.matches.set(MATCH, { id: MATCH, organiser_id: ORGANISER, sport_id: SPORT_FOOTBALL, title: 'Sunday kickabout', kind: 'players', status: 'open', capacity: 10, starts_at: new Date().toISOString() });
     w.t.participants.set(`${MATCH}:${ORGANISER}`, { match_id: MATCH, user_id: ORGANISER, status: 'joined' });
     const { id: boardId } = await createScoreboard(w.client, ORGANISER, { matchId: MATCH });
     await appointOfficial(w.client, ORGANISER, boardId, OFFICIAL);

@@ -74,6 +74,10 @@ export const reportFramesSchema = z.object({
   matchId: z.string().uuid(),
   framesA: z.number().int().min(0).max(25),
   framesB: z.number().int().min(0).max(25),
+  /** Shown the result this replaces, and changing it on purpose (organiser). */
+  replace: z.boolean().optional(),
+  /** Shown the running scoreboard, and ending it with this score (organiser). */
+  endBoard: z.boolean().optional(),
 });
 export const poolMatchIdSchema = z.object({ matchId: z.string().uuid() });
 export const challengePoolSchema = z.object({

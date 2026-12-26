@@ -16,7 +16,10 @@ import {
   updateGolfDaySettingsSchema,
 } from '@chabuka/shared';
 import type { GolfDaySettings, HoleScores } from '@chabuka/shared';
-import { ActionError, notifyUsers } from './actions.js';
+import { StaleError, change, commit, versionOf } from './lifecycle.js';
+import { notes } from './notes.js';
+import { ENTRY_TRIES, cancelEntry, entriesRefunded, entryPaid, saveEntry } from './entries.js';
+import { ActionError } from './actions.js';
 import { detailColumns } from './competitions.js';
 import { getCourse, roundsFromGolfDay } from './golf.js';
 import type { CourseView } from './golf.js';
@@ -210,6 +213,8 @@ export async function enterGolfDay(svc: SupabaseClient, userId: string | null, r
   if (!parsed.success) throw new ActionError(400, parsed.error.issues[0]?.message ?? 'Check the entry.');
   const input = parsed.data;
   const now = deps.now ?? new Date();
+  return change(async () => {
+  const version = await versionOf(svc, 'competitions', input.competitionId);
   const g = await loadGolfDay(svc, input.competitionId);
   const s = g.golf_settings;
   if (g.status !== 'registration') throw new ActionError(409, 'Entries for this golf day are closed.');
@@ -225,6 +230,7 @@ export async function enterGolfDay(svc: SupabaseClient, userId: string | null, r
   }
   const id = crypto.randomUUID();
   const free = s.entryFee <= 0;
+  if (!free && !g.waitapp_checkout_url) throw new ActionError(409, 'Paid entry for this golf day is not open yet. Check back soon.');
   const row = {
     id,
     competition_id: g.id,
@@ -237,35 +243,31 @@ export async function enterGolfDay(svc: SupabaseClient, userId: string | null, r
     ticket_ids: [] as string[],
     created_at: now.toISOString(),
   };
-  const { error } = await svc.from('golf_entries').insert(row);
-  if (error) throw new ActionError(500, 'Could not save the entry.');
-  if (free) {
-    await notifyUsers([userId], 'golf_entry_confirmed', { competitionId: g.id, title: g.name, player: input.playerName });
-    return { state: 'confirmed', entryId: id, checkoutUrl: null };
-  }
-  if (!g.waitapp_checkout_url) {
-    await svc.from('golf_entries').update({ status: 'cancelled' }).eq('id', id);
-    throw new ActionError(409, 'Paid entry for this golf day is not open yet. Check back soon.');
-  }
-  const sep = g.waitapp_checkout_url.includes('?') ? '&' : '?';
+  await saveEntry(svc, 'golf_entries', { id: g.id, version }, userId, row, free ? { told: [{ to: [userId], type: 'golf_entry_confirmed', payload: { competitionId: g.id, title: g.name, player: input.playerName } }] } : {});
+  if (free) return { state: 'confirmed', entryId: id, checkoutUrl: null };
+  const sep = g.waitapp_checkout_url!.includes('?') ? '&' : '?';
   const checkoutUrl = `${g.waitapp_checkout_url}${sep}cref=${encodeURIComponent(`golf:${id}`)}&qty=1`;
   return { state: 'pending_payment', entryId: id, checkoutUrl, holdMinutes: PENDING_HOLD_MS / 60_000 };
+  }, ENTRY_TRIES);
 }
 
 /** ticket.issued with ref "golf:<entryId>": the entry is paid. Idempotent on the payment id. */
 export async function confirmGolfFromTicket(svc: SupabaseClient, t: { eventId: string; paymentId: string; ticketIds: string[]; ref: string }): Promise<{ handled: boolean }> {
   const entryId = /^golf:([0-9a-f-]{36})$/i.exec(t.ref)?.[1];
   if (!entryId) return { handled: false };
-  const { data } = await svc.from('golf_entries').select('*').eq('id', entryId).maybeSingle();
-  const entry = data as EntryRow | null;
-  if (!entry) return { handled: false };
-  const g = await loadGolfDay(svc, entry.competition_id);
-  if (g.waitapp_event_id !== t.eventId) throw new ActionError(400, 'That payment is for another event.');
-  if (entry.paid_ref === t.paymentId || entry.status === 'refunded') return { handled: true };
-  // Paid means in, even if the hold lapsed: WaitApp's ticket capacity already stopped overselling.
-  await svc.from('golf_entries').update({ paid_ref: t.paymentId, ticket_ids: t.ticketIds, status: 'confirmed' }).eq('id', entry.id);
-  await notifyUsers([entry.user_id], 'golf_entry_confirmed', { competitionId: g.id, title: g.name, player: entry.player_name });
-  return { handled: true };
+  return entryPaid<EntryRow>(
+    svc,
+    'golf_entries',
+    entryId,
+    t,
+    (e) => e.player_name,
+    async (e) => {
+      const g = await loadGolfDay(svc, e.competition_id);
+      if (g.waitapp_event_id !== t.eventId) throw new ActionError(400, 'That payment is for another event.');
+      return g;
+    },
+    async (entry, g) => ({ told: [{ to: [entry.user_id], type: 'golf_entry_confirmed', payload: { competitionId: g.id, title: g.name, player: entry.player_name } }] }),
+  );
 }
 
 /** The WaitApp event behind a golf day, if `eventId` is one. */
@@ -277,32 +279,26 @@ export async function golfDayForEvent(svc: SupabaseClient, eventId: string): Pro
 
 export async function golfTicketsRefunded(svc: SupabaseClient, g: GolfDayRow, ticketIds: string[]) {
   const hit = (await entriesOf(svc, g.id)).filter((e) => (e.ticket_ids ?? []).some((t) => ticketIds.includes(t)) && e.status !== 'refunded');
-  for (const e of hit) {
-    await svc.from('golf_entries').update({ status: 'refunded', flight_id: null }).eq('id', e.id);
-    await notifyUsers([e.user_id], 'golf_entry_refunded', { competitionId: g.id, title: g.name, player: e.player_name });
-  }
-  return { handled: true };
+  return entriesRefunded(svc, 'golf_entries', hit, 'golf_entry_refunded', (e) => ({ competitionId: g.id, title: g.name, player: e.player_name }), { flight_id: null });
 }
 
 export async function cancelGolfEntry(svc: SupabaseClient, userId: string, raw: unknown) {
   const { entryId } = golfEntryIdSchema.parse(raw);
-  const { data } = await svc.from('golf_entries').select('*').eq('id', entryId).maybeSingle();
-  const entry = data as EntryRow | null;
-  if (!entry) throw new ActionError(404, 'Entry not found.');
-  const g = await loadGolfDay(svc, entry.competition_id);
-  const organiser = g.organiser_id === userId;
-  if (entry.user_id !== userId && !organiser) throw new ActionError(403, 'Only the player who entered or the organiser can cancel.');
-  if (entry.status === 'cancelled' || entry.status === 'refunded') return { state: entry.status };
-  if (entry.paid_ref && !organiser) throw new ActionError(409, 'This entry is paid. Ask the organiser: refunds are handled on WaitApp under their policy.');
-  await svc.from('golf_entries').update({ status: 'cancelled', flight_id: null }).eq('id', entry.id);
-  if (organiser && entry.user_id !== userId) await notifyUsers([entry.user_id], 'golf_entry_cancelled', { competitionId: g.id, title: g.name, player: entry.player_name });
-  return { state: 'cancelled' };
+  return cancelEntry<EntryRow>(svc, 'golf_entries', userId, entryId, () => new ActionError(404, 'Entry not found.'), async (entry) => {
+    const g = await loadGolfDay(svc, entry.competition_id);
+    const organiser = g.organiser_id === userId;
+    if (entry.user_id !== userId && !organiser) throw new ActionError(403, 'Only the player who entered or the organiser can cancel.');
+    if (entry.paid_ref && !organiser && entry.status === 'confirmed') throw new ActionError(409, 'This entry is paid. Ask the organiser: refunds are handled on WaitApp under their policy.');
+    return { told: organiser ? { to: [entry.user_id], type: 'golf_entry_cancelled', payload: { competitionId: g.id, title: g.name, player: entry.player_name } } : null };
+  }, { flight_id: null });
 }
 
 // --- Flights ----------------------------------------------------------------------------------------
 
 export async function buildFlights(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = buildFlightsSchema.parse(raw);
+  return change(async () => {
+  const version = await versionOf(svc, 'competitions', input.competitionId);
   const g = await loadGolfDay(svc, input.competitionId);
   requireOrganiser(g, userId);
   if (g.golf_results_published_at) throw new ActionError(409, 'Results are published.');
@@ -326,26 +322,40 @@ export async function buildFlights(svc: SupabaseClient, userId: string, raw: unk
   }
   if (!groups.length) throw new ActionError(409, 'No confirmed players to group yet.');
   const plan = planFlights(groups, g.golf_settings, course.holes);
-  // Rebuild from scratch: entries first lose their flight, then the old flights go.
-  await svc.from('golf_entries').update({ flight_id: null }).eq('competition_id', g.id);
-  await svc.from('golf_flights').delete().eq('competition_id', g.id);
   const byId = new Map(confirmed.map((e) => [e.id, e]));
-  const made: { id: string; label: string; teeTime: string | null; startHole: number | null; players: string[] }[] = [];
-  for (const [i, f] of plan.entries()) {
-    const fid = crypto.randomUUID();
-    const { error } = await svc.from('golf_flights').insert({ id: fid, competition_id: g.id, label: f.label, tee_time: f.teeTime, start_hole: f.startHole ?? 1, sort: i });
-    if (error) throw new ActionError(500, 'Could not save the flights.');
-    for (const eid of f.entryIds) await svc.from('golf_entries').update({ flight_id: fid }).eq('id', eid);
-    made.push({ id: fid, label: f.label, teeTime: f.teeTime, startHole: f.startHole, players: f.entryIds.map((e) => byId.get(e)?.player_name ?? 'Player') });
-  }
-  if (input.notify) {
-    for (const f of made) {
-      const flight = plan.find((p) => p.label === f.label)!;
-      const users = [...new Set(flight.entryIds.map((e) => byId.get(e)?.user_id).filter((u): u is string => !!u))];
-      await notifyUsers(users, 'golf_flight', { competitionId: g.id, title: g.name, flight: f.label, teeTime: f.teeTime, startHole: f.startHole, players: f.players });
-    }
-  }
-  return { state: 'built', flights: made };
+  const made = plan.map((f, i) => ({
+    id: crypto.randomUUID(),
+    sort: i,
+    entryIds: f.entryIds,
+    label: f.label,
+    teeTime: f.teeTime,
+    startHole: f.startHole,
+    players: f.entryIds.map((e) => byId.get(e)?.player_name ?? 'Player'),
+  }));
+  // The new flights replace the old ones in one step: nobody opens a golf day with half its flights.
+  await commit(svc, {
+    checks: [{ table: 'competitions', id: g.id, version, touch: true }],
+    event: {
+      entity: 'competitions',
+      entity_id: g.id,
+      type: 'flights_built',
+      actor_id: userId,
+      data: notes(
+        null,
+        input.notify
+          ? made.map((f) => ({ to: f.entryIds.map((e) => byId.get(e)?.user_id), type: 'golf_flight', payload: { competitionId: g.id, title: g.name, flight: f.label, teeTime: f.teeTime, startHole: f.startHole, players: f.players } }))
+          : [],
+      ),
+    },
+    writes: [
+      { op: 'update', table: 'golf_entries', where: { competition_id: g.id }, set: { flight_id: null } },
+      { op: 'delete', table: 'golf_flights', where: { competition_id: g.id } },
+      { op: 'insert', table: 'golf_flights', rows: made.map((f) => ({ id: f.id, competition_id: g.id, label: f.label, tee_time: f.teeTime, start_hole: f.startHole ?? 1, sort: f.sort })) },
+      ...made.map((f) => ({ op: 'update' as const, table: 'golf_entries', where: { id: f.entryIds }, set: { flight_id: f.id } })),
+    ],
+  });
+  return { state: 'built', flights: made.map(({ id, label, teeTime, startHole, players }) => ({ id, label, teeTime, startHole, players })) };
+  });
 }
 
 // --- Scoring (G4) -----------------------------------------------------------------------------------
@@ -360,7 +370,12 @@ export async function claimScorer(svc: SupabaseClient, userId: string, raw: unkn
   const mine = (await entriesOf(svc, g.id)).find((e) => e.flight_id === flight.id && e.user_id === userId && e.status === 'confirmed');
   if (!mine && g.organiser_id !== userId) throw new ActionError(403, 'Only a player in this flight can keep its card.');
   if (flight.scorer_entry_id && flight.scorer_entry_id !== mine?.id && g.organiser_id !== userId) throw new ActionError(409, 'Someone in your flight is already keeping the card.');
-  if (mine) await svc.from('golf_flights').update({ scorer_entry_id: mine.id }).eq('id', flight.id);
+  if (mine && flight.scorer_entry_id !== mine.id) {
+    // Two players reaching for the card: the first has it.
+    await commit(svc, { writes: [{ op: 'update', table: 'golf_flights', where: { id: flight.id, scorer_entry_id: flight.scorer_entry_id ?? null }, set: { scorer_entry_id: mine.id }, expect: 1 }] }).catch((err) => {
+      throw err instanceof StaleError ? new ActionError(409, 'Someone in your flight is already keeping the card.') : err;
+    });
+  }
   return { state: 'scorer', flightId: flight.id };
 }
 
@@ -391,13 +406,11 @@ export async function saveGolfScores(svc: SupabaseClient, userId: string, raw: u
     if (!allowed) throw new ActionError(403, scorer ? 'Your flight\'s scorer keeps the card.' : 'You can only enter your own score until someone keeps the flight\'s card.');
   }
   const at = (deps.now ?? new Date()).toISOString();
-  for (const sc of input.scores) {
-    const { error } = await svc
-      .from('golf_scores')
-      .upsert({ entry_id: sc.entryId, hole_no: sc.holeNo, strokes: sc.strokes, entered_by: userId, updated_at: at }, { onConflict: 'entry_id,hole_no' });
-    if (error) throw new ActionError(500, 'Could not save the score.');
-  }
-  if (g.status === 'registration') await svc.from('competitions').update({ status: 'live' }).eq('id', g.id);
+  // The same hole twice in one go: the last one stands.
+  const rows = new Map(input.scores.map((sc) => [`${sc.entryId}:${sc.holeNo}`, { entry_id: sc.entryId, hole_no: sc.holeNo, strokes: sc.strokes, entered_by: userId, updated_at: at }]));
+  const { error } = await svc.from('golf_scores').upsert([...rows.values()], { onConflict: 'entry_id,hole_no' });
+  if (error) throw new ActionError(500, 'Could not save the scores.');
+  if (g.status === 'registration') await svc.from('competitions').update({ status: 'live' }).eq('id', g.id).eq('status', 'registration');
   return { state: 'saved', count: input.scores.length };
 }
 
@@ -422,10 +435,13 @@ export async function publishGolfResults(svc: SupabaseClient, userId: string, ra
   requireOrganiser(g, userId);
   if (g.golf_results_published_at) return { state: 'published' };
   const at = (deps.now ?? new Date()).toISOString();
-  await svc.from('competitions').update({ golf_results_published_at: at, status: 'finished' }).eq('id', g.id);
+  if (g.status === 'cancelled') throw new ActionError(409, 'This golf day was cancelled.');
   const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed');
   const users = [...new Set(confirmed.map((e) => e.user_id).filter((u): u is string => !!u))];
-  await notifyUsers(users, 'golf_results', { competitionId: g.id, title: g.name });
+  await commit(svc, {
+    event: { entity: 'competitions', entity_id: g.id, type: 'golf_results', actor_id: userId, data: notes(null, [{ to: users, type: 'golf_results', payload: { competitionId: g.id, title: g.name } }]) },
+    writes: [{ op: 'update', table: 'competitions', where: { id: g.id, golf_results_published_at: null }, set: { golf_results_published_at: at, status: 'finished' }, expect: 1 }],
+  });
   // Complete cards go on each golfer's record (G5). An account that entered several players (a parent, a captain)
   // only gets the round played in the account holder's own name.
   try {

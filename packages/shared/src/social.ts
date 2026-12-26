@@ -15,7 +15,7 @@ export const NOTIFY_LEVELS = ['all', 'important', 'none'] as const;
 export type NotifyLevel = (typeof NOTIFY_LEVELS)[number];
 export const NOTIFY_LABELS: Record<NotifyLevel, string> = { all: 'Every post', important: 'Important posts only', none: 'Muted' };
 
-export const FOLLOW_SUBJECTS = ['creator', 'team', 'competition', 'venue'] as const;
+export const FOLLOW_SUBJECTS = ['creator', 'team', 'competition', 'venue', 'league'] as const;
 export type FollowSubject = (typeof FOLLOW_SUBJECTS)[number];
 
 export const PROFILE_VISIBILITY = ['everyone', 'connections', 'private'] as const;

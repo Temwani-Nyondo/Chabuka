@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 vi.mock('./actions.js', async (importOriginal) => {
@@ -59,7 +59,7 @@ function world() {
   t['team_members']!.set(`${TEAM}:${KID}`, { team_id: TEAM, user_id: KID, role: 'player' });
   t['team_members']!.set(`${TEAM}:${NEWBIE}`, { team_id: TEAM, user_id: NEWBIE, role: 'player' });
   t['matches']!.set(GAME, { id: GAME, title: 'Friday 5s', starts_at: '2027-01-08T16:00:00Z', status: 'open', organiser_id: STRANGER, circle_id: null });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 describe('circle invite links', () => {

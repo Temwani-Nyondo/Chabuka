@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 // WaitApp is faked at the venueCall boundary: the linked tests check that Chabuka sends the right calls and reads
@@ -61,7 +61,7 @@ function world() {
   for (const [uid, name] of [[OWNER, 'Owner'], [STAFF, 'Staff'], [PLAYER, 'Player']] as const) t.profiles!.set(uid, { id: uid, name });
   t.teams!.set(TEAM, { id: TEAM, name: 'Kabwata FC' });
   t.team_members!.set(`${TEAM}:${PLAYER}`, { team_id: TEAM, user_id: PLAYER, role: 'captain' });
-  return { t, client };
+  return { t, client: withRpc(client) };
 }
 
 const deps = { now: NOW };
@@ -132,8 +132,8 @@ describe('golf: tee sheet', () => {
     expect(row).toMatchObject({ players: 3, pay_at_venue_amount: 750, currency: 'ZMW', starts_at: '2026-11-19T06:20:00.000Z', ends_at: '2026-11-19T06:30:00.000Z' });
     const b = (await vb.requestSpace(w.client, STAFF, { venueId: VENUE, spaceId: w.spaceId, date: THU, startTime: '08:20', hours: 1, players: 2 }, deps)) as { made: { id: string }[] };
     await vb.respondSpaceBooking(w.client, OWNER, { venueId: VENUE, bookingId: a.made[0]!.id, decision: 'confirm' }, deps);
-    const second = (await vb.respondSpaceBooking(w.client, OWNER, { venueId: VENUE, bookingId: b.made[0]!.id, decision: 'confirm', mode: 'free_only' }, deps)) as { confirmed: number };
-    expect(second.confirmed).toBe(0);
+    // Pressing Accept never quietly declines somebody: the venue is told it no longer fits.
+    await expect(vb.respondSpaceBooking(w.client, OWNER, { venueId: VENUE, bookingId: b.made[0]!.id, decision: 'confirm', mode: 'free_only' }, deps)).rejects.toThrow(/no longer free/);
     const av = await vb.getAvailability(w.client, VENUE, w.spaceId, THU, deps);
     expect(av.slots.find((s) => s.start === '08:20')!.unitsFree).toBe(1);
   });

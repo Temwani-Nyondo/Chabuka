@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import SportHeader from '../components/ui/SportHeader';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -5,6 +6,7 @@ import { CircleDot, Plus, Trophy } from 'lucide-react';
 import { POOL_FORMAT_LABELS, POOL_FORMATS, POOL_GAME_LABELS, POOL_GAMES, formatMoney, isDrawFormat } from '@chabuka/shared';
 import type { PoolFormat } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import ScoreInput from '../components/ScoreInput';
 import * as api from '../lib/pool';
 import type { MyPool, PoolEventView, PoolMatchView, PoolTableRow } from '../lib/pool';
 import { Badge, Button, ButtonLink, Card, EmptyState, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet } from '../components/ui';
@@ -29,22 +31,47 @@ const STATUS: Record<string, string> = {
   cancelled: 'Cancelled',
 };
 
-/** Frames entry for one match: the two scores, then report. */
-function ReportFrames({ raceTo, onSave, busy }: { raceTo: number; onSave: (a: number, b: number) => void; busy: boolean }) {
-  const [a, setA] = useState('');
-  const [b, setB] = useState('');
-  const na = Number(a);
-  const nb = Number(b);
-  const valid = a !== '' && b !== '' && ((na === raceTo && nb < raceTo) || (nb === raceTo && na < raceTo));
+/** Frames entry for one match: the two scores, then report. A scoreboard's score is only replaced after saying so. */
+function ReportFrames({
+  raceTo,
+  names,
+  current,
+  busy,
+  onSave,
+}: {
+  raceTo: number;
+  names: [string, string];
+  /** The result being corrected. */
+  current?: [number, number];
+  busy: boolean;
+  onSave: (a: number, b: number, over: { replace?: boolean; endBoard?: boolean }) => Promise<unknown>;
+}) {
+  const [a, setA] = useState<number | null>(current?.[0] ?? null);
+  const [b, setB] = useState<number | null>(current?.[1] ?? null);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const valid = a !== null && b !== null && ((a === raceTo && b < raceTo) || (b === raceTo && a < raceTo));
+  const boardDiffers = !!problem?.includes('yours replaces it');
+  const save = (endBoard: boolean) => {
+    if (a === null || b === null) return;
+    setSaving(true);
+    setProblem(null);
+    onSave(a, b, { ...(current ? { replace: true } : {}), ...(endBoard ? { endBoard: true } : {}) })
+      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : 'That did not work.'))
+      .finally(() => setSaving(false));
+  };
+  const off = busy || saving;
   return (
-    <div className="mt-2 flex items-center gap-2">
-      <input className={`${fieldCls} w-16`} inputMode="numeric" value={a} onChange={(e) => setA(e.target.value.replace(/\D/g, ''))} aria-label="Frames, first player" />
-      <span className="text-muted">-</span>
-      <input className={`${fieldCls} w-16`} inputMode="numeric" value={b} onChange={(e) => setB(e.target.value.replace(/\D/g, ''))} aria-label="Frames, second player" />
-      <Button size="sm" variant="primary" disabled={busy || !valid} onClick={() => onSave(na, nb)}>
-        Report
+    <div className="mt-2 flex flex-col gap-2">
+      <div className="grid grid-cols-2 gap-2">
+        <ScoreInput name={names[0]} unit="frames" max={raceTo} value={a} onChange={setA} disabled={off} />
+        <ScoreInput name={names[1]} unit="frames" max={raceTo} value={b} onChange={setB} disabled={off} />
+      </div>
+      <p className="m-0 text-center text-[12px] text-muted">Race to {raceTo}: one side has exactly {raceTo}.</p>
+      <ErrorNote>{problem}</ErrorNote>
+      <Button size="sm" variant="primary" disabled={off || !valid || (!!current && a === current[0] && b === current[1])} onClick={() => save(boardDiffers)}>
+        {saving ? 'Saving…' : boardDiffers ? `Use ${a}-${b} and close the scoreboard` : current && valid ? `Change ${current[0]}-${current[1]} to ${a}-${b}` : 'Report the result'}
       </Button>
-      <span className="text-[12px] text-muted">race to {raceTo}</span>
     </div>
   );
 }
@@ -64,6 +91,7 @@ export function PoolHomePage() {
     api.fetchRankings(token).then((r) => setRanks(r.players)).catch(() => setRanks([]));
   }, [token]);
   useEffect(load, [load]);
+  useDataChanged(load);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -118,9 +146,13 @@ export function PoolHomePage() {
                   </div>
                 ) : null}
                 {c.status === 'scheduled' || (c.status === 'disputed') ? (
-                  <ReportFrames raceTo={c.raceTo} busy={busy} onSave={(mineF, theirsF) => void run(() => api.reportFrames(token, c.id, c.iAmA ? mineF : theirsF, c.iAmA ? theirsF : mineF))} />
+                  <ReportFrames
+                    raceTo={c.raceTo}
+                    names={['You', c.opponent]}
+                    busy={busy}
+                    onSave={(mineF, theirsF, over) => api.reportFrames(token, c.id, c.iAmA ? mineF : theirsF, c.iAmA ? theirsF : mineF, over).then(load)}
+                  />
                 ) : null}
-                {c.status === 'scheduled' ? <p className="mt-1 text-[12px] text-muted">Enter your frames first, then theirs.</p> : null}
                 {c.toConfirm ? (
                   <div className="mt-2 flex items-center gap-2">
                     <span className="text-[13px]">They reported {mineScore}-{theirs} to you{mineScore > theirs ? '' : ' (them)'}.</span>
@@ -335,6 +367,7 @@ export function PoolEventPage() {
     api.fetchPoolEvent(token, id).then(setV).catch((e: Error) => setError(e.message));
   }, [token, id]);
   useEffect(load, [load]);
+  useDataChanged(load);
   useEffect(() => {
     if (profile?.name && !player) setPlayer(profile.name);
   }, [profile?.name, player]);
@@ -351,6 +384,8 @@ export function PoolEventPage() {
       setBusy(false);
     }
   };
+
+  const [correcting, setCorrecting] = useState<string | null>(null);
 
   if (!v) return <div className="mx-auto max-w-2xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <p className="text-muted">Loading…</p>}</div>;
   const s = v.settings;
@@ -372,7 +407,28 @@ export function PoolEventPage() {
         <span className="text-muted">{m.status === 'finished' || m.status === 'awaiting_confirmation' ? `${m.framesA}-${m.framesB}` : ''} {m.status !== 'scheduled' && m.status !== 'finished' ? `· ${STATUS[m.status] ?? m.status}` : ''}</span>
       </div>
       {(v.organiser || m.mine) && m.a !== 'To be decided' && m.b !== 'To be decided' && ['scheduled', 'disputed', 'awaiting_confirmation'].includes(m.status) && !(m.status === 'awaiting_confirmation' && !v.organiser) ? (
-        <ReportFrames raceTo={s.raceTo} busy={busy} onSave={(a, b) => void run(() => api.reportFrames(token, m.id, a, b))} />
+        <ReportFrames raceTo={s.raceTo} names={[m.a, m.b]} busy={busy} onSave={(a, b, over) => api.reportFrames(token, m.id, a, b, over).then(load)} />
+      ) : null}
+      {v.organiser && m.status === 'finished' && m.a !== 'To be decided' && m.b !== 'To be decided' ? (
+        correcting === m.id ? (
+          <>
+            <ReportFrames
+              raceTo={s.raceTo}
+              names={[m.a, m.b]}
+              current={[m.framesA, m.framesB]}
+              busy={busy}
+              onSave={(a, b, over) =>
+                api.reportFrames(token, m.id, a, b, over).then(() => {
+                  setCorrecting(null);
+                  load();
+                })
+              }
+            />
+            <Button size="sm" variant="ghost" onClick={() => setCorrecting(null)}>Keep it as it is</Button>
+          </>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => setCorrecting(m.id)}>Correct result</Button>
+        )
       ) : null}
       {m.status === 'awaiting_confirmation' && m.mine && !m.reportedByMe ? (
         <div className="mt-2 flex gap-2">

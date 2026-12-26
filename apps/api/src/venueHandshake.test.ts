@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { decryptToken, encryptToken, signState } from './waitapp.js';
 
@@ -51,7 +51,7 @@ function world(opts: { status?: string; spaces?: number; linked?: boolean } = {}
     },
     auth: { admin: { getUserById: async () => ({ data: { user: { email: 'owner@example.com' } } }) } },
   };
-  return { client: client as never, t };
+  return { client: withRpc(client) as never, t };
 }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });

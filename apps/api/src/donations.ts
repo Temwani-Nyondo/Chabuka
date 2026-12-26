@@ -26,7 +26,7 @@ export async function openDonations(svc: SupabaseClient, userId: string, raw: un
     .parse(raw);
   const { data } = await svc
     .from('competitions')
-    .select('id,name,kind,status,organiser_id,season_id,org_id,starts_on,area,location,visibility,banner_url,cause_name,donation_sale_id')
+    .select('id,name,kind,status,organiser_id,season_id,org_id,league_id,starts_on,area,location,visibility,banner_url,cause_name,donation_sale_id')
     .eq('id', input.competitionId)
     .maybeSingle();
   const c = data as {

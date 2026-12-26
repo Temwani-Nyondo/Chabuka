@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 vi.mock('./actions.js', async (importOriginal) => {
@@ -34,7 +34,7 @@ function world() {
   t['competitions']!.set(COMP, { id: COMP, name: 'East U12', kind: 'league', organiser_id: id(13), season_id: SEASON, team_entry_fee: 100, waitapp_event_id: 'ev-team', waitapp_checkout_url: 'https://waitapp.online/checkout/event/ev-team', starts_on: '2027-02-01', area: 'East' });
   t['competition_entries']!.set(`${COMP}:${TEAM}`, { competition_id: COMP, team_id: TEAM, status: 'approved', fee_status: 'due', ticket_ids: [] });
   t['team_members']!.set(`${TEAM}:${CAPTAIN}`, { team_id: TEAM, user_id: CAPTAIN, role: 'captain' });
-  return { t, svc: client as never };
+  return { t, svc: withRpc(client) as never };
 }
 
 describe('season registration fees', () => {

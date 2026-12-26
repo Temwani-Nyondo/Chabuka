@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { reduceScoreboard, rulesFor, timeoutLengthMs, validateScoreboardEvent } from '@chabuka/shared';
+import { BOARD_CONTINUE_MS, reduceScoreboard, rulesFor, timeoutLengthMs, validateScoreboardEvent } from '@chabuka/shared';
 import type { PeriodsConfig, PeriodsState, RosterPlayer, ScoreSide, ScoreboardEventInput, ScoreboardEventRecord } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { Lineups, ScoreFace, Timeline, playerLabel } from '../components/scoreboard/ScoreFace';
@@ -10,9 +10,11 @@ import {
   addPlayerCall,
   appointOfficialCall,
   appointTimekeeperCall,
+  continueCall,
   COURT_PREFIX,
   fetchControlBoard,
   finishCall,
+  lastTouched,
   movePlayerCall,
   postEventsCall,
   scoreboardUrl,
@@ -131,6 +133,10 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
           setPending((q) => q.filter((e) => !done.has(e.clientId)));
           pendingRef.current = pendingRef.current.filter((e) => !done.has(e.clientId));
           if (result.error) setNotice(result.error.message);
+          else if (result.late) {
+            const r = result.late.result;
+            setNotice(`This game ${r ? `already has its result (${r.home}-${r.away})` : 'is already settled'}. Your last taps are kept in its history but don’t change it. The host has been told if they would.`);
+          }
         } catch (err) {
           if (err instanceof ScoreboardApiError && err.status > 0 && err.status < 500) {
             // Refused for good (not the official any more, game over...): drop the batch and say why.
@@ -175,8 +181,12 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
     [bundle, roster, records],
   );
   // The screen ticks while the clock runs, and during a timeout (its countdown).
-  const running = state?.kind === 'periods' && (state.status === 'live' || !!(state as PeriodsState).timeout);
-  const now = useServerNow(offset, running);
+  // What the server last said about this scoreboard; a tap still on its way means someone is scoring right now.
+  const care = bundle && (bundle.board.care === 'closed' || pending.length === 0) ? bundle.board.care : 'open';
+  const running = care === 'open' && state?.kind === 'periods' && (state.status === 'live' || !!(state as PeriodsState).timeout);
+  const ticking = useServerNow(offset, running);
+  // Nobody is tending it: the clock shows the time of the last tap, not the hours since.
+  const now = care !== 'open' && bundle?.board.lastEventAt ? Math.min(ticking, new Date(bundle.board.lastEventAt).getTime()) : ticking;
 
   if (!user && !court) return null;
   if (loadError && !bundle) {
@@ -495,7 +505,7 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
   };
 
   const controls = () => {
-    if (!isOfficial) return null;
+    if (!isOfficial || care !== 'open') return null;
     if (state.kind === 'frames') {
       if (state.status === 'ended') return null;
       if (state.status === 'setup') {
@@ -566,6 +576,7 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
   };
 
   const clockControls = () => {
+    if (care !== 'open') return null;
     if (!canClock) {
       return <p className="hint">The timekeeper or the scorekeeper runs the clock. You can follow it here.</p>;
     }
@@ -599,7 +610,10 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
       <ScoreFace board={board} state={state} now={now} />
       {notice ? <p className="error" role="alert">{notice}</p> : null}
 
-      {!court && user && state.status === 'setup' && pending.length === 0 ? (
+      {care === 'closed' ? <SettledPanel bundle={bundle} /> : null}
+      {care === 'quiet' || care === 'stopped' ? <LeftPanel bundle={bundle} court={!!court} busy={busy} onContinue={() => token && id && run(() => continueCall(token, id))} /> : null}
+
+      {!court && user && care === 'open' && state.status === 'setup' && pending.length === 0 ? (
         <SetupPanel
           key={bundle.roster.map((p) => `${p.id}${p.side}${p.starter ? 1 : 0}`).join('|')}
           bundle={bundle}
@@ -610,7 +624,7 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
         />
       ) : null}
 
-      {!isOfficial && state.status !== 'setup' ? (
+      {!isOfficial && care === 'open' && state.status !== 'setup' ? (
         <p className="hint">
           {board.officialName ? `${board.officialName} is running the scoreboard.` : 'No scorekeeper has been appointed.'}
           {bundle.canManage ? ' You can appoint someone else from the setup panel before kickoff, or watch below.' : ''}
@@ -638,10 +652,10 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
           {!isOfficial && bundle.isTimekeeper ? (
             <p className="hint">You are the timekeeper. {board.officialName ? `${board.officialName} keeps the score.` : 'No scorekeeper yet.'}</p>
           ) : null}
-          {picker ? renderPicker() : controls()}
-          {isOfficial ? (
+          {picker && care === 'open' ? renderPicker() : controls()}
+          {isOfficial && (care === 'open' || (care === 'closed' && canReopen(board))) ? (
             <div className="actions-row">
-              <button className="btn btn-ghost" type="button" disabled={busy || records.length === 0} onClick={undo}>Undo last</button>
+              <button className="btn btn-ghost" type="button" disabled={busy || records.length === 0} onClick={undo}>{care === 'closed' ? 'Undo the last tap and reopen' : 'Undo last'}</button>
             </div>
           ) : null}
         </>
@@ -661,10 +675,9 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
         />
       ) : null}
 
-      {state.status === 'ended' && !board.resultPosted && (isOfficial || bundle.canManage) ? (
-        <ResultPanel bundle={bundle} busy={busy} onConfirm={(mvp) => token && id && run(() => finishCall(token, id, mvp))} />
+      {state.status === 'ended' && care !== 'closed' && !board.resultPosted && pending.length === 0 && (isOfficial || bundle.canManage) ? (
+        <ResultPanel bundle={bundle} busy={busy} onConfirm={(opts) => token && id && run(() => finishCall(token, id, opts))} />
       ) : null}
-      {board.resultPosted ? <p className="hint">Result recorded. Undo the last event to reopen the game.</p> : null}
 
       <div className="actions-row">
         <Link className="btn btn-ghost" to={`/s/${board.shareCode}`}>Open public view</Link>
@@ -759,8 +772,83 @@ function RulesPanel({ token, target }: { token: string | undefined; target: { ty
   );
 }
 
-function ResultPanel({ bundle, busy, onConfirm }: { bundle: ControlBundle; busy: boolean; onConfirm: (mvp?: string) => void }) {
+/** Where this game's result is entered by hand. */
+function resultLink(b: ControlBundle): string | null {
+  if (b.matchId) return `/games/${b.matchId}?result=1`;
+  if (b.fixtureId && b.competitionId) return `/competitions/${b.competitionId}?tab=fixtures&result=${b.fixtureId}`;
+  return null;
+}
+
+/** A result this scoreboard gave can be reopened by undoing its last tap, for as long as the game could still be carried on. */
+const canReopen = (board: ControlBundle['board']) =>
+  board.closedReason === 'result' && !!board.lastEventAt && board.serverNow - new Date(board.lastEventAt).getTime() < BOARD_CONTINUE_MS;
+
+const WHY_CLOSED: Record<string, string> = {
+  result: 'The result came from this scoreboard.',
+  manual_result: 'The result was entered by hand.',
+  awarded: 'The organiser awarded this game.',
+  cancelled: 'This game was called off.',
+  postponed: 'This game was postponed.',
+  no_result: 'This game was closed without a result.',
+};
+
+function SettledPanel({ bundle }: { bundle: ControlBundle }) {
+  const { board } = bundle;
+  const r = board.result;
+  const link = resultLink(bundle);
+  return (
+    <div className="card sb-panel" role="status">
+      <strong>{r ? `Final score: ${board.homeName} ${r.home} - ${r.away} ${board.awayName}` : 'This scoreboard is closed'}</strong>
+      <p className="muted">
+        {WHY_CLOSED[board.closedReason ?? ''] ?? 'This game is settled.'}
+        {r && !r.confirmed ? ' Nobody has confirmed it yet.' : ''}
+      </p>
+      {link && bundle.canManage && (r || board.closedReason === 'no_result') ? (
+        <Link className="btn btn-ghost" to={link}>
+          {r ? 'Correct or confirm it' : 'Add a score'}
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
+/** Nobody has scored for hours: someone says what happened before anything else counts. */
+function LeftPanel({ bundle, court, busy, onContinue }: { bundle: ControlBundle; court: boolean; busy: boolean; onContinue: () => void }) {
+  const { board } = bundle;
+  const link = resultLink(bundle);
+  const quiet = board.care === 'quiet';
+  return (
+    <div className="card sb-panel" role="status">
+      <strong>
+        The scoreboard stopped at {board.homeScore}-{board.awayScore}
+      </strong>
+      <p className="muted">
+        {board.lastEventAt ? `Last scored ${lastTouched(board.lastEventAt)}. ` : ''}
+        {quiet ? 'If you are still playing, continue. If not, enter the result.' : 'That is too long ago to carry on. Enter the result instead.'}
+        {court ? ' Ask the organiser to do this.' : ''}
+      </p>
+      {!court && (bundle.canManage || bundle.isOfficial) ? (
+        <div className="actions-row">
+          {link ? (
+            <Link className="btn btn-primary" to={link}>
+              Enter the result
+            </Link>
+          ) : null}
+          {quiet && board.status !== 'ended' ? (
+            <button className="btn" type="button" disabled={busy} onClick={onContinue}>
+              Continue this game
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ResultPanel({ bundle, busy, onConfirm }: { bundle: ControlBundle; busy: boolean; onConfirm: (opts: { mvpPlayerId?: string; winnerSide?: ScoreSide }) => void }) {
   const [mvp, setMvp] = useState('');
+  const [winner, setWinner] = useState<ScoreSide | null>(null);
+  const needsWinner = bundle.knockout && bundle.board.homeScore === bundle.board.awayScore;
   return (
     <div className="card sb-panel">
       <strong>Confirm the result</strong>
@@ -778,7 +866,26 @@ function ResultPanel({ bundle, busy, onConfirm }: { bundle: ControlBundle; busy:
           </select>
         </label>
       ) : null}
-      <button className="btn btn-primary" type="button" disabled={busy} onClick={() => onConfirm(mvp || undefined)}>
+      {needsWinner ? (
+        <div className="field">
+          Level after full time: who won on penalties?
+          <Segmented<ScoreSide | ''>
+            label="Penalty winner"
+            value={winner ?? ''}
+            onChange={(v) => setWinner(v || null)}
+            options={[
+              { value: 'home', label: bundle.board.homeName },
+              { value: 'away', label: bundle.board.awayName },
+            ]}
+          />
+        </div>
+      ) : null}
+      <button
+        className="btn btn-primary"
+        type="button"
+        disabled={busy || (needsWinner && !winner)}
+        onClick={() => onConfirm({ ...(mvp ? { mvpPlayerId: mvp } : {}), ...(needsWinner && winner ? { winnerSide: winner } : {}) })}
+      >
         Confirm result
       </button>
     </div>

@@ -31,6 +31,10 @@ export default function ChallengeCard({
   const myOpponentTeamId = listing.myCaptainTeamIds.find((id) => id !== challenge.team_id) ?? null;
   const canRespond =
     challenge.status === 'open' && !isMine && myOpponentTeamId !== null;
+  // Only a team this was sent to can turn it down; an open challenge is simply left alone.
+  const sentTo = challenge.opponent_team_id ?? challenge.target_team_id;
+  const canDecline = canRespond && !!sentTo && listing.myCaptainTeamIds.includes(sentTo);
+  const canCallOff = challenge.status === 'open' && listing.myCaptainTeamIds.includes(challenge.team_id);
   const canAcceptProposal =
     challenge.status === 'reschedule_proposed' &&
     listing.myCaptainTeamIds.includes(challenge.team_id);
@@ -71,6 +75,7 @@ export default function ChallengeCard({
           {opponent?.name ?? 'An opponent'} proposed {when(challenge.proposed_starts_at)}
         </p>
       ) : null}
+      {challenge.target_team_id ? <p className="hint">The pitch is booked for this time.</p> : null}
       {isMine ? <p className="hint">Your team posted this.</p> : null}
       {error ? <p className="error">{error}</p> : null}
       {canRespond ? (
@@ -92,16 +97,20 @@ export default function ChallengeCard({
           >
             {busy === 'accept' ? 'Accepting…' : CTA_LABELS['accept_challenge']}
           </button>
-          <button
-            className="btn"
-            type="button"
-            disabled={busy !== null}
-            onClick={() => {
-              void act(() => declineChallengeAction(challenge.id, token), 'decline');
-            }}
-          >
-            {CTA_LABELS['decline_challenge']}
-          </button>
+          {canDecline ? (
+            <button
+              className="btn"
+              type="button"
+              disabled={busy !== null}
+              onClick={() => {
+                void act(() => declineChallengeAction(challenge.id, token), 'decline');
+              }}
+            >
+              {CTA_LABELS['decline_challenge']}
+            </button>
+          ) : null}
+          {challenge.target_team_id ? null : (
+          <>
           <input
             className="input"
             type="datetime-local"
@@ -129,6 +138,15 @@ export default function ChallengeCard({
             }}
           >
             {CTA_LABELS['propose_time']}
+          </button>
+          </>
+          )}
+        </div>
+      ) : null}
+      {canCallOff ? (
+        <div className="actions-row">
+          <button className="btn btn-ghost" type="button" disabled={busy !== null} onClick={() => void act(() => declineChallengeAction(challenge.id, token), 'decline')}>
+            {busy === 'decline' ? 'Calling off…' : 'Call off this challenge'}
           </button>
         </div>
       ) : null}

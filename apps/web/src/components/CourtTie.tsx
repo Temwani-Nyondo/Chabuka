@@ -1,20 +1,18 @@
 import { useState } from 'react';
 import type { TieView } from '@chabuka/shared';
+import { ScoreEntry } from './TiePanel';
 import { ScoreboardApiError, courtTieGameCall } from '../lib/scoreboard';
 
 // A team match played as individual games, scored at the court: type each game's score as it ends. The last game
 // finishes the match. No account; the court code is the key.
 export default function CourtTie({ token, tie, onChanged }: { token: string; tie: TieView; onChanged: () => void }) {
-  const [scores, setScores] = useState<Record<number, { h: string; a: string }>>({});
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const save = async (gameNo: number) => {
-    const s = scores[gameNo];
-    if (!s) return;
+  const save = async (gameNo: number, homeScore: number, awayScore: number) => {
     setBusy(gameNo);
     setError(null);
     try {
-      await courtTieGameCall(token, { gameNo, homeScore: Number(s.h), awayScore: Number(s.a) });
+      await courtTieGameCall(token, { gameNo, homeScore, awayScore });
       onChanged();
     } catch (e) {
       setError(e instanceof ScoreboardApiError ? e.message : 'Could not save that game.');
@@ -32,12 +30,7 @@ export default function CourtTie({ token, tie, onChanged }: { token: string; tie
           {g.status === 'finished' ? (
             <span>{g.homeScore} - {g.awayScore}</span>
           ) : (
-            <div className="flex items-center gap-2">
-              <input className="input w-16" type="number" min={0} max={25} inputMode="numeric" aria-label={`${tie.homeName} score`} value={scores[g.gameNo]?.h ?? ''} onChange={(e) => setScores((x) => ({ ...x, [g.gameNo]: { h: e.target.value, a: x[g.gameNo]?.a ?? '' } }))} />
-              <span>-</span>
-              <input className="input w-16" type="number" min={0} max={25} inputMode="numeric" aria-label={`${tie.awayName} score`} value={scores[g.gameNo]?.a ?? ''} onChange={(e) => setScores((x) => ({ ...x, [g.gameNo]: { h: x[g.gameNo]?.h ?? '', a: e.target.value } }))} />
-              <button className="btn btn-primary" type="button" disabled={busy !== null || !scores[g.gameNo]?.h || !scores[g.gameNo]?.a} onClick={() => void save(g.gameNo)}>Save game</button>
-            </div>
+            <ScoreEntry raceTo={g.raceTo} names={[tie.homeName, tie.awayName]} busy={busy !== null} onSave={(h, a) => void save(g.gameNo, h, a)} />
           )}
         </div>
       ))}

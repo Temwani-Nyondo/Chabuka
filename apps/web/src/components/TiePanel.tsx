@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { TieGameView, TieView } from '@chabuka/shared';
+import ScoreInput from './ScoreInput';
 import { Card } from './ui';
 import { fetchTie, recordTieGame, saveTieLineup } from '../lib/ties';
 
@@ -9,6 +10,7 @@ export default function TiePanel({ token, fixtureId, onChanged }: { token: strin
   const [tie, setTie] = useState<TieView | null | undefined>(undefined);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [correcting, setCorrecting] = useState<number | null>(null);
   const load = useCallback(() => {
     fetchTie(token, fixtureId).then(setTie).catch(() => setTie(null));
   }, [token, fixtureId]);
@@ -68,7 +70,22 @@ export default function TiePanel({ token, fixtureId, onChanged }: { token: strin
               <span className="font-black tabular-nums">{g.status === 'finished' ? `${g.homeScore}-${g.awayScore}` : 'v'}</span>
               <span className="text-right">{picker(g, 'away')}</span>
             </div>
-            {tie.canScore && g.status !== 'finished' && !tie.finished ? <ScoreEntry busy={busy} onSave={(h, a) => void run(() => recordTieGame(token, fixtureId, g.gameNo, h, a))} /> : null}
+            {tie.canScore && g.status !== 'finished' && !tie.finished ? <ScoreEntry raceTo={g.raceTo} names={[tie.homeName, tie.awayName]} busy={busy} onSave={(h, a) => void run(() => recordTieGame(token, fixtureId, g.gameNo, h, a))} /> : null}
+            {tie.canCorrect && g.status === 'finished' ? (
+              correcting === g.gameNo ? (
+                <ScoreEntry
+                  raceTo={g.raceTo}
+                  names={[tie.homeName, tie.awayName]}
+                  current={[g.homeScore ?? 0, g.awayScore ?? 0]}
+                  busy={busy}
+                  onSave={(h, a) => void run(() => recordTieGame(token, fixtureId, g.gameNo, h, a)).then(() => setCorrecting(null))}
+                />
+              ) : (
+                <button type="button" className="cursor-pointer justify-self-start border-0 bg-transparent p-0 text-[13px] text-muted underline" onClick={() => setCorrecting(g.gameNo)}>
+                  Correct this game
+                </button>
+              )
+            ) : null}
           </li>
         ))}
       </ol>
@@ -77,15 +94,21 @@ export default function TiePanel({ token, fixtureId, onChanged }: { token: strin
   );
 }
 
-function ScoreEntry({ busy, onSave }: { busy: boolean; onSave: (h: number, a: number) => void }) {
-  const [h, setH] = useState('');
-  const [a, setA] = useState('');
+/** One game's score: typed or stepped, never past the race. */
+export function ScoreEntry({ raceTo, names, current, busy, onSave }: { raceTo: number; names: [string, string]; current?: [number, number]; busy: boolean; onSave: (h: number, a: number) => void }) {
+  const [h, setH] = useState<number | null>(current?.[0] ?? null);
+  const [a, setA] = useState<number | null>(current?.[1] ?? null);
+  const valid = h !== null && a !== null && ((h === raceTo && a < raceTo) || (a === raceTo && h < raceTo));
+  const same = !!current && h === current[0] && a === current[1];
   return (
-    <div className="flex items-center gap-2">
-      <input className="input w-16" inputMode="numeric" aria-label="Home frames" value={h} onChange={(e) => setH(e.target.value.replace(/\D/g, ''))} />
-      <span>-</span>
-      <input className="input w-16" inputMode="numeric" aria-label="Away frames" value={a} onChange={(e) => setA(e.target.value.replace(/\D/g, ''))} />
-      <button type="button" className="btn btn-primary" disabled={busy || h === '' || a === ''} onClick={() => onSave(Number(h), Number(a))}>Save game</button>
+    <div className="grid gap-2">
+      <div className="grid grid-cols-2 gap-2">
+        <ScoreInput name={names[0]} unit="frames" max={raceTo} value={h} onChange={setH} disabled={busy} />
+        <ScoreInput name={names[1]} unit="frames" max={raceTo} value={a} onChange={setA} disabled={busy} />
+      </div>
+      <button type="button" className="btn btn-primary" disabled={busy || !valid || same} onClick={() => onSave(h!, a!)}>
+        {current && valid && !same ? `Change ${current[0]}-${current[1]} to ${h}-${a}` : 'Save game'}
+      </button>
     </div>
   );
 }

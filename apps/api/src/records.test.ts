@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 
 const sent: { ids: string[]; type: string; payload: Record<string, unknown> }[] = [];
@@ -56,7 +56,7 @@ function world() {
   t.team_members!.set(`${A}:${P1}`, { team_id: A, user_id: P1, role: 'captain' });
   t.team_members!.set(`${A}:${P2}`, { team_id: A, user_id: P2, role: 'player' });
   t.team_members!.set(`${B}:${P3}`, { team_id: B, user_id: P3, role: 'captain' });
-  return { t, client };
+  return { t, client: withRpc(client) };
 }
 
 function challengeGame(w: ReturnType<typeof world>, n: number, home: string, away: string, hs: number, as: number, players: string[]) {

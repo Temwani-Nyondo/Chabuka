@@ -1,3 +1,4 @@
+import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CalendarRange, Plus } from 'lucide-react';
@@ -198,6 +199,7 @@ export function SeasonPage() {
     api.fetchSeason(token, id).then(setV).catch((e: Error) => setError(e.message));
   }, [token, id]);
   useEffect(load, [load]);
+  useDataChanged(load);
   useEffect(() => {
     fetchSports().then(setSports).catch(() => setSports([]));
   }, []);

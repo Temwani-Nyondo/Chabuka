@@ -1,3 +1,4 @@
+import { leagueRole } from './competitions.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError, notifyUsers } from './actions.js';
@@ -123,7 +124,7 @@ export async function seasonPayLink(svc: SupabaseClient, userId: string, raw: un
 
 // --- team entry fees ----------------------------------------------------------------------------------------------
 async function competitionForFee(svc: SupabaseClient, competitionId: string) {
-  const { data } = await svc.from('competitions').select('id,name,kind,organiser_id,season_id,org_id,starts_on,area,team_entry_fee,waitapp_event_id,waitapp_checkout_url').eq('id', competitionId).maybeSingle();
+  const { data } = await svc.from('competitions').select('id,name,kind,organiser_id,season_id,org_id,league_id,starts_on,area,team_entry_fee,waitapp_event_id,waitapp_checkout_url').eq('id', competitionId).maybeSingle();
   const c = data as {
     id: string; name: string; kind: string; organiser_id: string; season_id: string | null; starts_on: string; area: string | null;
     team_entry_fee: number | string; waitapp_event_id: string | null; waitapp_checkout_url: string | null;
@@ -133,8 +134,9 @@ async function competitionForFee(svc: SupabaseClient, competitionId: string) {
   return c;
 }
 
-export async function requireCompetitionAdmin(svc: SupabaseClient, c: { organiser_id: string; season_id: string | null; org_id?: string | null }, userId: string) {
+export async function requireCompetitionAdmin(svc: SupabaseClient, c: { organiser_id: string; season_id: string | null; org_id?: string | null; league_id?: string | null }, userId: string) {
   if (c.organiser_id === userId) return;
+  if ((await leagueRole(svc, c.league_id, userId)) === 'organiser') return;
   if (c.org_id) {
     const { data } = await svc.from('org_staff').select('role').eq('org_id', c.org_id).eq('user_id', userId).maybeSingle();
     const role = (data as { role?: string } | null)?.role;

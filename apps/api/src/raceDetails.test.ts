@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { myRaceDetails } from './races.js';
 
@@ -16,7 +16,7 @@ function world() {
   t['race_entries']!.set('e3', { id: 'e3', user_id: OTHER, created_at: '2026-12-01T08:00:00Z', club: 'Not mine', tshirt: 'S' });
   t['race_entry_private']!.set('e2', { entry_id: 'e2', phone: '0977000001', emergency_name: 'Chanda', emergency_phone: '0977000002' });
   t['race_entry_private']!.set('e3', { entry_id: 'e3', phone: '0966999999', emergency_name: 'Stranger', emergency_phone: '0966999998' });
-  return { svc: client as never };
+  return { svc: withRpc(client) as never };
 }
 
 describe('my race details', () => {

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeQuery } from './testing.js';
+import { FakeQuery, withRpc } from './testing.js';
 import type { Row } from './testing.js';
 import { encryptToken, handleWebhook } from './waitapp.js';
 import { bookSpace, getVenueAvailability, getVenueSpaces, listMySpaceBookings, setVenueCalendarLink } from './spaces.js';
@@ -47,7 +47,7 @@ function world(opts: { linked?: boolean; approved?: boolean; waitappLink?: boole
       throw new Error(`unexpected table ${table}`);
     },
   };
-  return { client: client as never, t };
+  return { client: withRpc(client) as never, t };
 }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
