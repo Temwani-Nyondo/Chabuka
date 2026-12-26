@@ -325,3 +325,12 @@ describe('organiser adds teams', () => {
     expect(out.fixtures).toBe(1);
   });
 });
+
+describe('scores for games still to come', () => {
+  it('refuses a score before the game, from a captain or the organiser', async () => {
+    const { t, client, fixtures } = await liveLeague(2);
+    const f = fixtures()[0]!;
+    t.fixtures!.set(String(f['id']), { ...f, starts_at: new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString() });
+    await expect(reportResult(client, ORG, { fixtureId: String(f['id']), homeScore: 1, awayScore: 0 })).rejects.toThrow(/not been played yet/);
+  });
+});

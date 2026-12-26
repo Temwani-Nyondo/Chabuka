@@ -13,7 +13,7 @@ const POLL = id(30);
 const NOW = new Date('2026-11-26T10:00:00Z');
 
 function world() {
-  const names = ['profiles', 'guardianships', 'guardian_invites', 'consent_events', 'child_passes', 'platform_admins', 'team_members', 'teams', 'polls', 'poll_responses', 'match_participants', 'matches', 'fixtures', 'announcements'];
+  const names = ['profiles', 'guardianships', 'guardian_invites', 'consent_events', 'child_passes', 'platform_admins', 'team_members', 'teams', 'polls', 'poll_responses', 'match_participants', 'matches', 'fixtures', 'announcements', 'challenges', 'availability_responses', 'competitions', 'sports', 'scoreboards'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = {
     guardianships: (x) => `${String(x['guardian_id'])}:${String(x['child_id'])}`,
@@ -21,6 +21,7 @@ function world() {
     team_members: (x) => `${String(x['team_id'])}:${String(x['user_id'])}`,
     poll_responses: (x) => `${String(x['poll_id'])}:${String(x['user_id'])}`,
     guardian_invites: (x) => String(x['code']),
+    availability_responses: (x) => `${String(x['subject_type'])}:${String(x['subject_id'])}:${String(x['user_id'])}`,
   };
   let n = 100;
   const created: string[] = [];
@@ -167,3 +168,33 @@ describe('managing a child', () => {
   });
 });
 void ADMIN;
+
+describe('answering for a child', () => {
+  const FIXTURE = id(40);
+  const COMP = id(41);
+  function squad() {
+    const w = world();
+    const soon = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString();
+    w.t['profiles']!.set(CHILD, { id: CHILD, name: 'Thandi Banda', account_kind: 'child' });
+    w.t['guardianships']!.set(`${PARENT}:${CHILD}`, { guardian_id: PARENT, child_id: CHILD, is_primary: true });
+    w.t['teams']!.set(TEAM, { id: TEAM, name: 'Under 12s' });
+    w.t['team_members']!.set(`${TEAM}:${CHILD}`, { team_id: TEAM, user_id: CHILD, role: 'player' });
+    w.t['competitions']!.set(COMP, { id: COMP, name: 'Cup', sport_id: id(42), organiser_id: ADMIN });
+    w.t['fixtures']!.set(FIXTURE, { id: FIXTURE, competition_id: COMP, home_team_id: TEAM, away_team_id: id(43), starts_at: soon, status: 'scheduled' });
+    return w;
+  }
+
+  it('lists the game that has no answer, and records the parent\'s answer as the child\'s', async () => {
+    const w = squad();
+    expect(await g.availabilityAsks(w.svc, CHILD)).toMatchObject([{ type: 'fixture', id: FIXTURE, team: 'Under 12s', answer: null }]);
+    await g.answerForChild(w.svc, PARENT, { childId: CHILD, subjectType: 'fixture', subjectId: FIXTURE, status: 'in' });
+    expect(w.t['availability_responses']!.get(`fixture:${FIXTURE}:${CHILD}`)).toMatchObject({ user_id: CHILD, status: 'in' });
+    expect((await g.availabilityAsks(w.svc, CHILD))[0]!.answer).toBe('in');
+  });
+
+  it('refuses anyone who is not their guardian', async () => {
+    const w = squad();
+    await expect(g.answerForChild(w.svc, OTHER, { childId: CHILD, subjectType: 'fixture', subjectId: FIXTURE, status: 'out' })).rejects.toThrow();
+    expect(w.t['availability_responses']!.size).toBe(0);
+  });
+});

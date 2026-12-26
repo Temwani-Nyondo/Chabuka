@@ -1,3 +1,4 @@
+import { BOARD_EARLY_MS } from '@chabuka/shared';
 import { dayIn } from '@chabuka/shared';
 import { placeOf } from './place.js';
 import crypto from 'node:crypto';
@@ -709,6 +710,7 @@ export async function reportResult(service: SupabaseClient, userId: string, inpu
   const score = { home: input.homeScore, away: input.awayScore };
   const chosen = score.home === score.away ? (input.winnerTeamId ?? null) : null;
   const flags = { ...(input.replace ? { replace: true } : {}), ...(input.endBoard ? { endBoard: true } : {}) };
+  if (first.starts_at && new Date(first.starts_at).getTime() - Date.now() > BOARD_EARLY_MS) throw new ActionError(409, 'This game has not been played yet. Change its time first if you played early.');
   if (await hasFinalWord(service, c, userId)) {
     if (first.stage === 'knockout' && score.home === score.away && !chosen) throw new ActionError(400, 'A knockout game needs a winner: say who won on penalties.');
     await recordFixture(service, userId, first.id, { ...score, winner: chosen, source: 'manual', ...flags });

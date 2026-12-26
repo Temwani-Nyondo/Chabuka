@@ -54,7 +54,7 @@ export default function NeedsYouList({ items, token, onChange }: { items: NeedsI
                 to={n.to}
                 chevron={false}
                 leading={n.sport ? <SportTile name={n.sport} /> : undefined}
-                title={n.title}
+                title={<span className="block whitespace-normal leading-snug">{n.title}</span>}
                 sub={[n.when ? stamp(n.when) : '', n.sub].filter(Boolean).join(', ')}
                 trailing={<span className="shrink-0 rounded-[10px] bg-brand px-3 py-2 text-[13px] font-bold text-on-brand">{n.cta}</span>}
               />

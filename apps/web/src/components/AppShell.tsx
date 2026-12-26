@@ -169,8 +169,8 @@ export default function AppShell() {
   // Inside a place the menu is that place's own.
   const asked = new URLSearchParams(search).get('tab');
   const menu = here ? workspaceMenu(here) : null;
-  // A venue's page opens on its calendar; the others open on their first tab. A school's inner screens live under More.
-  const opensOn = here?.type === 'venue' ? 'calendar' : menu?.tabs[0]?.tab;
+  // A place opens on its first tab. A school's inner screens live under More.
+  const opensOn = menu?.tabs[0]?.tab;
   const current = here?.type === 'org' && (asked === 'players' || asked === 'groups' || asked === 'staff') ? 'more' : (asked ?? opensOn);
   const onPage = !!here && pathname === here.path;
   const inMore = onPage && !!menu?.more?.some((m) => m.tab === current);

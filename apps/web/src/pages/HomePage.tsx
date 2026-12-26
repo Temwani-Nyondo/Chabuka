@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useDataChanged } from '../lib/dataChanged';
 import { Link } from 'react-router-dom';
-import { CalendarDays, Radio, Shield, Ticket, Trophy } from 'lucide-react';
+import { CalendarDays, Radio, Ticket, Trophy } from 'lucide-react';
 import GameCard, { NextGameHero, dayLabel, dayShort, seriesLine, sportLabel, timeLabel } from '../components/GameCard';
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
 import { requestCreate } from '../components/AppShell';
-import { Button, ButtonLink, Card, Crest, EmptyState, ErrorNote, FormGuide, ListRow, Section, SectionLink, Skeleton } from '../components/ui';
-import { TeamBadge } from '../components/ui/sport';
+import { Button, ButtonLink, Card, Crest, EmptyState, ErrorNote, ListRow, Section, SectionLink, Skeleton } from '../components/ui';
 import { collapseSeries } from '@chabuka/shared';
 import { useSportNames } from '../lib/useSports';
 import { useAuth } from '../auth/AuthContext';
@@ -18,6 +17,9 @@ import { useMatchActions } from '../lib/useMatchActions';
 import { fetchCircleUpdates, fetchTeamSummaries } from '../lib/today';
 import NeedsYouList from '../components/NeedsYouList';
 import SetUpNext from '../components/SetUpNext';
+import { PlaceRows } from '../components/PlaceList';
+import { usePlaces } from '../lib/places';
+import { savedIntents } from '../lib/intent';
 import { fetchFollowing } from '../lib/social';
 import { fetchFollowedLeagues } from '../lib/leagues';
 import type { FeedItem } from '../lib/social';
@@ -45,12 +47,12 @@ export default function HomePage() {
   const [inCircles, setInCircles] = useState(0);
   // Each section shows as soon as its own data lands; none waits on another.
   const [loading, setLoading] = useState(true);
-  const [teamsLoading, setTeamsLoading] = useState(true);
   const [circlesLoading, setCirclesLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pendingInvite, setPendingInvite] = useState<string | null>(null);
 
   useEffect(() => setPendingInvite(peekPendingInvite(user)), [user]);
+  const { places, loaded: placesLoaded } = usePlaces();
 
   const reload = useCallback(async () => {
     if (!user) return;
@@ -70,7 +72,6 @@ export default function HomePage() {
     );
     const teamsDone = teamsP.then((rows) => {
       setTeams(rows);
-      setTeamsLoading(false);
     });
     const circlesDone = Promise.all([fetchCircleUpdates(user.id).catch(() => ({ circles: [], updates: [] })), joinedP]).then(([circles, joined]) => {
       setCircleUpdates(circles.updates.filter((u) => !joined.has(u.match.id)));
@@ -87,14 +88,27 @@ export default function HomePage() {
       .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load your day.'))
       .finally(() => {
         setLoading(false);
-        setTeamsLoading(false);
-        setCirclesLoading(false);
+          setCirclesLoading(false);
       });
   }, [reload]);
 
   const { busyId, actionError, onJoin, celebration, dismissCelebration } = useMatchActions(reload);
   const sportName = useSportNames();
   const join = (l: MatchListing) => onJoin(l.match.id, l.joinedCount, l.match.title);
+
+  // Someone who only runs things is not shown games to join. Anyone new, or who plays, is.
+  const plays = !placesLoaded || places.length === 0 || upcoming.length > 0 || (sportsCount ?? 0) > 0 || savedIntents(user).includes('play');
+  const teamLine = (base: string) => {
+    const t = teams.find((x) => base === `/teams/${x.team.id}`);
+    if (!t) return undefined;
+    const sport = sportName(t.team.sport_id);
+    const line = t.next
+      ? `Next: ${t.next.opponent}${t.next.when ? ` · ${dayLabel(t.next.when)} ${timeLabel(t.next.when)}` : ''}`
+      : t.last
+        ? `Last: ${resultWord(t.last.us, t.last.them)} ${t.last.us}–${t.last.them} vs ${t.last.opponent}`
+        : 'No games yet';
+    return [sport ? sportLabel(sport) : null, line].filter(Boolean).join(' · ');
+  };
 
   return (
     <div className="mx-auto flex max-w-[720px] flex-col gap-6 px-4 pt-4">
@@ -126,8 +140,18 @@ export default function HomePage() {
         </Card>
       ) : null}
 
+      {needs.length > 0 && token ? <NeedsYouList items={needs} token={token} onChange={setNeeds} /> : null}
+
+      {placesLoaded && places.length > 0 ? (
+        <Section title="Your places" action={<SectionLink to="/places">All</SectionLink>}>
+          <PlaceRows places={places.slice(0, 6)} sub={(p) => (p.type === 'team' ? teamLine(p.base) : undefined)} />
+        </Section>
+      ) : null}
+
       {pendingInvite ? null : <SetUpNext />}
 
+      {plays ? (
+        <>
       {/* Sports are no longer asked before you're in: a short nudge until some are picked. */}
       {sportsCount === 0 && !pendingInvite ? (
         <Card className="flex items-center gap-3 p-3.5">
@@ -197,42 +221,8 @@ export default function HomePage() {
         })()
       )}
 
-      {needs.length > 0 && token ? <NeedsYouList items={needs} token={token} onChange={setNeeds} /> : null}
-
-      {teamsLoading ? (
-        <Skeleton className="h-28" />
-      ) : (
-        <Section title="Your teams" action={teams.length > 0 ? <SectionLink to="/teams">All teams</SectionLink> : undefined}>
-          {teams.length === 0 ? (
-            <EmptyState
-              icon={<Shield size={22} />}
-              title="No team yet"
-              body="Start one for your regular side, or join with an invite link from your captain."
-              action={<ButtonLink to="/teams" size="sm">Teams</ButtonLink>}
-            />
-          ) : (
-            <Card className="overflow-hidden">
-              {teams.map((t) => (
-                <ListRow
-                  key={t.team.id}
-                  to={`/teams/${t.team.id}`}
-                  chevron={false}
-                  leading={<TeamBadge team={t.team} sportName={sportName(t.team.sport_id)} />}
-                  title={t.team.name}
-                  sub={[sportName(t.team.sport_id) ? sportLabel(sportName(t.team.sport_id)) : null,
-                    t.next
-                      ? `Next: ${t.next.opponent}${t.next.when ? ` · ${dayLabel(t.next.when)} ${timeLabel(t.next.when)}` : ''}`
-                      : t.last
-                        ? `Last: ${resultWord(t.last.us, t.last.them)} ${t.last.us}–${t.last.them} vs ${t.last.opponent}`
-                        : 'No games yet'].filter(Boolean).join(' · ')
-                  }
-                  trailing={<FormGuide results={t.form} />}
-                />
-              ))}
-            </Card>
-          )}
-        </Section>
-      )}
+        </>
+      ) : null}
 
       {token ? <TodayLeagues token={token} /> : null}
       {token ? <TodayFollowing token={token} /> : null}
@@ -269,7 +259,7 @@ export default function HomePage() {
         </Section>
       )}
 
-      {nearby.length > 0 ? (
+      {plays && nearby.length > 0 ? (
         <Section title="Games near you" action={<SectionLink to="/explore">Find more</SectionLink>}>
           <div className="flex flex-col gap-2.5">
             {nearby.map((l) => (
@@ -279,7 +269,7 @@ export default function HomePage() {
         </Section>
       ) : null}
 
-      {!loading && upcoming.length === 0 && nearby.length === 0 ? (
+      {plays && !loading && upcoming.length === 0 && nearby.length === 0 ? (
         <Button variant="primary" block onClick={() => requestCreate('match')}>
           Host the first game in your area
         </Button>

@@ -445,6 +445,9 @@ export async function postChallenge(
     throw new ActionError(400, 'The window must end after it starts.');
   }
   if (new Date(input.windowEnd).getTime() < Date.now()) throw new ActionError(400, 'That time has already passed.');
+  const opponent = input.opponentTeamId ? await loadTeam(db, input.opponentTeamId) : null;
+  if (opponent?.id === team.id) throw new ActionError(409, 'A team cannot challenge itself.');
+  if (opponent && opponent.sport_id !== team.sport_id) throw new ActionError(409, 'That team plays a different sport.');
   const { data, error } = await db
     .from('challenges')
     .insert({
@@ -458,11 +461,15 @@ export async function postChallenge(
       radius_km: input.radiusKm,
       status: 'open',
       created_by: userId,
+      ...(opponent ? { target_team_id: opponent.id } : {}),
     })
     .select('id')
     .single();
   if (error) throw dbError(error);
   const challenge = await loadChallenge(db, (data as { id: string }).id);
+  if (opponent) {
+    await notifyUsers(await leaders(privilegedClient(db), [opponent.id]), 'team_challenged', { teamId: opponent.id, teamName: team.name, venue: input.area, startsAt: input.windowStart });
+  }
   return challengeResult(challenge, []);
 }
 
@@ -637,7 +644,9 @@ export async function proposeTime(
     if (opponentTeamId === challenge.team_id) {
       throw new ActionError(409, 'A team cannot propose a time on its own challenge.');
     }
-    if (challenge.target_team_id) throw new ActionError(409, 'The pitch is booked for this time. Accept it or turn it down.');
+    // Sent with a booked pitch, the time is fixed. Sent to one team without one, only they may suggest another.
+    if (challenge.target_team_id && challenge.match_id) throw new ActionError(409, 'The pitch is booked for this time. Accept it or turn it down.');
+    if (challenge.target_team_id && opponentTeamId !== challenge.target_team_id) throw new ActionError(403, 'This challenge was sent to another team.');
     await requireCaptain(svc, opponentTeamId, userId);
     const team = await loadTeam(svc, opponentTeamId);
     if (team.sport_id !== challenge.sport_id) throw new ActionError(409, 'That team plays a different sport.');

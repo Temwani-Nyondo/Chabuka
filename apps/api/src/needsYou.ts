@@ -4,6 +4,7 @@ import { RESULT_WAIT_MS, gamePhase } from '@chabuka/shared';
 import type { NeedsItem, NoteNow } from '@chabuka/shared';
 import { leadersOf } from './competitions.js';
 import type { GameBoard } from './games.js';
+import { availabilityAsks } from './guardians.js';
 import { hiddenPrompts } from './prompts.js';
 import { myRaces } from './races.js';
 import { myVenues } from './venueBooking.js';
@@ -84,7 +85,7 @@ async function challenges(svc: SupabaseClient, captainOf: string[], now: number)
   const name = (id: unknown, or: string) => names.get(String(id)) ?? or;
   return [
     ...sent.map((c) => ({ kind: 'challenge' as const, id: `challenge-${c.id}`, target: c.id, title: `${name(c['team_id'], 'A team')} challenged ${name(c['opponent_team_id'], 'your team')}`, sub: '', when: String(c['window_start']), to: `/teams/${String(c['opponent_team_id'])}`, cta: 'Answer' })),
-    ...booked.map((c) => ({ kind: 'challenge' as const, id: `challenge-${c.id}`, target: c.id, title: `${name(c['team_id'], 'A team')} challenged ${name(c['target_team_id'], 'your team')}`, sub: 'The pitch is booked', when: String(c['window_start']), to: '/explore?tab=teams', cta: 'Answer' })),
+    ...booked.map((c) => ({ kind: 'challenge' as const, id: `challenge-${c.id}`, target: c.id, title: `${name(c['team_id'], 'A team')} challenged ${name(c['target_team_id'], 'your team')}`, sub: c['match_id'] ? 'The pitch is booked' : '', when: String(c['window_start']), to: '/explore?tab=teams', cta: 'Answer' })),
     ...posted.map((c) => ({ kind: 'challenge' as const, id: `challenge-${c.id}`, target: c.id, title: `${name(c['opponent_team_id'], 'Your opponent')} proposed a new time`, sub: '', when: String(c['proposed_starts_at']), to: `/teams/${String(c['team_id'])}`, cta: 'Answer' })),
   ];
 }
@@ -217,6 +218,20 @@ async function venueRequests(svc: SupabaseClient, userId: string): Promise<Needs
   return [{ kind: 'booking', id: 'bookings', target: 'bookings', title: `${plural(total, 'booking request')} to answer`, sub: waiting.length === 1 ? waiting[0]!.name : `${waiting.length} venues`, to: waiting.length === 1 ? `/venues/${waiting[0]!.id}/manage?tab=requests` : '/venues/dashboard', cta: 'Review' }];
 }
 
+/** A child's games nobody has answered for: the guardian's to answer. */
+async function childAsks(svc: SupabaseClient, userId: string, now: number): Promise<NeedsItem[]> {
+  const kids = (await rows<{ child_id: string }>(svc.from('guardianships').select('child_id').eq('guardian_id', userId))).map((k) => k.child_id);
+  if (!kids.length) return [];
+  const names = new Map((await rows<{ id: string; name: string | null }>(svc.from('profiles').select('id,name').in('id', kids))).map((p) => [p.id, (p.name ?? '').trim().split(/\s+/)[0]]));
+  const out: NeedsItem[] = [];
+  for (const childId of kids) {
+    for (const a of (await availabilityAsks(svc, childId, { now: new Date(now) })).filter((x) => !x.answer).slice(0, 2)) {
+      out.push({ kind: 'week', id: `child-${childId}-${a.id}`, target: `${childId}:${a.id}`, title: `Can ${names.get(childId) || 'your child'} play? ${a.title}`, sub: a.team, when: a.startsAt ?? undefined, to: `/family?child=${childId}`, cta: 'Answer' });
+    }
+  }
+  return out;
+}
+
 async function noFreeTimes(svc: SupabaseClient, userId: string): Promise<NeedsItem[]> {
   if ((await rows(svc.from('user_availability').select('day').eq('user_id', userId))).length) return [];
   return [{ kind: 'week', id: 'week', target: 'week', title: 'Tell us when you are usually free', sub: 'Games near you get ranked around your week.', to: '/you/settings#week', cta: 'Set' }];
@@ -239,6 +254,7 @@ export async function needsYou(svc: SupabaseClient, userId: string, now: number 
       part('challenges', challenges(svc, captainOf, now)),
       part('venues', venueRequests(svc, userId)),
       part('races', racesSoon(svc, userId, now)),
+      part('children', childAsks(svc, userId, now)),
       part('week', noFreeTimes(svc, userId)),
     ]),
     hiddenPrompts(svc, userId, { now: new Date(now) }),

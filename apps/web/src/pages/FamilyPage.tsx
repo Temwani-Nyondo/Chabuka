@@ -1,5 +1,6 @@
 import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { CalendarDays, Copy, KeyRound, Plus, Shield, Smartphone, Trash2, UserPlus, Users } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import * as fam from '../lib/family';
@@ -16,9 +17,29 @@ const when = (iso: string | null) =>
 
 const STATUS: Record<string, string> = { cancelled: 'Cancelled', postponed: 'Postponed', finished: 'Played', full: 'Full', game_on: 'Game on', open: 'On', scheduled: 'On' };
 
-export function WeekList({ data, onAnswer }: { data: ChildDashboard; onAnswer?: (pollId: string, r: 'in' | 'out' | 'maybe') => void }) {
+export function WeekList({ data, onAnswer, onAnswerGame }: { data: ChildDashboard; onAnswer?: (pollId: string, r: 'in' | 'out' | 'maybe') => void; onAnswerGame?: (a: NonNullable<ChildDashboard['asks']>[number], r: 'in' | 'out' | 'maybe') => void }) {
   return (
     <div className="flex flex-col gap-4">
+      {onAnswerGame && data.asks?.length ? (
+        <div>
+          <h3 className="mb-2 text-[13px] font-semibold text-muted">Can {data.firstName} play?</h3>
+          <ul className="flex flex-col gap-2">
+            {data.asks.map((a) => (
+              <li key={a.id} className="rounded-xl border border-line px-3 py-2">
+                <p className="m-0 text-[14px]"><strong>{a.title}</strong></p>
+                <p className="m-0 text-[13px] text-muted">{when(a.startsAt)} · {a.team}</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {(['in', 'maybe', 'out'] as const).map((r) => (
+                    <Chip key={r} on={a.answer === r} onClick={() => onAnswerGame(a, r)}>
+                      {r === 'in' ? 'Available' : r === 'out' ? 'Not available' : 'Maybe'}
+                    </Chip>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div>
         <h3 className="mb-2 text-[13px] font-semibold text-muted">Coming up</h3>
         {data.upcoming.length === 0 ? <p className="text-[14px] text-muted">Nothing scheduled yet.</p> : null}
@@ -139,7 +160,7 @@ function ChildSheet({ child, token, onClose, onChanged }: { child: Child; token:
 
         <Section title={`${first}'s week`}>
           {week ? (
-            <WeekList data={week} onAnswer={(pollId, response) => void run(() => fam.actForChild(token, child.id, 'answer_poll', { pollId, response }), loadWeek)} />
+            <WeekList data={week} onAnswerGame={(a, r) => void run(() => fam.answerForChild(token, child.id, a.type, a.id, r), loadWeek)} onAnswer={(pollId, response) => void run(() => fam.actForChild(token, child.id, 'answer_poll', { pollId, response }), loadWeek)} />
           ) : (
             <RowsSkeleton />
           )}
@@ -316,7 +337,9 @@ export default function FamilyPage() {
   const [data, setData] = useState<{ allowed: boolean; children: Child[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
+  // A "can they play?" notice arrives as ?child=…: open that child.
+  const [params] = useSearchParams();
+  const [openId, setOpenId] = useState<string | null>(() => params.get('child'));
   const [name, setName] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [sex, setSex] = useState<'male' | 'female'>('female');

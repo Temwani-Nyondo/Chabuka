@@ -28,7 +28,8 @@ export default function ChallengeCard({
   const { challenge, team, opponent, sport } = listing;
 
   const isMine = listing.myTeamIds.includes(challenge.team_id);
-  const myOpponentTeamId = listing.myCaptainTeamIds.find((id) => id !== challenge.team_id) ?? null;
+  // Sent to one team, only that team answers it.
+  const myOpponentTeamId = listing.myCaptainTeamIds.find((id) => id !== challenge.team_id && (!challenge.target_team_id || id === challenge.target_team_id)) ?? null;
   const canRespond =
     challenge.status === 'open' && !isMine && myOpponentTeamId !== null;
   // Only a team this was sent to can turn it down; an open challenge is simply left alone.
@@ -57,7 +58,7 @@ export default function ChallengeCard({
   return (
     <div className="card">
       <div className="row">
-        <strong>{team?.name ?? 'A team'} is looking for an opponent</strong>
+        <strong>{challenge.target_team_id ? `${team?.name ?? 'A team'} sent a challenge` : `${team?.name ?? 'A team'} is looking for an opponent`}</strong>
         <span className="tag">{challenge.status === 'open' ? 'Open' : 'New time proposed'}</span>
       </div>
       <p className="muted">
@@ -75,7 +76,7 @@ export default function ChallengeCard({
           {opponent?.name ?? 'An opponent'} proposed {when(challenge.proposed_starts_at)}
         </p>
       ) : null}
-      {challenge.target_team_id ? <p className="hint">The pitch is booked for this time.</p> : null}
+      {challenge.target_team_id && challenge.match_id ? <p className="hint">The pitch is booked for this time.</p> : null}
       {isMine ? <p className="hint">Your team posted this.</p> : null}
       {error ? <p className="error">{error}</p> : null}
       {canRespond ? (
@@ -109,7 +110,7 @@ export default function ChallengeCard({
               {CTA_LABELS['decline_challenge']}
             </button>
           ) : null}
-          {challenge.target_team_id ? null : (
+          {challenge.target_team_id && challenge.match_id ? null : (
           <>
           <input
             className="input"

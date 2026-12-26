@@ -454,6 +454,8 @@ export type CreateTeamInput = z.infer<typeof createTeamSchema>;
 
 export const postChallengeSchema = z.object({
   teamId: z.string().uuid(),
+  /** A named opponent: only they see it and can take it. Left out, any team nearby can. */
+  opponentTeamId: z.string().uuid().optional(),
   format: z.string().trim().max(40).optional(),
   level: levelSchema,
   windowStart: z.iso.datetime({ offset: true }),

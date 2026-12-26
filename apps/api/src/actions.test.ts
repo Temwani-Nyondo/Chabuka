@@ -312,6 +312,17 @@ describe('teams and challenges', () => {
     });
   });
 
+  it('keeps a challenge to a named team for that team only', async () => {
+    const { client, challenges } = fakeDb();
+    const { homeId, awayId } = await twoTeams(client);
+    await expect(postChallenge(client, ORGANISER, { ...challengeInput(homeId), opponentTeamId: homeId })).rejects.toThrow(/itself/);
+    const posted = (await postChallenge(client, ORGANISER, { ...challengeInput(homeId), opponentTeamId: awayId })) as ChallengeResult;
+    expect(challenges.get(posted.challenge.id)?.['target_team_id']).toBe(awayId);
+    // With no pitch booked, the named team may still suggest another time.
+    await proposeTime(client, PLAYER_A, posted.challenge.id, awayId, '2026-11-01T10:00:00.000Z');
+    expect(challenges.get(posted.challenge.id)?.['status']).toBe('reschedule_proposed');
+  });
+
   it('lets the posting captain accept a proposed new time', async () => {
     const { client, matches } = fakeDb();
     const { homeId, awayId } = await twoTeams(client);

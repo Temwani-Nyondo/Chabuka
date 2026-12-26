@@ -1,3 +1,5 @@
+import { availabilityResponseSchema } from '@chabuka/shared';
+import { getAvailability, respondAvailability } from './teamAdmin.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -558,10 +560,10 @@ export async function childDashboard(svc: SupabaseClient, childId: string, deps:
   };
 }
 
-/** A guardian's view of one child's week (the same as the child's pass shows). */
+/** A guardian's view of one child's week (the same as the child's pass shows), and what is waiting on an answer. */
 export async function childDashboardFor(svc: SupabaseClient, guardianId: string, childId: string) {
   await guardianship(svc, guardianId, childId);
-  return childDashboard(svc, childId);
+  return { ...(await childDashboard(svc, childId)), asks: await availabilityAsks(svc, childId) };
 }
 
 export async function passView(svc: SupabaseClient, token: string, pin?: string) {
@@ -606,4 +608,52 @@ export async function passCalendar(svc: SupabaseClient, token: string): Promise<
     ])
     .filter(Boolean);
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Chabuka//Child calendar//EN', `X-WR-CALNAME:${esc(d.firstName)} - Chabuka`, ...events, 'END:VCALENDAR'].join('\r\n');
+}
+
+// --- "Are you available?" for a child (a child under 16 has no login, so their guardian answers) ----------------------
+
+export interface ChildAsk {
+  type: 'fixture' | 'match';
+  id: string;
+  title: string;
+  startsAt: string | null;
+  team: string;
+  answer: 'in' | 'maybe' | 'out' | null;
+}
+
+/** The child's teams' coming games that take an answer, soonest first. */
+export async function availabilityAsks(svc: SupabaseClient, childId: string, deps: Deps = {}): Promise<ChildAsk[]> {
+  const now = (deps.now ?? new Date()).toISOString();
+  const { data: members } = await svc.from('team_members').select('team_id').eq('user_id', childId);
+  const teamIds = ((members ?? []) as { team_id: string }[]).map((m) => m.team_id);
+  if (!teamIds.length) return [];
+  const [home, away, posted, taken, booked] = await Promise.all([
+    svc.from('fixtures').select('id,starts_at,status').in('home_team_id', teamIds).gte('starts_at', now),
+    svc.from('fixtures').select('id,starts_at,status').in('away_team_id', teamIds).gte('starts_at', now),
+    svc.from('challenges').select('match_id').in('team_id', teamIds).eq('status', 'accepted'),
+    svc.from('challenges').select('match_id').in('opponent_team_id', teamIds).eq('status', 'accepted'),
+    svc.from('matches').select('id').in('team_id', teamIds).gte('starts_at', now),
+  ]);
+  const rows = <T,>(r: { data: unknown }) => (r.data ?? []) as T[];
+  const fixtures = [...rows<{ id: string; starts_at: string; status: string }>(home), ...rows<{ id: string; starts_at: string; status: string }>(away)].filter((f) => f.status === 'scheduled');
+  const matchIds = [...new Set([...rows<{ match_id: string | null }>(posted), ...rows<{ match_id: string | null }>(taken)].map((c) => c.match_id).concat(rows<{ id: string }>(booked).map((m) => m.id)).filter((x): x is string => !!x))];
+  const games = matchIds.length ? rows<{ id: string; starts_at: string; status: string }>(await svc.from('matches').select('id,starts_at,status').in('id', matchIds).gte('starts_at', now)).filter((m) => m.status !== 'cancelled') : [];
+  const soonest = [...fixtures.map((f) => ({ type: 'fixture' as const, ...f })), ...games.map((m) => ({ type: 'match' as const, ...m }))]
+    .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+    .slice(0, 5);
+  const out: ChildAsk[] = [];
+  for (const g of soonest) {
+    // Not one that takes answers (an open game, or not their side): leave it out.
+    const view = await getAvailability(svc, childId, g.type, g.id).catch(() => null);
+    if (!view || view.subject.pickup || !view.me.side) continue;
+    const team = view.sides.find((s) => s.side === view.me.side)?.name ?? 'Team';
+    out.push({ type: g.type, id: g.id, title: view.subject.title, startsAt: view.subject.startsAt, team, answer: view.me.status });
+  }
+  return out;
+}
+
+export async function answerForChild(svc: SupabaseClient, guardianId: string, raw: unknown) {
+  const { childId, ...answer } = z.object({ childId: z.string().uuid() }).passthrough().parse(raw);
+  await guardianship(svc, guardianId, childId);
+  return respondAvailability(svc, childId, availabilityResponseSchema.parse(answer));
 }

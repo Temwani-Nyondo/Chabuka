@@ -46,6 +46,8 @@ export interface ChildDashboard {
   polls: { id: string; team: string; question: string; closesAt: string | null; answer: string | null }[];
   news: { id: string; text: string; at: string }[];
   canSetAvailability?: boolean;
+  /** A guardian's view only: coming games that take "can they play?". */
+  asks?: { type: 'fixture' | 'match'; id: string; title: string; startsAt: string | null; team: string; answer: 'in' | 'maybe' | 'out' | null }[];
 }
 
 async function call<T>(path: string, token: string | null, init: { method?: string; body?: unknown } = {}, fallback = 'Something went wrong.'): Promise<T> {
@@ -108,3 +110,6 @@ export function inviteCodeFrom(text: string): string {
   const m = /\/(?:i|invite)\/([A-Za-z0-9-]+)/.exec(t);
   return (m?.[1] ?? t).slice(0, 40);
 }
+
+export const answerForChild = (token: string, childId: string, subjectType: 'fixture' | 'match', subjectId: string, status: 'in' | 'maybe' | 'out') =>
+  call<unknown>('/api/family/children/availability', token, { method: 'POST', body: { childId, subjectType, subjectId, status } }, 'Could not save the answer.');

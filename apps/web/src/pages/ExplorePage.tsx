@@ -11,6 +11,7 @@ import GameCard, { sportLabel } from '../components/GameCard';
 import { collapseSeries } from '@chabuka/shared';
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
 import { requestCreate } from '../components/AppShell';
+import TeamSearch from '../components/TeamSearch';
 import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, Segmented, Skeleton } from '../components/ui';
 import { useAuth } from '../auth/AuthContext';
 import { fetchOpenMatches, fetchSports } from '../lib/matches';
@@ -310,6 +311,7 @@ export default function ExplorePage() {
 
       {tab === 'teams' ? (
         <>
+          <TeamSearch search={query} />
           <TeamSuggestions />
           <p className="m-0 text-[14px] text-muted">Teams looking for an opponent. Captains can accept for their side or propose another time.</p>
           {loading ? (

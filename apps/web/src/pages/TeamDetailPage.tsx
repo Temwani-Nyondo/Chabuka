@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import LinkShare from '../components/LinkShare';
-import { ChevronLeft, Crown, ScrollText, Settings2, Shirt as ShirtIcon, UserPlus } from 'lucide-react';
+import { ChevronLeft, Crown, ScrollText, Settings2, Swords, Shirt as ShirtIcon, UserPlus } from 'lucide-react';
 import { JOIN_POLICY_LABELS, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
 import type { JoinPolicy, Team, TeamRole } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -11,10 +11,11 @@ import { usePlaces } from '../lib/places';
 import { FollowButton } from '../components/Social';
 import { BandBadge, OpponentSuggestions } from '../components/Records';
 import FindOpponentForm from '../components/FindOpponentForm';
+import SquadPitch from '../components/SquadPitch';
 import { fetchTeamRecord } from '../lib/records';
 import type { TeamRecordView } from '../lib/records';
 import { supabase } from '../lib/supabase';
-import { fetchTeamDetail, isCaptainRole } from '../lib/teams';
+import { fetchMyTeams, fetchTeamDetail, isCaptainRole } from '../lib/teams';
 import type { TeamDetail, TeamFixture, TeamMemberDetail } from '../lib/teams';
 import { uploadImage } from '../lib/upload';
 import {
@@ -86,12 +87,22 @@ export default function TeamDetailPage() {
   const [member, setMember] = useState<TeamMemberDetail | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [teamRec, setTeamRec] = useState<TeamRecordView | null>(null);
-  const [challengeFor, setChallengeFor] = useState<{ teamId: string; area: string | null } | null>(null);
+  const [challengeFor, setChallengeFor] = useState<{ teamId: string; area: string | null; opponent?: { id: string; name: string } } | null>(null);
   useEffect(() => {
     if (!session || !id) return;
     fetchTeamRecord(session.access_token, id).then(setTeamRec).catch(() => setTeamRec(null));
   }, [session, id]);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // A team I captain in this sport, if this one is not mine.
+  const [challenger, setChallenger] = useState<string | null>(null);
+  const theirs = detail && detail.myRole === null ? detail.team.sport_id : null;
+  useEffect(() => {
+    setChallenger(null);
+    if (!user || !theirs) return;
+    fetchMyTeams(user.id)
+      .then((mine) => setChallenger(mine.find((t) => t.team.sport_id === theirs && isCaptainRole(t.role))?.team.id ?? null))
+      .catch(() => undefined);
+  }, [user, theirs]);
 
   const tabParam = params.get('tab');
   const tab: Tab = tabParam === 'fixtures' || tabParam === 'squad' || tabParam === 'admin' ? tabParam : 'overview';
@@ -266,8 +277,13 @@ export default function TeamDetailPage() {
             </p>
           ) : null}
           {!myRole ? (
-            <div className="mt-3">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <FollowButton subjectType="team" subjectId={team.id} />
+              {challenger ? (
+                <Button variant="secondary" size="sm" icon={<Swords size={15} />} onClick={() => setChallengeFor({ teamId: challenger, area: team.area ?? null, opponent: { id: team.id, name: team.name } })}>
+                  Challenge
+                </Button>
+              ) : null}
             </div>
           ) : null}
           {!myRole ? (
@@ -303,7 +319,8 @@ export default function TeamDetailPage() {
         <ErrorNote>{error}</ErrorNote>
 
         {tab === 'overview' && token && myRole ? <FeeCard token={token} teamId={team.id} /> : null}
-        {tab === 'overview' && token ? <TeamClaim key={team.id} token={token} team={team} member={myRole !== null} onChanged={() => void reload()} /> : null}
+        {/* A visitor may need to claim it, so it leads; a member's comes after the game and the squad. */}
+        {tab === 'overview' && token && !myRole ? <TeamClaim key={team.id} token={token} team={team} member={myRole !== null} onChanged={() => void reload()} /> : null}
 
         {tab === 'overview' ? (
           <>
@@ -329,6 +346,28 @@ export default function TeamDetailPage() {
                 <EmptyState title="Nothing scheduled" body={isLeader ? 'Challenge a team from Explore, or enter a competition.' : 'Your captain will set the next game.'} />
               )}
             </Section>
+            {nextSubject && myRole ? <SquadPitch type={nextSubject.type} id={nextSubject.id} colour={colour} /> : null}
+            {isLeader && pendingCount > 0 ? (
+              <Card className="flex items-center gap-3 p-3.5">
+                <span className="min-w-0 flex-1 text-[14px]">
+                  <strong>{pendingCount === 1 ? '1 person wants to join' : `${pendingCount} people want to join`}</strong>
+                </span>
+                <Button size="sm" variant="primary" onClick={() => setTab('admin')}>
+                  Answer
+                </Button>
+              </Card>
+            ) : null}
+            {isLeader && unscored.length > 0 ? (
+              <Card className="flex items-center gap-3 p-3.5">
+                <span className="min-w-0 flex-1 text-[14px]">
+                  <strong>{unscored.length === 1 ? '1 game has no score' : `${unscored.length} games have no score`}</strong>
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => setTab('fixtures')}>
+                  Add it
+                </Button>
+              </Card>
+            ) : null}
+            {token && myRole ? <TeamClaim key={team.id} token={token} team={team} member={myRole !== null} onChanged={() => void reload()} /> : null}
 
             <Section title="Record" action={<BandBadge band={teamRec?.band} />}>
               <div className="grid grid-cols-4 gap-2">
@@ -361,12 +400,9 @@ export default function TeamDetailPage() {
 
             {isLeader ? (
               <Section title="Find a game">
-                <OpponentSuggestions teamId={team.id} onChallenge={(s) => setChallengeFor({ teamId: team.id, area: s.team.area })} />
+                <OpponentSuggestions teamId={team.id} onChallenge={(s) => setChallengeFor({ teamId: team.id, area: s.team.area, opponent: { id: s.team.id, name: s.team.name } })} />
               </Section>
             ) : null}
-            <Sheet open={challengeFor !== null} onClose={() => setChallengeFor(null)} title="Post a challenge">
-              {challengeFor ? <FindOpponentForm prefill={challengeFor} onDone={() => { setChallengeFor(null); setNotice('Challenge posted. Teams nearby can take it.'); }} /> : null}
-            </Sheet>
 
             {results.length ? (
               <Section title="Latest results" action={<button type="button" className="cursor-pointer border-0 bg-transparent text-[13px] font-semibold text-brand-text" onClick={() => setTab('fixtures')}>All</button>}>
@@ -647,6 +683,9 @@ export default function TeamDetailPage() {
             }, 'Cover updated.');
           }}
         />
+      </Sheet>
+      <Sheet open={challengeFor !== null} onClose={() => setChallengeFor(null)} title={challengeFor?.opponent ? `Challenge ${challengeFor.opponent.name}` : 'Post a challenge'}>
+        {challengeFor ? <FindOpponentForm prefill={challengeFor} onDone={() => { setNotice(challengeFor.opponent ? `Challenge sent to ${challengeFor.opponent.name}.` : 'Challenge posted. Teams nearby can take it.'); setChallengeFor(null); }} /> : null}
       </Sheet>
     </div>
   );

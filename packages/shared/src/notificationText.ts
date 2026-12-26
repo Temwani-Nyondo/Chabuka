@@ -42,7 +42,10 @@ export function describeNote(n: Note): { title: string; body: string; href: stri
   const d = describeOwn(n);
   // A copy sent to a guardian about their child: say which child, and open Family for the details.
   const child = text(n.payload.childName);
-  return child && text(n.payload.childId) ? { ...d, title: `${child}: ${d.title}`, href: d.href ?? '/family' } : d;
+  if (!child || !text(n.payload.childId)) return d;
+  // The game's page has no answer button for a parent: Family does.
+  const href = n.type === 'availability_requested' ? `/family?child=${encodeURIComponent(text(n.payload.childId))}` : (d.href ?? '/family');
+  return { ...d, title: `${child}: ${d.title}`, href };
 }
 
 function describeOwn(n: Note): { title: string; body: string; href: string | null } {

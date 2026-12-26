@@ -8,7 +8,7 @@ import { postChallengeAction } from '../lib/api';
 import { fetchMyTeams, isCaptainRole } from '../lib/teams';
 import type { MyTeam } from '../lib/teams';
 
-export default function FindOpponentForm({ onDone, prefill }: { onDone: () => void; prefill?: { teamId?: string; area?: string | null } }) {
+export default function FindOpponentForm({ onDone, prefill }: { onDone: () => void; prefill?: { teamId?: string; area?: string | null; opponent?: { id: string; name: string } } }) {
   const { session, user, profile } = useAuth();
   const navigate = useNavigate();
   const [teams, setTeams] = useState<MyTeam[]>([]);
@@ -44,11 +44,16 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
       setError('Not signed in.');
       return;
     }
+    if (!windowStart || !windowEnd) {
+      setError('Choose when you can play: from and until.');
+      return;
+    }
     const parsed = postChallengeSchema.safeParse({
       teamId,
+      opponentTeamId: prefill?.opponent?.id,
       level,
-      windowStart: windowStart ? new Date(windowStart).toISOString() : '',
-      windowEnd: windowEnd ? new Date(windowEnd).toISOString() : '',
+      windowStart: new Date(windowStart).toISOString(),
+      windowEnd: new Date(windowEnd).toISOString(),
       area: area.trim(),
       radiusKm,
     });
@@ -60,7 +65,8 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
     try {
       await postChallengeAction(parsed.data, token);
       onDone();
-      navigate('/explore');
+      // Sent to one team, they stay where they are; an open one is shown among the others.
+      if (!prefill?.opponent) navigate('/explore?tab=teams');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not post the challenge.');
     } finally {
@@ -78,6 +84,11 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
         void submit(e);
       }}
     >
+      {prefill?.opponent ? (
+        <p className="m-0 text-[14px]">
+          To <strong>{prefill.opponent.name}</strong>. Only they see it.
+        </p>
+      ) : null}
       <label className="field">
         Your team
         <select className="input" value={teamId} onChange={(e) => setTeamId(e.target.value)}>
@@ -144,7 +155,7 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
       </label>
       {error ? <p className="error">{error}</p> : null}
       <button className="btn btn-primary" type="submit" disabled={busy}>
-        {busy ? 'Posting…' : 'Find opponent'}
+        {busy ? 'Sending…' : prefill?.opponent ? 'Send challenge' : 'Find opponent'}
       </button>
     </form>
   );

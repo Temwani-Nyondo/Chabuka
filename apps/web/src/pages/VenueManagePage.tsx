@@ -1,5 +1,6 @@
 import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, Check, Inbox, Settings2, Sun, TrendingUp, X } from 'lucide-react';
 import { addDaysYmd, venueTime, venueYmd, weekdayOf, DAY_KEYS, DAY_LABELS, formatMoney } from '@chabuka/shared';
@@ -31,7 +32,8 @@ function mondayOf(ymd: string): string {
 export default function VenueManagePage() {
   const { venueId = '' } = useParams();
   const [params, setParams] = useSearchParams();
-  const tab = (params.get('tab') as Tab) || 'calendar';
+  // Opens on today; "Add a booking" needs the calendar.
+  const tab = (params.get('tab') as Tab) || (params.get('do') === 'booking' ? 'calendar' : 'today');
   const { session, user } = useAuth();
   const token = session?.access_token ?? '';
   // The venue's own day once its calendar is in; until then this device's guess (see myZone).
@@ -124,7 +126,19 @@ export default function VenueManagePage() {
       ) : tab === 'requests' ? (
         <RequestsTab venueId={venueId} requests={requests ?? []} token={token} act={act} />
       ) : tab === 'today' ? (
-        <TodayTab venueId={venueId} token={token} act={act} />
+        <TodayTab
+          venueId={venueId}
+          token={token}
+          act={act}
+          toAnswer={waiting}
+          waitingList={
+            waiting ? (
+              <Section title="Waiting for you" count={waiting}>
+                <RequestsTab venueId={venueId} requests={requests ?? []} token={token} act={act} />
+              </Section>
+            ) : null
+          }
+        />
       ) : tab === 'setup' ? (
         <div className="flex flex-col gap-6">
           {isOwner && venue ? (
@@ -542,7 +556,7 @@ function RequestsTab({
 
 // --- Today ------------------------------------------------------------------------------
 
-function TodayTab({ venueId, token, act }: { venueId: string; token: string; act: (fn: () => Promise<unknown>, ok: string) => Promise<boolean> }) {
+function TodayTab({ venueId, token, act, toAnswer, waitingList }: { venueId: string; token: string; act: (fn: () => Promise<unknown>, ok: string) => Promise<boolean>; toAnswer: number; waitingList: ReactNode }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof fetchToday>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
@@ -556,7 +570,13 @@ function TodayTab({ venueId, token, act }: { venueId: string; token: string; act
   if (!data) return <Skeleton className="h-40" />;
   const spaceName = new Map(data.spaces.map((s) => [s.id, s.name]));
   const now = Date.now();
+  const active = data.spaces.filter((s) => s.active);
+  const free = active.filter((s) => !data.bookings.some((b) => b.spaceId === s.id && b.status === 'confirmed' && new Date(b.startsAt).getTime() <= now && now < new Date(b.endsAt).getTime())).length;
   const courts = (
+    <>
+    <p className="m-0 text-[14px] font-semibold">
+      {data.bookings.length} booked today · {toAnswer} to answer · {free} of {active.length} free now
+    </p>
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label="Courts right now">
       {data.spaces.filter((s) => s.active).map((s) => {
         const on = data.bookings.find((b) => b.spaceId === s.id && b.status === 'confirmed' && new Date(b.startsAt).getTime() <= now && now < new Date(b.endsAt).getTime());
@@ -571,6 +591,8 @@ function TodayTab({ venueId, token, act }: { venueId: string; token: string; act
         );
       })}
     </div>
+    {waitingList}
+    </>
   );
   if (data.bookings.length === 0) {
     return (
