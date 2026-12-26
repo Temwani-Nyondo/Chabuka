@@ -11,7 +11,7 @@ import type { MyOrg } from '../lib/orgs';
 import * as api from '../lib/seasons';
 import ActivityPanel from '../components/activity/ActivityPanel';
 import type { CompetitionRules, SeasonView } from '../lib/seasons';
-import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Section, Sheet } from '../components/ui';
+import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Section, Sheet, PageSkeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 import { myZone } from '../lib/place';
 
@@ -220,7 +220,7 @@ export function SeasonPage() {
     }
   };
 
-  if (!v) return <div className="mx-auto max-w-2xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <p className="text-muted">Loading…</p>}</div>;
+  if (!v) return <div className="mx-auto max-w-2xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <PageSkeleton />}</div>;
   const staff = !!v.staffRole;
   const zoneName = new Map(v.zones.map((z) => [z.id, z.name]));
   const periodName = new Map(v.periods.map((p) => [p.id, p.name]));

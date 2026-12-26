@@ -3,9 +3,10 @@ import { clearPendingInvite, peekPendingInvite, peekPendingNext } from '../lib/p
 import { afterClaimPath, claimInviteLinkAction, fetchInvitePreview } from '../lib/api';
 import type { InvitePreview } from '@chabuka/shared';
 import { clearStashedFrom, readStashedFrom } from '../components/AuthForm';
-import { peekIntent, playsSport, saveIntents, setUpPath } from '../lib/intent';
+import { peekIntents, playsSport, saveIntents, setUpPath } from '../lib/intent';
+import RoleChoices from '../components/RoleChoices';
 import type { Intent } from '../lib/intent';
-import { Building, ChevronRight, Eye, GraduationCap, Shield, Trophy, Volleyball } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { onboardingSchema, sportListSchema } from '@chabuka/shared';
@@ -25,15 +26,6 @@ const LEVELS: { value: Level; label: string }[] = [
 ];
 
 type SetupMode = 'wizard' | 'chat';
-
-const CHOICES: { value: Intent; label: string; sub: string; icon: typeof Volleyball }[] = [
-  { value: 'play', label: 'I play', sub: 'Find games and book pitches', icon: Volleyball },
-  { value: 'team', label: 'I run a team', sub: 'Squad, availability and fixtures', icon: Shield },
-  { value: 'league', label: 'I run a league', sub: 'Teams, fixtures and a live table', icon: Trophy },
-  { value: 'school', label: 'School, club or organisation', sub: 'Teams, coaches and players in one place', icon: GraduationCap },
-  { value: 'venue', label: 'I run a venue', sub: 'Take bookings for pitches, courts and halls', icon: Building },
-  { value: 'follow', label: 'I follow teams', sub: 'Scores, fixtures and tables', icon: Eye },
-];
 
 /** What the invite is for, in a few words: "Thursday 5s", "Matero United", "the Saturday League". */
 function inviteTarget(p: InvitePreview): string {
@@ -69,10 +61,10 @@ export default function OnboardingPage() {
       .catch(() => undefined);
   }, [pendingCode]);
   const quick = !fullSetup && (!!invite || (!pendingCode && !!pendingNext));
-  // Someone who came for a link is taken to it, so they are not asked what brings them here.
-  const [pendingIntent] = useState(() => peekIntent(user));
-  const [intents, setIntents] = useState<Intent[]>(() => (pendingIntent ? [pendingIntent] : []));
-  const [asked, setAsked] = useState(() => !!pendingIntent || !!pendingCode || !!pendingNext);
+  // Someone who came for a link is taken to it, so they are not asked what they do.
+  const [pendingIntents] = useState(() => (pendingCode || pendingNext ? [] : peekIntents(user)));
+  const [intents, setIntents] = useState<Intent[]>(pendingIntents);
+  const [asked, setAsked] = useState(() => pendingIntents.length > 0 || !!pendingCode || !!pendingNext);
   const [sports, setSports] = useState<Sport[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -281,7 +273,7 @@ export default function OnboardingPage() {
           <div className="absolute inset-0 bg-black/45" aria-hidden="true" />
           <div className="relative mx-auto w-full max-w-[480px] px-4 pb-5 text-white">
             <span className="mb-2 inline-flex items-center gap-2 text-[15px] font-extrabold tracking-[-0.02em]">
-              <LogoMark size={24} /> Chabuka
+              <LogoMark size={24} onDark /> Chabuka
             </span>
             <h1 className="m-0 text-white">{target ? `One step, then you're in ${target}` : 'One step, then back to your link'}</h1>
           </div>
@@ -341,32 +333,10 @@ export default function OnboardingPage() {
             <LogoMark size={24} /> Chabuka
           </span>
           <div>
-            <h1 className="m-0">What brings you here?</h1>
+            <h1 className="m-0">What do you do?</h1>
             <p className="m-0 mt-1 text-[14px] text-muted">Pick all that apply. You can do the others later.</p>
           </div>
-          <div className="flex flex-col gap-2">
-            {CHOICES.map((c) => {
-              const on = intents.includes(c.value);
-              return (
-                <button
-                  key={c.value}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => setIntents((cur) => (on ? cur.filter((i) => i !== c.value) : [...cur, c.value]))}
-                  className={cx(
-                    'flex w-full cursor-pointer items-center gap-3 rounded-2xl border p-3.5 text-left text-ink',
-                    on ? 'border-brand bg-brand-soft' : 'border-line bg-surface hover:bg-surface-2',
-                  )}
-                >
-                  <c.icon size={22} className="shrink-0 text-brand-text" />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <strong>{c.label}</strong>
-                    <span className="text-[13px] text-muted">{c.sub}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          <RoleChoices picked={intents} onChange={setIntents} />
           <Button variant="primary" size="lg" block disabled={intents.length === 0} onClick={() => setAsked(true)}>
             Continue
           </Button>
@@ -419,7 +389,7 @@ export default function OnboardingPage() {
             {busy ? 'One moment…' : next}
           </Button>
           <button className="btn btn-ghost" type="button" onClick={() => setAsked(false)}>
-            Change what brings you here
+            Change what you do
           </button>
           <button className="btn btn-ghost" type="button" onClick={() => void signOut()}>
             Use a different account
@@ -440,7 +410,7 @@ export default function OnboardingPage() {
         <div className="absolute inset-0 bg-black/45" aria-hidden="true" />
         <div className="relative mx-auto w-full max-w-[480px] px-4 pb-5 text-white">
           <span className="mb-2 inline-flex items-center gap-2 text-[15px] font-extrabold tracking-[-0.02em]">
-            <LogoMark size={24} /> Chabuka
+            <LogoMark size={24} onDark /> Chabuka
           </span>
           <h1 className="m-0 text-white">Set up your player profile</h1>
           <p className="m-0 text-[14px] text-white/85">

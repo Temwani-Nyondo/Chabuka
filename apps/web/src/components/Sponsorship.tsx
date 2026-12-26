@@ -3,7 +3,7 @@ import { Plus } from 'lucide-react';
 import { SPONSOR_TIER_LABELS, SPONSOR_TIERS } from '@chabuka/shared';
 import type { SponsorTier } from '@chabuka/shared';
 import { API_BASE } from '../lib/api';
-import { Badge, Button, ErrorNote, Section } from './ui';
+import { Badge, Button, ErrorNote, Section, RowsSkeleton } from './ui';
 import { fieldCls } from './CompetitionForms';
 import { money } from './Fundraising';
 
@@ -81,7 +81,7 @@ export default function Sponsorship({ token, competitionId }: { token: string; c
       }
     });
 
-  if (!view) return error ? <ErrorNote>{error}</ErrorNote> : <p className="text-muted">Loading…</p>;
+  if (!view) return error ? <ErrorNote>{error}</ErrorNote> : <RowsSkeleton />;
   const cur = view.currency;
   const pkgName = new Map(view.packages.map((p) => [p.id, p.name]));
 

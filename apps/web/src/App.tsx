@@ -1,3 +1,4 @@
+import { PageSkeleton } from './components/ui';
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import ProtectedRoute from './auth/ProtectedRoute';
@@ -76,6 +77,7 @@ const LeagueJoinPage = lazy(() => import('./pages/LeagueJoinPage'));
 const AddTeamsPage = lazy(() => import('./pages/AddTeamsPage'));
 const OrgSetupPage = lazy(() => import('./pages/OrgSetupPage'));
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage'));
+const VenueJoinPage = lazy(() => import('./pages/VenueJoinPage'));
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
 const CommunityPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.CommunityPage })));
 const DataDeletionPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.DataDeletionPage })));
@@ -87,11 +89,7 @@ const CreatorPostPage = lazy(() => import('./pages/CreatorPage').then((m) => ({ 
 function LandingGate() {
   const { loading, user } = useAuth();
   if (loading)
-    return (
-      <div className="page">
-        <p className="loading">Loading…</p>
-      </div>
-    );
+    return <PageSkeleton />;
   if (user) return <Navigate to={lastWorkspace()} replace />;
   return <LandingPage />;
 }
@@ -99,7 +97,7 @@ function LandingGate() {
 export default function App() {
   const { loading, user } = useAuth();
   return (
-    <Suspense fallback={<div className="page"><p className="muted">Loading…</p></div>}>
+    <Suspense fallback={<PageSkeleton />}>
     <Routes>
       <Route path="/" element={<LandingGate />} />
       <Route path="/login" element={<LoginPage />} />
@@ -128,6 +126,7 @@ export default function App() {
       {/* Links organisations and families send: they open signed out too (sign-up right on the page). */}
       <Route path="/family/join/:code" element={<FamilyJoinPage />} />
       <Route path="/org/join/:code" element={<StaffJoinPage />} />
+      <Route path="/venue/join/:code" element={<VenueJoinPage />} />
       <Route path="/r/:code" element={<RosterClaimPage />} />
       {/* A booking made without an account, opened from its email. */}
       <Route path="/booking/:token" element={<GuestBookingPage />} />

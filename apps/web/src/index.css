@@ -20,6 +20,8 @@
   --on-brand: #ffffff;
   --brand-soft: #f0f0ee;
   --brand-text: #1b3fd8;
+  --logo-line: #1b3fd8;
+  --logo-ball: #1b3fd8;
   --hl-bg: #fff1b0;
   --hl-text: #5a4300;
   --win: #17713f;
@@ -56,6 +58,8 @@
   --on-brand: #141414;
   --brand-soft: #2c2c2c;
   --brand-text: #a9baff;
+  --logo-line: #ffffff;
+  --logo-ball: #e4ff3a;
   --hl-bg: #3a3100;
   --hl-text: #ffe270;
   --win: #3cb371;
@@ -91,6 +95,8 @@
   --on-brand: #ffffff;
   --brand-soft: #141414;
   --brand-text: #ffffff;
+  --logo-line: #141414;
+  --logo-ball: #141414;
 }
 
 /* Tailwind utilities that follow the theme: bg-surface, text-muted,

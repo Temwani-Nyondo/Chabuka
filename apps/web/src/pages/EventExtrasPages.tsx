@@ -4,7 +4,7 @@ import QRCode from 'qrcode';
 import { SPONSOR_TIER_LABELS } from '@chabuka/shared';
 import type { SponsorTier } from '@chabuka/shared';
 import { API_BASE } from '../lib/api';
-import { Button, StatTile, Wordmark } from '../components/ui';
+import { Button, StatTile, Wordmark, PageSkeleton, RowsSkeleton } from '../components/ui';
 import { money } from '../components/Fundraising';
 
 // Pages an organiser prints or shares around a public event: the impact report (for funders, donors and sponsors), a
@@ -47,7 +47,7 @@ export function ImpactReportPage() {
     if (data) document.title = `${data.event.name}: impact report | Chabuka`;
   }, [data]);
   if (error) return <div className="mx-auto max-w-2xl px-4 py-10"><Wordmark /><p className="mt-4">{error}</p></div>;
-  if (!data) return <div className="mx-auto max-w-2xl px-4 py-10 text-muted">Loading…</div>;
+  if (!data) return <PageSkeleton />;
   const { event, numbers: n } = data;
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 bg-bg px-6 py-8 print:max-w-none print:px-0">
@@ -146,7 +146,7 @@ export function PosterPage() {
     void QRCode.toDataURL(url, { margin: 1, width: 480 }).then(setQr);
   }, [url]);
   if (error) return <div className="mx-auto max-w-2xl px-4 py-10"><p>{error}</p></div>;
-  if (!data) return <div className="mx-auto max-w-2xl px-4 py-10 text-muted">Loading…</div>;
+  if (!data) return <PageSkeleton />;
   const { event, host, cause, tickets } = data;
   const where = event.venue ?? event.location ?? event.area;
   return (
@@ -173,7 +173,7 @@ export function EmbedPage() {
   const { id } = useParams();
   const { data, error } = useJson<PublicEventLite>(id ? `/api/public/events/${encodeURIComponent(id)}` : null);
   if (error) return <p className="p-3 text-[13px]">{error}</p>;
-  if (!data) return <p className="p-3 text-[13px] text-muted">Loading…</p>;
+  if (!data) return <div className="p-3"><RowsSkeleton /></div>;
   const name = new Map(data.teams.map((t) => [t.id, t.name]));
   const recent = [...data.fixtures].sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? '')).slice(0, 8);
   return (

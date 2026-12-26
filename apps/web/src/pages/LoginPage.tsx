@@ -79,7 +79,7 @@ export default function LoginPage() {
         <div className="absolute inset-0 bg-black/30" aria-hidden="true" />
         <div className="relative p-6 text-white lg:p-12">
           <Link to="/" className="mb-3 inline-flex items-center gap-2 text-[18px] font-extrabold tracking-[-0.02em] text-white no-underline">
-            <LogoMark size={32} /> Chabuka
+            <LogoMark size={32} onDark /> Chabuka
           </Link>
           <p className="m-0 max-w-[30ch] text-[22px] font-extrabold leading-tight tracking-[-0.02em] lg:text-[34px]">
             Find your game. Book the court. Just show up.

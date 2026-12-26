@@ -6,7 +6,7 @@ import { Badge, Button, ButtonLink, Meter, Sheet, Wordmark, cx } from '../compon
 import { sportBackdrop, sportLabel } from '../components/GameCard';
 import { useTheme } from '../lib/theme';
 import { API_BASE } from '../lib/api';
-import { stashIntent } from '../lib/intent';
+import { stashIntents } from '../lib/intent';
 import type { Intent } from '../lib/intent';
 
 // Live data: upcoming open games and approved venues from the public landing
@@ -93,7 +93,7 @@ export default function LandingPage() {
 
   // The general buttons forget an earlier "list your venue" tap, so the first screen asks.
   const signUp = (intent: Intent | null = null) => {
-    stashIntent(intent);
+    stashIntents(intent ? [intent] : []);
     setAuthMode('signup');
   };
 

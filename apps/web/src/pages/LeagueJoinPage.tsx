@@ -46,7 +46,7 @@ export default function LeagueJoinPage() {
       <div className="mx-auto flex max-w-md flex-col gap-4 px-4 py-8">
         <PageHeader title="Help run a league" sub="Sign in or create your account to accept the invite." />
         <Card className="p-4">
-          <AuthForm initialMode="signup" onAuthenticated={() => undefined} />
+          <AuthForm invited initialMode="signup" onAuthenticated={() => undefined} />
         </Card>
       </div>
     );

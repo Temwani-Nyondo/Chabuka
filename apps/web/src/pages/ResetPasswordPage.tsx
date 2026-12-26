@@ -1,3 +1,4 @@
+import { RowsSkeleton } from '../components/ui';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -40,7 +41,7 @@ export default function ResetPasswordPage() {
       <h1>Choose a new password</h1>
       <div className="card">
         {loading ? (
-          <p className="loading">Loading…</p>
+          <RowsSkeleton />
         ) : !session ? (
           <div>
             <p>This reset link has expired or was already used.</p>

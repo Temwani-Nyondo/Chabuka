@@ -1,3 +1,4 @@
+import { RowsSkeleton } from '../components/ui';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
@@ -122,7 +123,7 @@ export default function AdminVenuesPage() {
         ))}
       </div>
       {view === 'venues' && error ? <p className="error">{error}</p> : null}
-      {view === 'venues' && loading ? <p className="loading">Loading…</p> : null}
+      {view === 'venues' && loading ? <RowsSkeleton /> : null}
       {view === 'venues' && !loading && rows.length === 0 ? (
         <EmptyState title="Nothing here" hint={tab === 'pending' ? 'No venues are waiting for approval.' : 'No venues in this list.'} />
       ) : null}

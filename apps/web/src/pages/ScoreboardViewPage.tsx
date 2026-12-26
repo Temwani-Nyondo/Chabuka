@@ -1,3 +1,4 @@
+import { PageSkeleton } from '../components/ui';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Lineups, ScoreFace, Timeline } from '../components/scoreboard/ScoreFace';
@@ -24,7 +25,7 @@ export default function ScoreboardViewPage() {
       </div>
     );
   }
-  if (!bundle || !state) return <div className="page"><p className="loading">Loading scoreboard…</p></div>;
+  if (!bundle || !state) return <PageSkeleton />;
 
   const { board, roster } = bundle;
   const final = board.result;

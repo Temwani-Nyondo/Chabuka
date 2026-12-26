@@ -297,7 +297,7 @@ export default function InvitePage() {
               <p className="m-0 text-[13px] text-muted">
                 {preview.kind === 'match' ? 'Create your account to join. It takes a minute.' : 'Create your account to continue. It takes a minute.'} Already on Chabuka? Choose Log in. Signing up with email? The confirmation link brings you back here, on any phone.
               </p>
-              <AuthForm key={inviteCode} initialMode="signup" onAuthenticated={() => { autoClaim.current = true; }} />
+              <AuthForm key={inviteCode} invited initialMode="signup" onAuthenticated={() => { autoClaim.current = true; }} />
             </div>
           )}
         </>

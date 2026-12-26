@@ -675,6 +675,8 @@ export type CheckInSpaceBookingInput = z.infer<typeof checkInSpaceBookingSchema>
 export const venueStaffSchema = z.object({ venueId: uuid, email: z.string().trim().email().max(120) });
 export type VenueStaffInput = z.infer<typeof venueStaffSchema>;
 export const removeVenueStaffSchema = z.object({ venueId: uuid, userId: uuid });
+export const venueInviteSchema = z.object({ venueId: uuid });
+export const venueInviteClaimSchema = z.object({ code: z.string().trim().min(4).max(40) });
 export type RemoveVenueStaffInput = z.infer<typeof removeVenueStaffSchema>;
 
 /** Price line for players. Native venues never take money: the venue collects it. */

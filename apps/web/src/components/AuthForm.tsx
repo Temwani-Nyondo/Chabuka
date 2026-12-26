@@ -6,7 +6,9 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import Turnstile, { TURNSTILE_SITE_KEY } from './Turnstile';
 import type { TurnstileHandle } from './Turnstile';
 import { pendingForSignUp, pendingQuery } from '../lib/pendingInvite';
-import { intentForSignUp } from '../lib/intent';
+import { intentsForSignUp, peekIntents, stashIntents } from '../lib/intent';
+import type { Intent } from '../lib/intent';
+import RoleChoices, { ROLE_CHOICES } from './RoleChoices';
 
 type Mode = 'signin' | 'signup' | 'forgot';
 
@@ -60,7 +62,10 @@ export default function AuthForm({
   initialMode = 'signin',
   from,
   onAuthenticated,
+  invited = false,
 }: {
+  /** They came for a link (an invite, a staff or parent link): nobody asks them what they do. */
+  invited?: boolean;
   initialMode?: Mode;
   from?: string;
   onAuthenticated?: () => void;
@@ -68,6 +73,9 @@ export default function AuthForm({
   const { loading, user, needsOnboarding, signInWithPassword, signInWithOAuth, googleReturnError } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<Mode>(initialMode);
+  // Asked before the account exists, so the first screens after it are the right ones.
+  const [intents, setIntents] = useState<Intent[]>(() => peekIntents());
+  const [chosen, setChosen] = useState(() => peekIntents().length > 0);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -177,7 +185,7 @@ export default function AuthForm({
         options: {
           // The invite (or page) that brought them here rides on the account, so it survives the confirmation
           // email being opened in another browser.
-          data: { name: name.trim(), ...pendingForSignUp(), ...intentForSignUp() },
+          data: { name: name.trim(), ...pendingForSignUp(), ...(forLink ? {} : intentsForSignUp()) },
           captchaToken: captcha ?? undefined,
           // The confirmation email bounces back to OUR url; Supabase
           // verifies the link and hands the session to the app there.
@@ -251,6 +259,33 @@ export default function AuthForm({
 
   const captchaWidget = <Turnstile ref={captchaRef} onToken={setCaptcha} />;
 
+  const forLink = invited || pendingQuery() !== '';
+  if (mode === 'signup' && !forLink && !chosen) {
+    return (
+      <div className="card auth-card">
+        <div className="auth-head">
+          <h2 className="auth-title">What do you do?</h2>
+          <p className="muted">Pick all that apply. It is one account for all of them.</p>
+        </div>
+        <RoleChoices picked={intents} onChange={setIntents} />
+        <button
+          className="btn btn-primary"
+          type="button"
+          disabled={intents.length === 0}
+          onClick={() => {
+            stashIntents(intents);
+            setChosen(true);
+          }}
+        >
+          Continue
+        </button>
+        <button className="btn btn-ghost" type="button" onClick={() => switchMode('signin')}>
+          Already on Chabuka? Log in
+        </button>
+      </div>
+    );
+  }
+
   const heading =
     mode === 'signup' ? 'Create your account' : mode === 'forgot' ? 'Reset your password' : 'Welcome back';
   const subheading =
@@ -265,6 +300,14 @@ export default function AuthForm({
       <div className="auth-head">
         <h2 className="auth-title">{heading}</h2>
         <p className="muted">{subheading}</p>
+        {mode === 'signup' && !forLink && !sent ? (
+          <p className="muted">
+            {ROLE_CHOICES.filter((c) => intents.includes(c.value)).map((c) => c.label).join(', ')}.{' '}
+            <button type="button" className="link-btn -my-3 min-h-11" onClick={() => setChosen(false)}>
+              Change
+            </button>
+          </p>
+        ) : null}
       </div>
       {SOCIAL_LOGIN_ENABLED && mode !== 'forgot' ? (
       <div className="social-row">

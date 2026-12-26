@@ -1,25 +1,25 @@
 // The Chabuka logo: half a court, which makes a C. Three painted lines, the key and the ball.
-// It always sits on its own tile (blue, or black on a bib colour), because white and lime need a dark ground.
+// Inside the app it has no tile: it takes its colour from what it sits on (--logo-line and --logo-ball in
+// index.css). The browser icon, phone icon and emails keep their tile, because we can't know what is behind them.
 
 import { BIB_PATH } from '../../lib/sportArt';
 
-const BLUE = '#1B3FD8';
-const LIME = '#E4FF3A';
-
-export function LogoMark({ size = 28, ink, className }: { size?: number; ink?: boolean; className?: string }) {
+/** `onDark` is for photos and court floors, where the theme can't tell us the ground is dark. */
+export function LogoMark({ size = 28, onDark, className }: { size?: number; onDark?: boolean; className?: string }) {
+  const line = onDark ? '#ffffff' : 'var(--logo-line)';
+  const ball = onDark ? '#E4FF3A' : 'var(--logo-ball)';
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" className={className ?? 'shrink-0'}>
-      <rect width="64" height="64" rx="8" fill={ink ? '#141414' : BLUE} />
+    <svg width={size} height={size} viewBox="6 6 50 52" aria-hidden="true" className={className ?? 'shrink-0'}>
       {size <= 22 ? (
         <>
-          <path d="M53 11H11V53H53" fill="none" stroke="#fff" strokeWidth="10" />
-          <circle cx="42" cy="32" r="10.5" fill={LIME} />
+          <path d="M53 11H11V53H53" fill="none" style={{ stroke: line }} strokeWidth="10" />
+          <circle cx="42" cy="32" r="10.5" style={{ fill: ball }} />
         </>
       ) : (
         <>
-          <path d="M50 12H12V52H50" fill="none" stroke="#fff" strokeWidth="7" />
-          <path d="M12 23A9 9 0 0 1 12 41" fill="none" stroke="#fff" strokeWidth="2.6" />
-          <circle cx="42" cy="32" r="9" fill={LIME} />
+          <path d="M50 12H12V52H50" fill="none" style={{ stroke: line }} strokeWidth="7" />
+          <path d="M12 23A9 9 0 0 1 12 41" fill="none" style={{ stroke: line }} strokeWidth="2.6" />
+          <circle cx="42" cy="32" r="9" style={{ fill: ball }} />
         </>
       )}
     </svg>
@@ -46,10 +46,10 @@ function Word({ height }: { height: number }) {
   );
 }
 
-export function Wordmark({ size = 28, ink }: { size?: number; ink?: boolean }) {
+export function Wordmark({ size = 28 }: { size?: number }) {
   return (
     <span className="inline-flex items-center gap-2 text-ink" role="img" aria-label="Chabuka">
-      <LogoMark size={size} ink={ink} />
+      <LogoMark size={size} />
       <Word height={Math.round(size * 0.66)} />
     </span>
   );

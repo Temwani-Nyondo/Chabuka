@@ -4,7 +4,7 @@ import { CalendarDays, Heart, MapPin, Share2, Ticket, Trophy } from 'lucide-reac
 import { SPONSOR_TIER_LABELS, SPONSOR_TIERS, formatLabel, standingsProfile } from '@chabuka/shared';
 import type { SponsorTier, StandingsColumn, StandingsProfile } from '@chabuka/shared';
 import { API_BASE } from '../lib/api';
-import { Badge, ButtonLink, Button, Card, Crest, EmptyState, Section, Segmented, Wordmark } from '../components/ui';
+import { Badge, ButtonLink, Button, Card, Crest, EmptyState, Section, Segmented, Wordmark, PageSkeleton } from '../components/ui';
 import { FundraisingProgress } from '../components/Fundraising';
 import { SponsorThisEvent } from '../components/Sponsorship';
 import type { FundraisingSummary } from '../components/Fundraising';
@@ -100,7 +100,7 @@ export default function PublicEventPage() {
       </div>
     );
   }
-  if (!data) return <div className="mx-auto max-w-2xl px-4 py-10 text-muted">Loading…</div>;
+  if (!data) return <PageSkeleton />;
 
   const { event, host, cause, tickets, fundraising, sponsorship, sponsors, updates, fixtures, tables, knockout } = data;
   const profile = standingsProfile(event.sport);

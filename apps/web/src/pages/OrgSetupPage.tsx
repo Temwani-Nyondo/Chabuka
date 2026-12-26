@@ -7,7 +7,7 @@ import { loadSports, whatsappShare } from '../lib/leagues';
 import { NewGroupSet } from '../components/org/OrgGroups';
 import { Field, fieldCls } from '../components/CompetitionForms';
 import { sportLabel } from '../components/GameCard';
-import { Button, Card, Chip, ErrorNote, PageHeader } from '../components/ui';
+import { Button, Card, Chip, ErrorNote, PageHeader, PageSkeleton } from '../components/ui';
 
 // The first visit to a new school or club: your role, its sports, how it groups people, and who helps run it.
 // Every step can be skipped and done later.
@@ -69,7 +69,7 @@ export default function OrgSetupPage() {
     }
   };
 
-  if (!org || !groups) return <div className="mx-auto max-w-md px-4 py-6">{error ? <ErrorNote>{error}</ErrorNote> : <p className="text-muted">Loading…</p>}</div>;
+  if (!org || !groups) return <div className="mx-auto max-w-md px-4 py-6">{error ? <ErrorNote>{error}</ErrorNote> : <PageSkeleton />}</div>;
   const director = groups.role === 'director';
 
   return (

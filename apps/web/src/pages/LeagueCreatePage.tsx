@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { createLeagueSchema, namesFromRows, parseTeamList } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import * as api from '../lib/leagues';
@@ -39,6 +39,18 @@ export default function LeagueCreatePage() {
   useEffect(() => {
     void api.loadSports().then(setSports);
   }, []);
+
+  // Already on Chabuka? Its organiser can send a link to help run it.
+  const [found, setFound] = useState<{ id: string; name: string; area?: string | null }[]>([]);
+  useEffect(() => {
+    const wanted = name.trim();
+    if (!token || wanted.length < 3) {
+      setFound([]);
+      return;
+    }
+    const t = setTimeout(() => void api.browseLeagues(token, wanted).then((r) => setFound(r.leagues.slice(0, 5))).catch(() => setFound([])), 300);
+    return () => clearTimeout(t);
+  }, [token, name]);
 
   const lists = divisions.map((d) => parseTeamList(d.text));
   const names = lists.flat();
@@ -94,6 +106,16 @@ export default function LeagueCreatePage() {
             <Field label="League name">
               <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="Kabulonga Sunday League" />
             </Field>
+            {found.length ? (
+              <div className="flex flex-col gap-1 rounded-2xl border border-line bg-surface-2 p-3">
+                <strong className="text-[13px]">Already on Chabuka? To help run one, ask its organiser for an organiser link.</strong>
+                {found.map((l) => (
+                  <Link key={l.id} to={`/leagues/${l.id}`} className="inline-flex min-h-11 items-center text-[14px] font-semibold text-brand-text">
+                    {l.name}{l.area ? `, ${l.area}` : ''}
+                  </Link>
+                ))}
+              </div>
+            ) : null}
             <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Sport">
               {sports.map((s) => (
                 <Chip key={s.id} on={sportId === s.id} onClick={() => setSportId(s.id)}>{sportLabel(s.name)}</Chip>

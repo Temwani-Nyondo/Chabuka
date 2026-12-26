@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Link2, Plus, Trash2, UserPlus } from 'lucide-react';
+import { Link2, MessageCircle, Plus, Trash2, UserPlus } from 'lucide-react';
 import { DAY_LABELS, venueInstant, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import type { DayKey, SlotType, WeeklyHours } from '@chabuka/shared';
 import { runAction } from '../lib/api';
-import { fetchStaff, fetchWaitAppInfo, setWaitAppLink, startWaitAppConnect } from '../lib/venueBooking';
+import { createManagerLink, fetchStaff, fetchWaitAppInfo, setWaitAppLink, startWaitAppConnect } from '../lib/venueBooking';
 import type { CalendarView, ClosureView, SpaceView, StaffView, WaitAppVenueInfo } from '../lib/venueBooking';
-import { Badge, Button, ButtonLink, Card, ErrorNote, ListRow, Section, Segmented, Sheet } from './ui';
+import { Badge, Button, ButtonLink, Card, ErrorNote, ListRow, Section, Segmented, Sheet, buttonClass } from './ui';
 import { Field, ImageField, fieldCls } from './CompetitionForms';
 import SlotTypesEditor, { slotTypesProblem } from './venue/SlotTypesEditor';
 import { myCurrency } from '../lib/place';
@@ -429,6 +429,17 @@ export function StaffCard({ venueId, token, act }: { venueId: string; token: str
   const [view, setView] = useState<StaffView | null>(null);
   const [email, setEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const makeLink = async () => {
+    setError(null);
+    setCopied(false);
+    try {
+      setLink((await createManagerLink(token, venueId)).url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not make the link.');
+    }
+  };
   const load = () =>
     fetchStaff(token, venueId)
       .then(setView)
@@ -475,6 +486,22 @@ export function StaffCard({ venueId, token, act }: { venueId: string; token: str
             Add
           </Button>
         </div>
+      ) : null}
+      {view?.canManageStaff ? (
+        link ? (
+          <Card className="flex flex-col gap-2 p-3">
+            <p className="m-0 break-all text-[13px]">{link}</p>
+            <p className="m-0 text-[13px] text-muted">One person can use it, within 14 days.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy'}</Button>
+              <a className={`${buttonClass('primary', 'sm')} no-underline`} href={`https://wa.me/?text=${encodeURIComponent(`Help me run our venue on Chabuka: ${link}`)}`} target="_blank" rel="noreferrer">
+                <MessageCircle size={16} aria-hidden="true" /> Send on WhatsApp
+              </a>
+            </div>
+          </Card>
+        ) : (
+          <Button onClick={() => void makeLink()}>Make a manager link</Button>
+        )
       ) : null}
       {error ? <ErrorNote>{error}</ErrorNote> : null}
     </Section>

@@ -286,3 +286,16 @@ export function groupMyBookings(list: MyBooking[]): BookingGroup[] {
   }
   return out;
 }
+
+// --- Manager links --------------------------------------------------------------------
+
+export const createManagerLink = (token: string, venueId: string) =>
+  postJson<{ url: string; expiresAt: string }>('/api/venue-join/create', token, { venueId }, 'Could not make the link.');
+
+export const claimManagerLink = (token: string, code: string) => postJson<{ venueId: string }>('/api/venue-join/claim', token, { code }, 'Could not join.');
+
+export async function managerLinkPreview(code: string): Promise<{ state: 'open' | 'used' | 'expired' | 'not_found'; venueName?: string }> {
+  const res = await fetch(`${API_BASE}/api/venue-join/${encodeURIComponent(code)}`);
+  if (!res.ok) throw new Error('Could not open the link.');
+  return res.json();
+}

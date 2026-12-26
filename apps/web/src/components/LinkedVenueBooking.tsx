@@ -1,3 +1,4 @@
+import { RowsSkeleton } from './ui';
 import { useEffect, useMemo, useState } from 'react';
 import { formatMoney } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -147,7 +148,7 @@ export default function LinkedVenueBooking({
   };
 
   if (error && !info) return <p className="error">{error}</p>;
-  if (!info) return <p className="loading">Loading the venue calendar…</p>;
+  if (!info) return <RowsSkeleton />;
 
   return (
     <div className="card">

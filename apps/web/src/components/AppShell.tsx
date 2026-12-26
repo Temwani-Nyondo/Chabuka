@@ -34,7 +34,7 @@ import { useUnreadCount } from '../lib/notifications';
 import { useAuth } from '../auth/AuthContext';
 import { claimTickets } from '../lib/waitapp';
 import { useIsAdmin } from '../lib/admin';
-import { IconButton, ListRow, Sheet, Wordmark, cx } from './ui';
+import { IconButton, ListRow, Sheet, Wordmark, cx, PageSkeleton } from './ui';
 import { PlacesContext, useLoadPlaces } from '../lib/places';
 import type { Place } from '../lib/places';
 import { workspaceActions, workspaceMenu } from '../lib/workspaceTabs';
@@ -189,7 +189,7 @@ export default function AppShell() {
       {/* Desktop sidebar: the same menu as the phone's bottom bar. */}
       <aside className="on-bib fixed inset-y-0 left-0 z-40 hidden w-64 flex-col overflow-y-auto overscroll-contain [&>*]:shrink-0 border-r-2 border-line px-3 py-4 lg:flex">
         <Link to="/today" className="mb-5 px-2 no-underline" aria-label="Chabuka home">
-          <Wordmark ink />
+          <Wordmark />
         </Link>
         {here ? (
           <>
@@ -277,7 +277,7 @@ export default function AppShell() {
             </>
           ) : (
             <Link to="/today" aria-label="Chabuka home" className="no-underline">
-              <Wordmark size={28} ink />
+              <Wordmark size={28} />
             </Link>
           )}
           <div className="flex shrink-0 items-center">
@@ -293,7 +293,7 @@ export default function AppShell() {
         <main className={cx(detail ? 'pb-28' : 'pb-28 lg:pb-12')}>
           {/* A screen that loads on first open shows this inside the frame; the navigation stays put. */}
           <InviteNotice />
-          <Suspense fallback={<div className="px-4 py-6 text-[14px] text-muted">Loading…</div>}>
+          <Suspense fallback={<PageSkeleton />}>
             <PlacesContext.Provider value={found}>
               <Outlet />
             </PlacesContext.Provider>

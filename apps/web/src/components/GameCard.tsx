@@ -212,7 +212,7 @@ export function NextGameHero({ listing, laterDates = [] }: { listing: MatchListi
       <Link to={`/games/${match.id}`} className="relative block h-[150px] text-white no-underline">
         <img src={backdropFor(sport?.name, match.format)} alt="" className="h-full w-full object-cover" />
         <span className="absolute inset-0 bg-black/40" aria-hidden="true" />
-        <span className="absolute left-3.5 top-3 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[12px] font-bold text-brand-text">
+        <span className="absolute left-3.5 top-3 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[12px] font-bold text-[#1b3fd8]">
           <SportIcon name={sport?.name} size={13} strokeWidth={2.2} />
           {sport ? sportLabel(sport.name) : 'Game'}
           {match.format ? ` · ${match.format}` : ''}

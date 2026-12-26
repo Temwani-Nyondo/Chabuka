@@ -21,6 +21,8 @@ import {
   unitIdsFor,
   upsertSpaceSchema,
   venueInstant,
+  venueInviteClaimSchema,
+  venueInviteSchema,
   venueStaffSchema,
   venueTime,
   venueYmd,
@@ -42,6 +44,7 @@ import type { Write } from './lifecycle.js';
 import { notes } from './notes.js';
 import type { Told } from './notes.js';
 import { venueCall } from './waitapp.js';
+import { isMinor } from './guardians.js';
 import { makeBookingGames, venueLost, type BookingPlan } from './bookingGames.js';
 import { changeMatch } from './games.js';
 
@@ -1502,6 +1505,59 @@ export async function listStaff(svc: SupabaseClient, userId: string, venueId: st
     staff: rows.map((r) => ({ userId: r.user_id, name: names.get(r.user_id) ?? 'Manager', role: r.role, since: r.created_at })),
     canManageStaff: venue.owner_id === userId,
   };
+}
+
+// --- Manager links ------------------------------------------------------------------------
+
+const INVITE_DAYS = 14;
+const appBase = () => (process.env['APP_URL'] ?? 'https://chabuka.waitapp.online').replace(/\/$/, '');
+
+/** The owner's link for a manager who may not have an account yet. One person, once. */
+export async function createManagerInvite(svc: SupabaseClient, userId: string, raw: unknown, deps: { now?: Date } = {}) {
+  const input = venueInviteSchema.parse(raw);
+  const venue = await requireOwner(svc, input.venueId, userId);
+  const now = deps.now ?? new Date();
+  const code = `V-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+  const expires = new Date(now.getTime() + INVITE_DAYS * 24 * 3600 * 1000);
+  const { error } = await svc.from('venue_invites').insert({ code, venue_id: venue.id, invited_by: userId, expires_at: expires.toISOString() });
+  if (error) throw new ActionError(500, 'Could not make the link. Try again.');
+  return { code, url: `${appBase()}/venue/join/${code}`, expiresAt: expires.toISOString() };
+}
+
+type InviteRow = { venue_id: string; expires_at: string; used_by: string | null };
+
+async function inviteRow(svc: SupabaseClient, code: string): Promise<InviteRow | null> {
+  const { data } = await svc.from('venue_invites').select('venue_id,expires_at,used_by').eq('code', code).maybeSingle();
+  return data as InviteRow | null;
+}
+
+export async function managerInvitePreview(svc: SupabaseClient, code: string, deps: { now?: Date } = {}) {
+  const row = await inviteRow(svc, code);
+  if (!row) return { state: 'not_found' as const };
+  if (row.used_by) return { state: 'used' as const };
+  if (new Date(row.expires_at).getTime() < (deps.now ?? new Date()).getTime()) return { state: 'expired' as const };
+  const venue = await loadVenueRow(svc, row.venue_id);
+  return { state: 'open' as const, venueName: venue.name };
+}
+
+export async function claimManagerInvite(svc: SupabaseClient, userId: string, raw: unknown, deps: { now?: Date } = {}) {
+  const { code } = venueInviteClaimSchema.parse(raw);
+  const now = deps.now ?? new Date();
+  const row = await inviteRow(svc, code);
+  if (!row) throw new ActionError(404, 'That link was not found.');
+  if (row.used_by && row.used_by !== userId) throw new ActionError(409, 'That link was already used.');
+  const venue = await loadVenueRow(svc, row.venue_id);
+  // Opening it again after joining just takes them to the venue.
+  if (row.used_by === userId) return { venueId: venue.id };
+  if (new Date(row.expires_at).getTime() < now.getTime()) throw new ActionError(410, 'That link expired. Ask for a new one.');
+  if (await isMinor(svc, userId, now)) throw new ActionError(403, 'Venue managers are adults.');
+  if (venue.owner_id !== userId) {
+    const { error } = await svc.from('venue_staff').upsert({ venue_id: venue.id, user_id: userId, role: 'manager', added_by: venue.owner_id });
+    if (error) throw new ActionError(500, 'Could not add you. Try again.');
+    if (venue.owner_id) await notifyUsers([venue.owner_id], 'venue_staff_added', { venueId: venue.id, title: venue.name });
+    await svc.from('venue_invites').update({ used_by: userId, used_at: now.toISOString() }).eq('code', code);
+  }
+  return { venueId: venue.id };
 }
 
 /** Venues the user owns or helps run, for "My venues". */

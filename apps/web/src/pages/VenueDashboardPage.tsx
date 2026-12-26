@@ -2,13 +2,14 @@ import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Building, Link2, Plus } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import GooglePlacePicker from '../components/GooglePlacePicker';
 import type { GooglePlacePick } from '../components/GooglePlacePicker';
 import { googleMapsKey } from '../lib/googleMaps';
 import { createVenueAction, runAction } from '../lib/api';
 import { fetchMyVenues } from '../lib/venueBooking';
+import { findVenues } from '../lib/venues';
 import type { MyVenue } from '../lib/venueBooking';
 import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Sheet, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
@@ -119,6 +120,15 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
   const [days, setDays] = useState<DayKey[]>([...DAYS]);
   const [busy, setBusy] = useState(false);
 
+  // Already listed? Claim it, or get a manager link from whoever runs it, instead of making a second page.
+  const me = useAuth().session?.user.id ?? '';
+  const [found, setFound] = useState<Awaited<ReturnType<typeof findVenues>>>([]);
+  useEffect(() => {
+    if (!open) return;
+    const t = setTimeout(() => void findVenues(name, me).then(setFound).catch(() => setFound([])), 300);
+    return () => clearTimeout(t);
+  }, [open, name, me]);
+
   // Midnight as a closing time means the end of the day.
   const badHours = !!opens && !!closes && closes !== '00:00' && closes <= opens;
 
@@ -174,6 +184,20 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
         <Field label="Name">
           <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
         </Field>
+        {found.length ? (
+          <div className="flex flex-col gap-2 rounded-2xl border border-line bg-surface-2 p-3">
+            <strong className="text-[13px]">Already on Chabuka? Use it instead of listing it again.</strong>
+            {found.map((v) => (
+              <span key={v.id} className="flex flex-wrap items-center gap-x-2 text-[14px]">
+                <span className="min-w-0 flex-1">{v.name}{v.area ? `, ${v.area}` : ''}</span>
+                <Link to={`/venues/${v.id}`} className="inline-flex min-h-11 items-center font-semibold text-brand-text">
+                  {v.claimed ? 'View' : 'Claim it'}
+                </Link>
+                {v.claimed ? <span className="w-full text-[13px] text-muted">Someone manages it. Ask them for a manager link.</span> : null}
+              </span>
+            ))}
+          </div>
+        ) : null}
         <div className="flex flex-col gap-1.5 text-[13px] font-semibold">
           Location: search or drop a pin
           <GooglePlacePicker onPick={onPlacePick} />

@@ -10,7 +10,7 @@ import { fetchSports } from '../lib/matches';
 import { saveFile } from '../lib/saveFile';
 import * as api from '../lib/orgs';
 import type { OrgTeam, OrgView, RosterRow, StaffRole } from '../lib/orgs';
-import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet } from '../components/ui';
+import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet, PageSkeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 import OrgEventsPanel from '../components/OrgEventsPanel';
 import OrgActivities from '../components/activity/OrgActivities';
@@ -231,7 +231,7 @@ export default function OrgPage() {
   if (!view) {
     return (
       <div className="mx-auto max-w-3xl px-4 pt-4">
-        {error ? <ErrorNote>{error}</ErrorNote> : <p className="text-muted">Loading…</p>}
+        {error ? <ErrorNote>{error}</ErrorNote> : <PageSkeleton />}
       </div>
     );
   }

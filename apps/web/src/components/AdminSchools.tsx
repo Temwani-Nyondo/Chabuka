@@ -1,3 +1,4 @@
+import { RowsSkeleton } from './ui';
 import { useCallback, useEffect, useState } from 'react';
 import EmptyState from './EmptyState';
 import { fetchCharityForReview, fetchOrgsForReview, reviewCharityAction, reviewOrgAction } from '../lib/admin';
@@ -60,7 +61,7 @@ export default function AdminSchools({ token }: { token: string }) {
         ))}
       </div>
       {error ? <p className="error">{error}</p> : null}
-      {loading ? <p className="loading">Loading…</p> : null}
+      {loading ? <RowsSkeleton /> : null}
       {!loading && rows.length === 0 ? <EmptyState title="Nothing here" hint={status === 'pending' ? 'No schools or clubs are waiting.' : 'None in this list.'} /> : null}
       {rows.map((o) => (
         <article className="card" key={o.id}>

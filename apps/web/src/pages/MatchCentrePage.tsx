@@ -5,7 +5,7 @@ import MatchFoundOverlay from '../components/MatchFoundOverlay';
 import { sportBackdrop } from '../components/ui/sport';
 import { averageFrameMs } from '@chabuka/shared';
 import type { FramesState } from '@chabuka/shared';
-import { Card, ResultPill } from '../components/ui';
+import { Card, ResultPill, PageSkeleton } from '../components/ui';
 import { Lineups, ScoreFace, Timeline } from '../components/scoreboard/ScoreFace';
 import StreamEmbed from '../components/StreamEmbed';
 import TiePanel from '../components/TiePanel';
@@ -59,7 +59,7 @@ export default function MatchCentrePage() {
       </div>
     );
   }
-  if (!m) return <div className="page"><p className="loading">Loading match…</p></div>;
+  if (!m) return <PageSkeleton />;
 
   // While it is played the scoreboard has the score; once there is a result, the result is the score.
   const framesState = state?.kind === 'frames' ? (state as FramesState) : null;

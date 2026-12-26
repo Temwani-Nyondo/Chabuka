@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Megaphone } from 'lucide-react';
 import { API_BASE } from '../lib/api';
-import { Button, ErrorNote, Sheet } from './ui';
+import { Button, ErrorNote, Sheet, RowsSkeleton } from './ui';
 
 // Post a game into one of your circles (a game belongs to one circle). Its organiser or a player in it can.
 export default function ShareToCircle({ matchId, token, onDone }: { matchId: string; token: string; onDone?: () => void }) {
@@ -37,7 +37,7 @@ export default function ShareToCircle({ matchId, token, onDone }: { matchId: str
         <div className="flex flex-col gap-2">
           {error ? <ErrorNote>{error}</ErrorNote> : null}
           {done ? <p className="m-0 text-[14px]">{done}</p> : null}
-          {circles === null ? <p className="text-muted">Loading…</p> : circles.length === 0 ? <p className="text-[14px] text-muted">You are not in any circles yet.</p> : null}
+          {circles === null ? <RowsSkeleton /> : circles.length === 0 ? <p className="text-[14px] text-muted">You are not in any circles yet.</p> : null}
           {!done ? circles?.map((c) => <Button key={c.id} onClick={() => void share(c.id, c.name)}>{c.name}</Button>) : null}
         </div>
       </Sheet>

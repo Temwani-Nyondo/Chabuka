@@ -6,7 +6,7 @@ import { API_BASE } from '../lib/api';
 import { useAuth } from '../auth/AuthContext';
 import { ORG_KIND_LABEL, askToJoinOrg, fetchOrgStanding } from '../lib/orgs';
 import type { OrgKind } from '../lib/orgs';
-import { Badge, Button, ButtonLink, Card, EmptyState, Section, StatTile, Wordmark } from '../components/ui';
+import { Badge, Button, ButtonLink, Card, EmptyState, Section, StatTile, Wordmark, PageSkeleton } from '../components/ui';
 
 // Public organisation page (/o/:id): an approved organisation's events and totals, for anyone with the link.
 
@@ -76,7 +76,7 @@ export default function PublicOrgPage() {
       </div>
     );
   }
-  if (!data) return <div className="mx-auto max-w-2xl px-4 py-10 text-muted">Loading…</div>;
+  if (!data) return <PageSkeleton />;
 
   const { org, upcoming, past, totals } = data;
   const share = async () => {

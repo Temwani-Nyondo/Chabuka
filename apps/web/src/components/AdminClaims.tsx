@@ -1,3 +1,4 @@
+import { RowsSkeleton } from './ui';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import EmptyState from './EmptyState';
@@ -140,7 +141,7 @@ export default function AdminClaims({ token, view }: Props) {
     <>
       {error ? <p className="error">{error}</p> : null}
       {notice ? <p>{notice}</p> : null}
-      {loading ? <p className="loading">Loading…</p> : null}
+      {loading ? <RowsSkeleton /> : null}
       {!loading && claims.length === 0 ? <EmptyState title="No claims waiting" hint="Ownership claims show up here." /> : null}
       {claims.map((c) => (
         <article className="card" key={c.id}>

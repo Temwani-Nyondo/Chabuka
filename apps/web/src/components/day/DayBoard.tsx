@@ -3,7 +3,7 @@ import EventScreens from './EventScreens';
 import { ArrowRight, Check, Copy, KeyRound, Plus, Power, Trash2 } from 'lucide-react';
 import { courtWords } from '@chabuka/shared';
 import type { CourtKind, DayBoardView, DayCourt, DayMatch } from '@chabuka/shared';
-import { Badge, Button, Card, EmptyState, ErrorNote, Section, cx } from '../ui';
+import { Badge, Button, Card, EmptyState, ErrorNote, Section, cx, RowsSkeleton } from '../ui';
 import * as api from '../../lib/courts';
 
 // The organiser's Day board: every court, table or pitch with what is on it, the matches ready to play, and one tap to
@@ -51,7 +51,7 @@ export default function DayBoard({ token, competitionId, onChanged }: { token: s
     }
   };
 
-  if (!view) return error ? <ErrorNote>{error}</ErrorNote> : <p className="m-0 text-[14px] text-muted">Loading the day board…</p>;
+  if (!view) return error ? <ErrorNote>{error}</ErrorNote> : <RowsSkeleton />;
 
   const kind: CourtKind = view.kind;
   const words = courtWords(kind);

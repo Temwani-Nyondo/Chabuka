@@ -1671,6 +1671,8 @@ const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string
   ['/api/orgs/groups/remove', orgGroups.removeGroup],
   ['/api/orgs/groups/assign', orgGroups.assignPupils],
   ['/api/orgs/groups/move-up', orgGroups.moveUp],
+  ['/api/venue-join/create', vb.createManagerInvite],
+  ['/api/venue-join/claim', vb.claimManagerInvite],
   ['/api/orgs/staff/ask', orgGroups.askToHelpRun],
   ['/api/orgs/staff/ask/decide', orgGroups.decideStaffRequest],
   ['/api/orgs/staff/invite', orgs.inviteStaff],
@@ -1717,6 +1719,14 @@ app.get('/api/orgs/join/:code', async (req, res) => {
     res.json(await orgs.staffInvitePreview(createServiceClient(), String(req.params['code']).slice(0, 40)));
   } catch (err) {
     sendError(res, err, 'staff invite preview');
+  }
+});
+app.get('/api/venue-join/:code', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await vb.managerInvitePreview(createServiceClient(), String(req.params['code']).slice(0, 40)));
+  } catch (err) {
+    sendError(res, err, 'venue manager link preview');
   }
 });
 app.get('/api/orgs/roster-claim/:code', async (req, res) => {

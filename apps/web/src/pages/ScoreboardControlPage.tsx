@@ -25,7 +25,7 @@ import {
 import type { ControlBundle } from '../lib/scoreboard';
 import { fetchRuleBook } from '../lib/teamAdmin';
 import type { RuleBookView } from '../lib/teamAdmin';
-import { Segmented } from '../components/ui';
+import { Segmented, PageSkeleton, RowsSkeleton } from '../components/ui';
 
 type Role = 'score' | 'time' | 'rules';
 
@@ -198,7 +198,7 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
       </div>
     );
   }
-  if (!bundle || !state) return <div className="page"><p className="loading">Loading scoreboard…</p></div>;
+  if (!bundle || !state) return <PageSkeleton />;
 
   const { board } = bundle;
   const cfg = board.config;
@@ -744,7 +744,7 @@ function RulesPanel({ token, target }: { token: string | undefined; target: { ty
   }, [token, type, targetId]);
   if (!target) return <p className="hint">This scoreboard is not linked to a game, so it has no rule book.</p>;
   if (error) return <p className="error">{error}</p>;
-  if (!book) return <p className="loading">Loading the rules…</p>;
+  if (!book) return <RowsSkeleton />;
   return (
     <div className="card sb-panel">
       <strong>{book.title}</strong>

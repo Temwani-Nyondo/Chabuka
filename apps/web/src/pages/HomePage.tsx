@@ -17,6 +17,7 @@ import { peekPendingInvite } from '../lib/pendingInvite';
 import { useMatchActions } from '../lib/useMatchActions';
 import { fetchCircleUpdates, fetchTeamSummaries } from '../lib/today';
 import NeedsYouList from '../components/NeedsYouList';
+import SetUpNext from '../components/SetUpNext';
 import { fetchFollowing } from '../lib/social';
 import { fetchFollowedLeagues } from '../lib/leagues';
 import type { FeedItem } from '../lib/social';
@@ -124,6 +125,8 @@ export default function HomePage() {
           </ButtonLink>
         </Card>
       ) : null}
+
+      {pendingInvite ? null : <SetUpNext />}
 
       {/* Sports are no longer asked before you're in: a short nudge until some are picked. */}
       {sportsCount === 0 && !pendingInvite ? (

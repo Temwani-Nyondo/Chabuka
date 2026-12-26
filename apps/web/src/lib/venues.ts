@@ -113,3 +113,13 @@ export async function fetchVenueTickets(bookingIds: string[]): Promise<Ticket[]>
   const rows = (data ?? []).map((r) => ticketSchema.safeParse(r));
   return rows.filter((r): r is { success: true; data: Ticket } => r.success).map((r) => r.data);
 }
+
+/** Listed venues by name, so nobody makes a second page for one that is here. */
+export async function findVenues(name: string, notOwnedBy: string): Promise<{ id: string; name: string; area: string | null; claimed: boolean }[]> {
+  const wanted = name.replace(/[%_\\]/g, '').trim();
+  if (!supabase || wanted.length < 3) return [];
+  const { data } = await supabase.from('venues').select('id,name,area,owner_id').eq('status', 'approved').ilike('name', `%${wanted}%`).limit(6);
+  return ((data ?? []) as { id: string; name: string; area: string | null; owner_id: string | null }[])
+    .filter((v) => v.owner_id !== notOwnedBy)
+    .map((v) => ({ id: v.id, name: v.name, area: v.area, claimed: !!v.owner_id }));
+}

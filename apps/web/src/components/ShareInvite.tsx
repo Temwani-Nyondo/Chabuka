@@ -4,7 +4,7 @@ import { useAuth } from '../auth/AuthContext';
 import { inviteToMatchAction, shareLinkAction, type ShareLinkResult } from '../lib/api';
 import { fetchCircles } from '../lib/circles';
 import { fetchMyTeams } from '../lib/teams';
-import { Button, ErrorNote, Sheet, buttonClass } from './ui';
+import { Button, ErrorNote, Sheet, buttonClass, RowsSkeleton } from './ui';
 
 // One share sheet for both kinds of link:
 // - a game (matchId): a link anyone can open to see the game and join it, plus (for players in it) a nudge to one
@@ -145,7 +145,7 @@ export function ShareInvite({
             <div className="flex flex-col gap-2 border-t border-line pt-4">
               <p className="text-[13px] font-bold text-ink">Tell people on Chabuka</p>
               {groups === null ? (
-                <p className="text-[13px] text-muted">Loading your circles and teams...</p>
+                <RowsSkeleton />
               ) : groups.length === 0 ? (
                 <p className="text-[13px] text-muted">Join a circle or team to invite it here. You can still share the link above.</p>
               ) : (

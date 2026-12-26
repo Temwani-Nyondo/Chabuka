@@ -4,7 +4,7 @@ import { CalendarDays, Copy, KeyRound, Plus, Shield, Smartphone, Trash2, UserPlu
 import { useAuth } from '../auth/AuthContext';
 import * as fam from '../lib/family';
 import type { Child, ChildDashboard } from '../lib/family';
-import { Avatar, Badge, Button, Card, Chip, EmptyState, ErrorNote, PageHeader, Section, Segmented, Sheet } from '../components/ui';
+import { Avatar, Badge, Button, Card, Chip, EmptyState, ErrorNote, PageHeader, Section, Segmented, Sheet, RowsSkeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 import { myZone } from '../lib/place';
 
@@ -141,7 +141,7 @@ function ChildSheet({ child, token, onClose, onChanged }: { child: Child; token:
           {week ? (
             <WeekList data={week} onAnswer={(pollId, response) => void run(() => fam.actForChild(token, child.id, 'answer_poll', { pollId, response }), loadWeek)} />
           ) : (
-            <p className="text-[14px] text-muted">Loading…</p>
+            <RowsSkeleton />
           )}
         </Section>
 

@@ -9,7 +9,7 @@ import { useAuth } from '../auth/AuthContext';
 import ScoreInput from '../components/ScoreInput';
 import * as api from '../lib/pool';
 import type { MyPool, PoolEventView, PoolMatchView, PoolTableRow } from '../lib/pool';
-import { Badge, Button, ButtonLink, Card, EmptyState, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet } from '../components/ui';
+import { Badge, Button, ButtonLink, Card, EmptyState, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet, PageSkeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 import DrawView from '../components/draw/DrawView';
 import DrawSetup from '../components/draw/DrawSetup';
@@ -388,7 +388,7 @@ export function PoolEventPage() {
 
   const [correcting, setCorrecting] = useState<string | null>(null);
 
-  if (!v) return <div className="mx-auto max-w-2xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <p className="text-muted">Loading…</p>}</div>;
+  if (!v) return <div className="mx-auto max-w-2xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <PageSkeleton />}</div>;
   const s = v.settings;
   // Matches grouped by stage and round in playing order (the draw's bracket keeps losers' rounds apart).
   const keyOf = (m: PoolMatchView) => `${m.stage}|${m.bracket ?? ''}|${m.stage === 'group' ? m.group : m.round}`;

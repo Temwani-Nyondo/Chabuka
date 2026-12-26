@@ -1,3 +1,4 @@
+import { AppSkeleton } from '../components/ui';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { SIGNED_OUT_KEY, useAuth } from './AuthContext';
 import { isSupabaseConfigured } from '../lib/supabase';
@@ -22,11 +23,7 @@ export default function ProtectedRoute() {
 
   if (!isSupabaseConfigured) return <SetupNotice />;
   if (loading)
-    return (
-      <div className="page">
-        <p className="loading">Loading…</p>
-      </div>
-    );
+    return <AppSkeleton />;
   if (!user) {
     // Signed out inside the app (or the session expired, or a shared link was
     // opened while signed out): the login page, not the marketing landing.

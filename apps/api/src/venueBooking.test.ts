@@ -33,6 +33,7 @@ function world() {
     venue_spaces: new Map(),
     venue_closures: new Map(),
     venue_staff: new Map(),
+    venue_invites: new Map(),
     booking_groups: new Map(),
     bookings: new Map(),
     tickets: new Map(),
@@ -46,6 +47,7 @@ function world() {
   };
   const keys: Record<string, (r: Row) => string> = {
     venue_staff: (r) => `${String(r['venue_id'])}:${String(r['user_id'])}`,
+    venue_invites: (r) => String(r['code']),
     team_members: (r) => `${String(r['team_id'])}:${String(r['user_id'])}`,
   };
   const client = {
@@ -329,5 +331,30 @@ describe('linked venue: the same calls go to WaitApp', () => {
     expect(w.t.venue_spaces!.get(w.spaceId)!['waitapp_type_id']).toBe('type-new');
     expect(waCalls.find((c) => c.path === '/api/partner/chabuka/hours')?.body).toEqual({ operatingHours: HOURS });
     expect(waCalls.find((c) => c.path === '/api/partner/chabuka/bookings/walk-in')?.body).toMatchObject({ typeId: 'type-new', date: '2027-01-07', startTime: '09:00', customerName: 'Mr Phiri' });
+  });
+});
+
+describe('manager links', () => {
+  it('lets the owner invite one person who was not on Chabuka yet, once', async () => {
+    const w = world();
+    await expect(vb.createManagerInvite(w.client, STRANGER, { venueId: VENUE }, deps)).rejects.toThrow(/Only the venue owner/);
+    const link = await vb.createManagerInvite(w.client, OWNER, { venueId: VENUE }, deps);
+    expect(link.url).toContain(`/venue/join/${link.code}`);
+    expect(await vb.managerInvitePreview(w.client, link.code, deps)).toEqual({ state: 'open', venueName: 'Arena' });
+
+    expect(await vb.claimManagerInvite(w.client, STAFF, { code: link.code }, deps)).toEqual({ venueId: VENUE });
+    expect(w.t.venue_staff!.get(`${VENUE}:${STAFF}`)).toMatchObject({ role: 'manager' });
+    // Opening it again is harmless for them, and closed to anyone else.
+    expect(await vb.claimManagerInvite(w.client, STAFF, { code: link.code }, deps)).toEqual({ venueId: VENUE });
+    await expect(vb.claimManagerInvite(w.client, STRANGER, { code: link.code }, deps)).rejects.toThrow(/already used/);
+    expect(await vb.managerInvitePreview(w.client, link.code, deps)).toEqual({ state: 'used' });
+  });
+
+  it('stops working after two weeks', async () => {
+    const w = world();
+    const link = await vb.createManagerInvite(w.client, OWNER, { venueId: VENUE }, deps);
+    const later = { now: new Date(NOW.getTime() + 15 * 24 * 3600 * 1000) };
+    expect(await vb.managerInvitePreview(w.client, link.code, later)).toEqual({ state: 'expired' });
+    await expect(vb.claimManagerInvite(w.client, STAFF, { code: link.code }, later)).rejects.toThrow(/expired/);
   });
 });

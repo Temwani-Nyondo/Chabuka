@@ -7,7 +7,7 @@ import * as api from '../../lib/leagues';
 import type { LeagueDesk, LeagueView } from '../../lib/leagues';
 import { Field, fieldCls, ImageField } from '../CompetitionForms';
 import FileUpload, { appendLines } from '../FileUpload';
-import { Badge, Button, Card, ErrorNote, ListRow, Section, Segmented, Sheet } from '../ui';
+import { Badge, Button, Card, ErrorNote, ListRow, Section, Segmented, Sheet, RowsSkeleton } from '../ui';
 import { myZone } from '../../lib/place';
 import { fetchFees, payFee, type FeeStatus } from '../../lib/fees';
 import { isNativeApp } from '../../native/platform';
@@ -397,7 +397,7 @@ function NextSeason({ token, leagueId, from, busy, error, onStart }: { token: st
   useEffect(() => {
     api.fetchNextSeason(token, leagueId, from, move).then(setPlan).catch(() => setPlan(null));
   }, [token, leagueId, from, move]);
-  if (!plan) return <p className="m-0 text-[14px] text-muted">Loading…</p>;
+  if (!plan) return <RowsSkeleton />;
   return (
     <div className="flex flex-col gap-3">
       <Field label="Season name">

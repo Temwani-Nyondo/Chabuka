@@ -396,6 +396,47 @@ export function Skeleton({ className }: { className?: string }) {
   return <span className={cx('block animate-pulse rounded-xl bg-surface-2', className)} aria-hidden="true" />;
 }
 
+/** The shape of a page while it is on its way, in place of the word "Loading". */
+export function PageSkeleton({ className }: { className?: string }) {
+  return (
+    <div role="status" aria-label="Loading" className={cx('mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-5', className)}>
+      <Skeleton className="h-4 w-32" />
+      <Skeleton className="h-9 w-56" />
+      <Skeleton className="h-40" />
+      <Skeleton className="h-20" />
+      <Skeleton className="h-20" />
+    </div>
+  );
+}
+
+/** A few rows of a list on their way. */
+export function RowsSkeleton() {
+  return (
+    <div role="status" aria-label="Loading" className="flex flex-col gap-2">
+      <Skeleton className="h-12" />
+      <Skeleton className="h-12" />
+    </div>
+  );
+}
+
+/** While we find out who is signed in: the app's own frame, so nothing jumps when it arrives. */
+export function AppSkeleton() {
+  return (
+    <div className="app min-h-dvh bg-bg" data-bib="play">
+      <div className="on-bib fixed inset-y-0 left-0 hidden w-64 border-r-2 border-line lg:block" />
+      <div className="on-bib h-14 border-b-2 border-line lg:hidden" />
+      <div className="lg:pl-64">
+        <PageSkeleton />
+      </div>
+      <div className="fixed inset-x-0 bottom-0 flex justify-around border-t-2 border-line bg-bg px-3 py-3 lg:hidden" aria-hidden="true">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <Skeleton key={i} className="h-10 w-12" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ErrorNote({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLParagraphElement | null>(null);
   // Once per message. Markup children are new every render, so they count once, when they appear.

@@ -56,7 +56,7 @@ export default function JoinGate({
             <p className="m-0 text-[13px] text-muted">
               Create your account to continue. It takes a minute, and you come straight back here. Already on Chabuka? Choose Log in.
             </p>
-            <AuthForm key={pathname} initialMode="signup" from={pathname} />
+            <AuthForm key={pathname} invited initialMode="signup" from={pathname} />
           </div>
         </>
       ) : null}
