@@ -149,7 +149,7 @@ export default function AppShell() {
   return (
     <div className="app min-h-dvh bg-bg text-ink">
       {/* Desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-line bg-surface px-3 py-4 lg:flex">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col overflow-y-auto overscroll-contain [&>*]:shrink-0 border-r border-line bg-surface px-3 py-4 lg:flex">
         <Link to="/today" className="mb-5 px-2 no-underline" aria-label="Chabuka home">
           <Wordmark />
         </Link>

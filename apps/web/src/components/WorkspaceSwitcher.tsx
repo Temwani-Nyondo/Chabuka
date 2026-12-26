@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Building, Check, ChevronsUpDown, CircleUserRound, GraduationCap, Trophy } from 'lucide-react';
+import { Building, Check, ChevronsUpDown, CircleUserRound, GraduationCap, LogOut, Settings, Trophy } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext';
 import type { Place } from '../lib/places';
 import { rememberWorkspace } from '../lib/workspace';
 import { cx, ListRow, Sheet } from './ui';
@@ -15,6 +16,7 @@ const LOOK = {
 export default function WorkspaceSwitcher({ places, here, className }: { places: Place[]; here: Place | null; className?: string }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const { signOut } = useAuth();
   if (!places.length) return null;
   const go = (path: string) => {
     setOpen(false);
@@ -37,6 +39,11 @@ export default function WorkspaceSwitcher({ places, here, className }: { places:
             const L = LOOK[p.type];
             return <ListRow key={p.path} onClick={() => go(p.path)} leading={<L.icon size={20} />} title={p.name} sub={L.kind} trailing={here?.path === p.path ? <Check size={18} /> : null} />;
           })}
+        </div>
+        {/* Inside a place the bottom bar has no You tab, so these are reached from here. */}
+        <div className="mt-3 overflow-hidden rounded-2xl border border-line">
+          <ListRow onClick={() => go('/you/settings')} leading={<Settings size={20} />} title="Settings" sub="Light or dark, your details" />
+          <ListRow onClick={() => { setOpen(false); rememberWorkspace(null); void signOut(); }} leading={<LogOut size={20} />} title="Sign out" />
         </div>
       </Sheet>
     </>
