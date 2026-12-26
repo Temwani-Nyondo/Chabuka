@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { classifyEnder, endpointDelay, speechSegments, splitSentences } from '@chabuka/shared';
 import type { SpeechSegment } from '@chabuka/shared';
+import { canSpeak, hush, sayAloud } from '../native/speech';
+import { isNativeApp } from '../native/platform';
 import { blobToDataUrl, recordingToWav } from './voice';
 
 // Hands-free conversation, fully in the browser. The mic stays open and a voice
@@ -256,12 +258,11 @@ export function createSpeaker(
   stream: MediaStream | null,
   hooks?: { onStart?: () => void; onBarge?: () => void },
 ): Speaker {
-  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
   let outcomeResolve: (o: 'done' | 'barged') => void = () => undefined;
   const outcome = new Promise<'done' | 'barged'>((r) => {
     outcomeResolve = r;
   });
-  if (!synth) {
+  if (!canSpeak()) {
     return {
       push: () => undefined,
       retract: () => undefined,
@@ -279,7 +280,6 @@ export function createSpeaker(
   let bargeTimer: number | undefined;
   let pauseTimer: number | undefined;
   let meter: MicMeter | null = null;
-  let preferred: SpeechSynthesisVoice | null | undefined;
 
   const finish = (result: 'done' | 'barged') => {
     if (settled) return;
@@ -315,7 +315,7 @@ export function createSpeaker(
         }
         loudFor = level > threshold ? loudFor + 100 : 0;
         if (loudFor > VAD_BARGE_MS) {
-          synth.cancel();
+          hush();
           hooks?.onBarge?.();
           finish('barged');
         }
@@ -338,17 +338,6 @@ export function createSpeaker(
       startBargeWatch();
       hooks?.onStart?.();
     }
-    if (preferred === undefined) {
-      const voices = synth.getVoices();
-      preferred =
-        voices.find((v) => v.lang.toLowerCase().startsWith('en') && /natural|online|google/i.test(v.name)) ??
-        voices.find((v) => v.lang.toLowerCase().startsWith('en')) ??
-        null;
-    }
-    const utter = new SpeechSynthesisUtterance(seg.text);
-    if (preferred) utter.voice = preferred;
-    utter.rate = seg.rate;
-    utter.pitch = seg.pitch;
     let fired = false;
     const next = () => {
       if (fired) return;
@@ -357,9 +346,7 @@ export function createSpeaker(
       if (seg.pauseAfterMs > 0) pauseTimer = window.setTimeout(pump, seg.pauseAfterMs);
       else pump();
     };
-    utter.onend = next;
-    utter.onerror = next;
-    synth.speak(utter);
+    void sayAloud(seg.text, { rate: seg.rate, pitch: seg.pitch }).then(next);
   };
 
   const enqueue = (text: string) => {
@@ -369,7 +356,7 @@ export function createSpeaker(
     queue.push(...pieces);
   };
 
-  synth.cancel();
+  hush();
   return {
     push(text) {
       if (settled || ended) return;
@@ -385,7 +372,7 @@ export function createSpeaker(
       queue = [];
       spokeAny = false;
       // Whatever sentence is mid-air is cut off; its end event moves on to the next.
-      if (running) synth.cancel();
+      if (running) hush();
     },
     end(finalReply) {
       if (settled) return outcome;
@@ -397,7 +384,7 @@ export function createSpeaker(
       return outcome;
     },
     cancel() {
-      synth.cancel();
+      hush();
       finish('done');
     },
   };
@@ -420,6 +407,7 @@ export interface RespondHandlers {
 }
 
 const MAX_TURNS = 30;
+const READING_MS = 15_000;
 
 /**
  * The hands-free loop: listen, transcribe, hand the words to `respond`, speak
@@ -449,7 +437,7 @@ export function useLiveConversation(opts: {
       activeRef.current = false;
       stopCaptureRef.current?.();
       speakerRef.current?.cancel();
-      window.speechSynthesis?.cancel();
+      hush();
     },
     [],
   );
@@ -457,7 +445,7 @@ export function useLiveConversation(opts: {
   const stop = useCallback(() => {
     activeRef.current = false;
     speakerRef.current?.cancel();
-    window.speechSynthesis?.cancel();
+    hush();
     stopCaptureRef.current?.();
     setHearing('');
     setState('off');
@@ -465,8 +453,8 @@ export function useLiveConversation(opts: {
 
   const start = useCallback(async () => {
     if (activeRef.current) return;
-    if (typeof MediaRecorder === 'undefined' || !window.speechSynthesis) {
-      optsRef.current.onError('Live voice is not supported in this browser. Try Chrome or Edge.');
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices) {
+      optsRef.current.onError(isNativeApp() ? 'Live voice needs a newer Android System WebView. Update it in the Play Store, or type to me.' : 'Live voice is not supported in this browser. Try Chrome or Edge, or type to me.');
       return;
     }
     let stream: MediaStream;
@@ -507,7 +495,8 @@ export function useLiveConversation(opts: {
           },
           {
             getLiveText: () => liveText,
-            idleMs: idleStrikes === 0 ? IDLE_FIRST_MS : IDLE_SECOND_MS,
+            // An answer in writing takes time to read before replying.
+            idleMs: (idleStrikes === 0 ? IDLE_FIRST_MS : IDLE_SECOND_MS) + (canSpeak() ? 0 : READING_MS),
             ...(interrupted ? { minSpeechMs: 200, fixedSilenceMs: 800 } : {}),
           },
         ).catch(() => null);
@@ -549,6 +538,7 @@ export function useLiveConversation(opts: {
               : heardError
                 ? "I'm having trouble hearing you right now. Give it a moment and try again, or type to me."
                 : "Sorry, I didn't catch that. Say that again?";
+          if (!canSpeak()) optsRef.current.onScripted?.(null, message);
           await speakText(message, stream);
           continue;
         }
@@ -590,7 +580,7 @@ export function useLiveConversation(opts: {
       speakerRef.current?.cancel();
       speakerRef.current = null;
       stream.getTracks().forEach((t) => t.stop());
-      window.speechSynthesis?.cancel();
+      hush();
       setState('off');
       setHearing('');
     }

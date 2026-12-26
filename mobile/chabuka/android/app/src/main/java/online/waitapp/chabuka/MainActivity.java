@@ -23,6 +23,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // Local plugin: save files straight to Downloads/Chabuka (see DownloadsPlugin).
         registerPlugin(DownloadsPlugin.class);
+        // Local plugin: Gaffer's voice, which the WebView does not have (see SpeechPlugin).
+        registerPlugin(SpeechPlugin.class);
         super.onCreate(savedInstanceState);
 
         View content = findViewById(android.R.id.content);

@@ -1,3 +1,5 @@
+import { hush, sayAloud } from '../native/speech';
+
 // Shared browser voice helpers. Meta's transcribe endpoint only takes WAV
 // (mono 16-bit PCM); the mic usually records webm/opus, so decode it here
 // and re-encode 16 kHz mono WAV — no server ffmpeg needed.
@@ -78,20 +80,10 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
 // the onboarding chat has no barge-in engine, so starting a new turn or
 // leaving the page stops the voice.
 export function speakReply(text: string): void {
-  const synth = window.speechSynthesis;
-  if (!synth) return;
-  synth.cancel();
-  const voices = synth.getVoices();
-  const preferred =
-    voices.find((v) => v.lang.toLowerCase().startsWith('en') && /natural|online|google/i.test(v.name)) ??
-    voices.find((v) => v.lang.toLowerCase().startsWith('en')) ??
-    null;
-  const utter = new SpeechSynthesisUtterance(text.slice(0, 400));
-  if (preferred) utter.voice = preferred;
-  utter.rate = 1;
-  synth.speak(utter);
+  hush();
+  void sayAloud(text.slice(0, 400));
 }
 
 export function stopSpeaking(): void {
-  window.speechSynthesis?.cancel();
+  hush();
 }

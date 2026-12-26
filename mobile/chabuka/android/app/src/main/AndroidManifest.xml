@@ -39,6 +39,13 @@
         </provider>
     </application>
 
+    <!-- Android 11+ hides the phone's text-to-speech from an app that does not say it uses it (Gaffer's voice). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
