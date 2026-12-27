@@ -36,8 +36,9 @@ export interface PublicGame {
   title: string;
   sport: string | null;
   startsAt: string;
-  capacity: number;
-  placesLeft: number;
+  /** Null is no limit. */
+  capacity: number | null;
+  placesLeft: number | null;
   level: string | null;
 }
 
@@ -74,7 +75,7 @@ async function openGames(svc: SupabaseClient, venueId: string, now: Date): Promi
     .gte('starts_at', now.toISOString())
     .order('starts_at')
     .limit(60);
-  const rows = ((data ?? []) as { id: string; title: string; sport_id: string; starts_at: string; capacity: number; level: string | null; kind: string }[]).filter((m) => m.kind === 'players');
+  const rows = ((data ?? []) as { id: string; title: string; sport_id: string; starts_at: string; capacity: number | null; level: string | null; kind: string }[]).filter((m) => m.kind === 'players');
   if (!rows.length) return [];
   const [{ data: joined }, { data: sports }] = await Promise.all([
     svc.from('match_participants').select('match_id,status').in('match_id', rows.map((r) => r.id)),
@@ -91,7 +92,7 @@ async function openGames(svc: SupabaseClient, venueId: string, now: Date): Promi
     sport: sportName.get(r.sport_id) ?? null,
     startsAt: r.starts_at,
     capacity: r.capacity,
-    placesLeft: Math.max(0, r.capacity - (count.get(r.id) ?? 0)),
+    placesLeft: r.capacity == null ? null : Math.max(0, r.capacity - (count.get(r.id) ?? 0)),
     level: r.level,
   }));
 }

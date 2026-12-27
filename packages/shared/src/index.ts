@@ -112,7 +112,8 @@ export const matchSchema = z.object({
   lng: z.number().nullable().optional(),
   area: z.string().nullable().optional(),
   format: z.string().nullable().optional(),
-  capacity: z.number().int().positive(),
+  /** The most who can play; null where there is no limit (a run, a ride). */
+  capacity: z.number().int().positive().nullable(),
   level: levelSchema.nullable().optional(),
   kind: matchKindSchema,
   visibility: visibilitySchema,
@@ -152,7 +153,7 @@ export const createMatchSchema = z.object({
   lng: z.number().min(-180).max(180).optional(),
   area: z.string().trim().min(1, 'Area is required').max(80),
   format: z.string().trim().max(40).optional(),
-  capacity: z.number().int().min(2).max(100),
+  capacity: z.number().int().min(2).max(1000).nullable().optional(),
   level: levelSchema,
   visibility: visibilitySchema.default('public'),
   notes: z.string().trim().max(500).optional(),
@@ -173,7 +174,8 @@ export const updateMatchSchema = z.object({
   matchId: z.string().uuid(),
   title: z.string().trim().min(1, 'Title is required').max(80).optional(),
   startsAt: z.iso.datetime({ offset: true }).optional(),
-  capacity: z.number().int().min(2).max(100).optional(),
+  /** null takes the limit off. */
+  capacity: z.number().int().min(2).max(1000).nullable().optional(),
   level: levelSchema.optional(),
   notes: z.string().trim().max(500).optional(),
   status: z.enum(['open', 'postponed', 'cancelled', 'finished', 'no_result']).optional(),
@@ -567,7 +569,9 @@ export function formatMoney(amount: number | string | null | undefined, currency
 }
 
 /** The status as players should read it: a competition with its fixtures out but not yet started is not "Live". */
-export function competitionStatusLabel(status: CompetitionStatus, startsOn?: string | null, now = new Date()): string {
+export function competitionStatusLabel(status: CompetitionStatus, startsOn?: string | null, now = new Date(), kind?: string): string {
+  // People enter a race or a golf day themselves; "teams" would be wrong there.
+  if (status === 'registration' && (kind === 'race' || kind === 'golf_day')) return 'Open for entries';
   if (status === 'live' && startsOn && startsOn.slice(0, 10) > now.toISOString().slice(0, 10)) return 'Fixtures out';
   return COMPETITION_STATUS_LABELS[status];
 }
@@ -1120,8 +1124,7 @@ export const ACTION_NAMES = [
   'follow',
   'unfollow',
   'set_visibility',
-  'set_free_tonight',
-  'clear_free_tonight',
+  'set_my_week',
   'notify_free_players',
   'create_poll',
   'answer_poll',
@@ -1432,7 +1435,7 @@ export interface InvitePreview {
     format: string | null;
     level: string | null;
     joined: number;
-    capacity: number;
+    capacity: number | null;
     status: string;
   } | null;
 }
@@ -1479,7 +1482,7 @@ export const actionResultSchema = z.object({
   state: z.string(),
   actions: z.array(z.string()),
   joinedCount: z.number().int().nonnegative(),
-  capacity: z.number().int().positive(),
+  capacity: z.number().int().positive().nullable(),
 });
 export type ActionResult = z.infer<typeof actionResultSchema>;
 
@@ -1493,10 +1496,10 @@ export function availableActions(input: {
   isOrganiser: boolean;
   isParticipant: boolean;
   joinedCount: number;
-  capacity: number;
+  capacity: number | null;
 }): string[] {
   if (input.status !== 'open' && input.status !== 'full') return [];
-  const isFull = input.joinedCount >= input.capacity;
+  const isFull = input.capacity != null && input.joinedCount >= input.capacity;
   if (input.isParticipant) return ['withdraw', 'directions'];
   if (input.isOrganiser) return ['directions'];
   if (input.kind !== 'players') return [];
@@ -1506,8 +1509,8 @@ export function availableActions(input: {
 
 // Match Found moment: a join fills the last open seat. The caller passes the
 // count it saw before joining and the count the server returned after.
-export function didFillMatch(before: number, after: number, capacity: number): boolean {
-  return before < capacity && after >= capacity;
+export function didFillMatch(before: number, after: number, capacity: number | null): boolean {
+  return capacity != null && before < capacity && after >= capacity;
 }
 
 // --- Speaking Gaffer's reactions ---------------------------------------------
@@ -1642,3 +1645,22 @@ export * from './sheets.js';
 export * from './activities.js';
 export * from './places.js';
 export * from './fees.js';
+
+/** What people call getting together for this sport: a run is not a "game". */
+export function activityNoun(sport: string | null | undefined): 'run' | 'walk' | 'hike' | 'ride' | 'swim' | 'session' | 'game' {
+  const n = (sport ?? '').toLowerCase();
+  if (/run|marathon/.test(n)) return 'run';
+  if (/walk/.test(n)) return 'walk';
+  if (/hik|trail/.test(n)) return 'hike';
+  if (/cycl|bike|ride/.test(n)) return 'ride';
+  if (/swim/.test(n)) return 'swim';
+  if (/athlet|yoga|fitness|gym/.test(n)) return 'session';
+  return 'game';
+}
+
+/** "4/10 in · 6 spots left", or just "4 going" where there is no limit. */
+export function turnout(joined: number, capacity: number | null): { count: string; left: string | null } {
+  if (capacity == null) return { count: `${joined} going`, left: null };
+  const left = Math.max(0, capacity - joined);
+  return { count: `${joined}/${capacity} in`, left: left > 0 ? `${left} spot${left === 1 ? '' : 's'} left` : 'full' };
+}

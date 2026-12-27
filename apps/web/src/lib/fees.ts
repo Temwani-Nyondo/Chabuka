@@ -1,7 +1,7 @@
 import type { FeeState } from '@chabuka/shared';
 import { API_BASE } from './api';
 
-export interface FeeLine { state: FeeState; active: boolean; canEnter: boolean; until: string | null; name: string }
+export interface FeeLine { state: FeeState; active: boolean; canEnter: boolean; until: string | null; name: string; price?: { amount: number; currency: string } | null }
 export interface FeeStatus { on: boolean; teams: (FeeLine & { teamId: string; schoolId: string | null; outlasts?: { name: string; endsOn: string } })[]; school: (FeeLine & { orgId: string }) | null }
 
 async function call<T>(path: string, token: string, body?: unknown): Promise<T> {

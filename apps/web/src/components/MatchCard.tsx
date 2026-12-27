@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CTA_LABELS, LEVEL_LABELS, availableActions, formatEventLocation, googleCalendarUrl } from '@chabuka/shared';
+import { CTA_LABELS, turnout, LEVEL_LABELS, availableActions, formatEventLocation, googleCalendarUrl } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { downloadMatchIcs } from '../lib/api';
 import type { MatchListing } from '../lib/matches';
@@ -77,7 +77,7 @@ export default function MatchCard({ listing, busy, onJoin, onWithdraw, highlight
       <p className="muted">
         {venue ? `${venue.name} · ` : match.venue_name ? `${match.venue_name} · ` : ''}
         {match.area ?? venue?.area ?? 'Area to be confirmed'}
-        {match.level ? ` · ${LEVEL_LABELS[match.level]}` : ''} · {joinedCount}/{match.capacity}{' '}
+        {match.level ? ` · ${LEVEL_LABELS[match.level]}` : ''} · {turnout(joinedCount, match.capacity).count}{' '}
         players in
       </p>
       {match.notes ? <p>{match.notes}</p> : null}
@@ -123,7 +123,7 @@ export default function MatchCard({ listing, busy, onJoin, onWithdraw, highlight
           ) : null}
         </div>
       ) : (
-        <p className="hint">{match.kind === 'team-vs-team' ? 'Team game — sides are set through challenges. See the Teams tab.' : match.status === 'full' || joinedCount >= match.capacity ? 'Full' : match.status}</p>
+        <p className="hint">{match.kind === 'team-vs-team' ? 'Team game — sides are set through challenges. See the Teams tab.' : match.status === 'full' || (match.capacity != null && joinedCount >= match.capacity) ? 'Full' : match.status}</p>
       )}
       {scoreboardSportFor(sport?.name) &&
       (isOrganiser || isParticipant || Math.abs(Date.now() - new Date(match.starts_at).getTime()) < 6 * 60 * 60 * 1000) ? (

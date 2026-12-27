@@ -67,7 +67,7 @@ export default function SeriesPanel({ seriesId, matchId, onChanged }: { seriesId
   const upcoming = view.upcoming.filter((u) => u.matchId !== matchId).slice(0, 4);
 
   return (
-    <Section title="Weekly game">
+    <Section title="Every week">
       <Card className="flex flex-col gap-3 p-3.5">
         <div className="flex items-start gap-3">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
@@ -102,7 +102,7 @@ export default function SeriesPanel({ seriesId, matchId, onChanged }: { seriesId
           <div className="flex flex-wrap gap-2">
             {!view.isHost ? (
               view.isRegular ? (
-                <Button size="sm" disabled={busy} onClick={() => void run((t) => runAction('leave_series', { seriesId }, t), 'You’re no longer a regular. Games you joined stay joined.')}>
+                <Button size="sm" disabled={busy} onClick={() => void run((t) => runAction('leave_series', { seriesId }, t), 'You’re no longer a regular. Dates you joined stay joined.')}>
                   Stop joining every week
                 </Button>
               ) : (
@@ -135,9 +135,9 @@ export default function SeriesPanel({ seriesId, matchId, onChanged }: { seriesId
         ) : null}
         {confirmEnd && view.status === 'active' ? (
           <div className="flex flex-col gap-2 rounded-xl bg-surface-2 p-3">
-            <strong className="text-[14px]">End the weekly game?</strong>
+            <strong className="text-[14px]">Stop repeating every week?</strong>
             <span className="text-[13px] text-muted">
-              {ahead ? `No new games will be made. ${ahead} already listed: should ${ahead === 1 ? 'it' : 'they'} still go ahead?` : 'No new games will be made.'}
+              {ahead ? `No new dates will be added. ${ahead} already listed: should ${ahead === 1 ? 'it' : 'they'} still go ahead?` : 'No new dates will be added.'}
             </span>
             <div className="flex flex-wrap gap-2">
               {ahead ? (
@@ -146,7 +146,7 @@ export default function SeriesPanel({ seriesId, matchId, onChanged }: { seriesId
                     End it, play the listed game{ahead === 1 ? '' : 's'}
                   </Button>
                   <Button size="sm" variant="danger" disabled={busy} onClick={() => void end(true)}>
-                    End it and cancel {ahead === 1 ? 'the game' : `all ${ahead}`}
+                    End it and cancel {ahead === 1 ? 'it' : `all ${ahead}`}
                   </Button>
                 </>
               ) : (

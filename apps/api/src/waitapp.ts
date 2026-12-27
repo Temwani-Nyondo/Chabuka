@@ -210,7 +210,7 @@ interface MatchRow {
   organiser_id: string;
   title: string;
   starts_at: string;
-  capacity: number;
+  capacity: number | null;
   kind: string;
   status: string;
   venue_id: string | null;
@@ -342,7 +342,7 @@ export async function createTicketing(
         ...(match.area ? { city: match.area } : {}),
         ...(match.lat != null ? { lat: match.lat } : {}),
         ...(match.lng != null ? { lng: match.lng } : {}),
-        capacity: match.capacity,
+        ...(match.capacity != null ? { capacity: match.capacity } : {}),
         tiers: input.tiers,
       },
     },

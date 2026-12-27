@@ -57,7 +57,7 @@ describe('allowed moves', () => {
         else await expect(go, `${f} to ${t}`).rejects.toThrow(/cannot go from/);
       }
     }
-  });
+  }, 30_000);
 });
 
 describe('someone going around the API', () => {

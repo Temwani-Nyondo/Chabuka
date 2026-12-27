@@ -98,7 +98,7 @@ export function buildMcpServer(ctx: AgentContext): McpServer {
       title: z.string(),
       startsAt: z.string(),
       area: z.string(),
-      capacity: z.number(),
+      capacity: z.number().optional(),
       level: z.string(),
     },
     async (input) => {

@@ -4,9 +4,11 @@ import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Newspaper, Plus, Radio, Trophy } from 'lucide-react';
 import { SportThumb, sportAccent } from '../components/ui/sport';
+import { bannerFit, sportBackdrop } from '../lib/sportArt';
 import { AGE_BANDS, LEVEL_LABELS, circleEligibility } from '@chabuka/shared';
 import type { Circle, Level, Profile, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import { noteCircleOpen } from '../lib/circles';
 import { createCircleAction, joinCircleAction } from '../lib/api';
 import { uploadImage } from '../lib/upload';
 import { fetchSports } from '../lib/matches';
@@ -15,7 +17,7 @@ import { fetchCircleList, fetchFollowing, timeAgo } from '../lib/social';
 import type { CircleSummary, FeedItem } from '../lib/social';
 import { sportLabel } from '../components/GameCard';
 import { ArticleView, PhotoGrid, ReactionBar } from '../components/Social';
-import { Avatar, Badge, Button, Card, Chip, CountBadge, EmptyState, ErrorNote, PageHeader, Segmented, Sheet, Skeleton } from '../components/ui';
+import { Avatar, Badge, Button, Card, Chip, Crest, EmptyState, ErrorNote, PageHeader, Segmented, Sheet, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 import { CircleRulesFields } from '../components/CircleRules';
 import type { CircleRulesValue } from '../components/CircleRules';
@@ -65,6 +67,11 @@ export default function CirclesPage() {
     }
   }, [token]);
 
+  const signedIn = !!token;
+  useEffect(() => {
+    if (token) noteCircleOpen(token, 'hub');
+  }, [signedIn]);
+
   useDataChanged(load);
   useEffect(() => {
     void load();
@@ -111,30 +118,34 @@ export default function CirclesPage() {
         !data ? (
           <Skeleton className="h-48" />
         ) : data.yours.length === 0 ? (
-          <EmptyState icon={<Radio size={22} />} title="No circles yet" body="Join a circle for your sport and area to hear about its games and news." action={<Button variant="primary" onClick={() => setTab('discover')}>Find circles</Button>} />
+          <EmptyState icon={<Radio size={22} />} title="No circles yet" body="Join a circle for your sport and area to hear what's coming up and the news." action={<Button variant="primary" onClick={() => setTab('discover')}>Find circles</Button>} />
         ) : (
-          <Card className="overflow-hidden">
-            {data.yours.map((c) => (
-              <Link key={c.circle.id} to={`/circles/${c.circle.id}`} className="flex items-center gap-3 px-3.5 py-3 text-ink no-underline hover:bg-surface-2/60 [&+&]:border-t [&+&]:border-line">
-                <CircleAvatar circle={c.circle} sport={sportName(c.circle.sport_id)} size={52} />
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="flex items-baseline justify-between gap-2">
-                    <strong className="truncate">{c.circle.name}</strong>
-                    {c.last ? <span className="shrink-0 text-[12px] text-muted">{timeAgo(c.last.at)}</span> : null}
-                  </span>
-                  {sportName(c.circle.sport_id) || c.circle.area ? (
-                    <span className="truncate text-[12px] font-bold" style={{ color: sportAccent(sportName(c.circle.sport_id)) }}>
-                      {[sportName(c.circle.sport_id), c.circle.area].filter(Boolean).join(' · ')}
+          <div className="grid gap-3 sm:grid-cols-2">
+            {data.yours.map((c) => {
+              const sport = sportName(c.circle.sport_id);
+              return (
+                <Link key={c.circle.id} to={`/circles/${c.circle.id}`} className="flex flex-col overflow-hidden rounded-2xl border-2 border-ink text-ink no-underline">
+                  <span className="relative block h-[70px]">
+                    <img src={c.circle.cover_url || sportBackdrop(sport)} alt="" className={`h-full w-full ${c.circle.cover_url ? 'object-cover' : bannerFit(sport)}`} loading="lazy" />
+                    <span className="absolute -bottom-3.5 left-3">
+                      <Crest name={c.circle.name} id={c.circle.id} src={c.circle.photo_url} size={44} />
                     </span>
-                  ) : null}
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[14px] text-muted">{c.last?.body || `${c.memberCount} member${c.memberCount === 1 ? '' : 's'}`}</span>
-                    {c.unread ? <CountBadge n={c.unread} className="static border-0" /> : c.notify === 'none' ? <Badge tone="muted">Muted</Badge> : null}
                   </span>
-                </span>
-              </Link>
-            ))}
-          </Card>
+                  <span className="flex min-w-0 flex-col items-start gap-0.5 px-3 pb-3 pt-5">
+                    <h2 className="m-0 max-w-full truncate text-[20px] leading-tight">{c.circle.name}</h2>
+                    <span className="max-w-full truncate text-[12px] font-bold" style={{ color: sportAccent(sport) }}>
+                      {[sport, c.circle.area, `${c.memberCount} member${c.memberCount === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}
+                    </span>
+                    <span className="line-clamp-2 text-[14px] text-muted">{c.last?.body || 'No posts yet.'}</span>
+                    <span className="flex w-full items-center justify-between gap-2 pt-1">
+                      {c.unread ? <Badge tone="live">{c.unread} new</Badge> : c.notify === 'none' ? <Badge tone="muted">Muted</Badge> : <span />}
+                      {c.last ? <span className="text-[12px] text-muted">{timeAgo(c.last.at)}</span> : null}
+                    </span>
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
         )
       ) : null}
 
@@ -171,32 +182,29 @@ export default function CirclesPage() {
                   </Chip>
                 ))}
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <Card className="overflow-hidden">
               {data.discover.filter((c) => !sportFilter || c.circle.sport_id === sportFilter).map((c) => {
                 const reason = blockReason(c.circle, profile, levels);
                 const privacy = c.circle.privacy ?? 'public';
                 // Circles with rules, a welcome, or approval open the circle page so the person reads them first.
                 const readFirst = privacy !== 'public' || !!c.circle.rules?.length || !!c.circle.welcome || c.invited || (c.circle.age_bands.length > 0 && !profile?.birth_year);
                 return (
-                  <Card key={c.circle.id} className="flex flex-col gap-2 p-3.5">
-                    <Link to={`/circles/${c.circle.id}`} className="flex items-center gap-3 text-ink no-underline">
+                  <div key={c.circle.id} className="flex items-center gap-3 px-3.5 py-3 [&+&]:border-t [&+&]:border-line">
+                    <Link to={`/circles/${c.circle.id}`} className="flex min-w-0 flex-1 items-center gap-3 text-ink no-underline">
                       <CircleAvatar circle={c.circle} sport={sportName(c.circle.sport_id)} size={44} />
                       <span className="min-w-0">
                         <strong className="block truncate">{c.circle.name}</strong>
-                        <span className="text-[13px] text-muted">{[sportName(c.circle.sport_id), c.circle.area, c.circle.category, `${c.memberCount} members`, privacy === 'private' ? 'Private' : null].filter(Boolean).join(' · ')}</span>
+                        <span className="block text-[13px] text-muted">{[sportName(c.circle.sport_id), c.circle.area, c.circle.category, `${c.memberCount} member${c.memberCount === 1 ? '' : 's'}`, privacy === 'private' ? 'Private' : null].filter(Boolean).join(' · ')}</span>
                         {c.org ? <span className="block text-[12px] font-semibold text-brand-text">Official circle of {c.org.name}</span> : null}
+                        {reason ? <span className="block text-[12px] text-muted">{reason}</span> : null}
                       </span>
                     </Link>
-                    {c.circle.description ? <p className="m-0 line-clamp-2 text-[14px] text-muted">{c.circle.description}</p> : null}
-                    {reason ? (
-                      <span className="text-[13px] text-muted">{reason}</span>
-                    ) : c.requested ? (
-                      <span className="text-[13px] text-muted">Request sent</span>
+                    {reason ? null : c.requested ? (
+                      <span className="shrink-0 text-[13px] text-muted">Request sent</span>
                     ) : (
                       <Button
                         size="sm"
-                        variant="primary"
-                        className="self-start"
+                        className="shrink-0"
                         onClick={() =>
                           readFirst
                             ? navigate(`/circles/${c.circle.id}`)
@@ -208,10 +216,10 @@ export default function CirclesPage() {
                         {c.invited ? 'See invite' : privacy === 'private' ? 'Ask to join' : 'Join'}
                       </Button>
                     )}
-                  </Card>
+                  </div>
                 );
               })}
-            </div>
+            </Card>
           </>
         )
       ) : null}

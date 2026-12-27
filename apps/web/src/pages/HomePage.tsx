@@ -235,7 +235,7 @@ export default function HomePage() {
                 <Radio size={20} />
               </span>
               <span className="text-[14px] text-muted">
-                {inCircles > 0 ? 'No new games in your circles this week.' : 'Join a circle for your sport and area to hear about its games first.'}
+                {inCircles > 0 ? 'Nothing new in your circles this week.' : 'Join a circle for your sport and area to hear what’s on first.'}
               </span>
             </Card>
           ) : (
@@ -260,7 +260,7 @@ export default function HomePage() {
       )}
 
       {plays && nearby.length > 0 ? (
-        <Section title="Games near you" action={<SectionLink to="/explore">Find more</SectionLink>}>
+        <Section title="Near you" action={<SectionLink to="/explore">Find more</SectionLink>}>
           <div className="flex flex-col gap-2.5">
             {nearby.map((l) => (
               <GameCard key={l.match.id} listing={l} onJoin={join} busy={busyId === l.match.id} />

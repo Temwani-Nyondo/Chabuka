@@ -26,6 +26,7 @@ import {
   instantIn,
   isoIn,
   scoreboardSportFor,
+  activityNoun,
 } from '@chabuka/shared';
 import type { Level } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -218,7 +219,9 @@ export default function GamePage() {
   const nearKickOff = Math.abs(now - new Date(match.starts_at).getTime()) < 6 * 3600 * 1000 || started;
   const showScoreboard = scoreboardSport && nearKickOff;
   const scoreboardInTools = scoreboardSport && !nearKickOff && isOrganiser;
-  const spotsLeft = Math.max(0, match.capacity - joinedCount);
+  const spotsLeft = match.capacity == null ? Infinity : Math.max(0, match.capacity - joinedCount);
+  // A run is not a "game". Team fixtures are.
+  const noun = match.kind === 'team-vs-team' ? 'game' : activityNoun(sport?.name);
   const sideNames = sides ? [sides.home.name, sides.away.name] : ['Bibs', 'No bibs'];
   const backdrop = sportBackdrop(sport?.name, match.format);
 
@@ -305,7 +308,7 @@ export default function GamePage() {
         {match.kind === 'players' && !cancelled && !finished && !started && (isOrganiser || isParticipant || match.visibility !== 'private') ? (
           <Card className="flex items-center justify-between gap-3 p-3.5">
             <span className="min-w-0 text-[14px]">
-              <strong className="block">{spotsLeft > 0 ? `${spotsLeft} spot${spotsLeft === 1 ? '' : 's'} left` : 'Game is full'}</strong>
+              <strong className="block">{match.capacity == null ? 'Open to everyone' : spotsLeft > 0 ? `${spotsLeft} spot${spotsLeft === 1 ? '' : 's'} left` : `This ${noun} is full`}</strong>
               <span className="text-muted">Send the link to friends. They can sign up and join from it.</span>
             </span>
             <span className="flex shrink-0 flex-col items-end gap-1.5">
@@ -403,13 +406,13 @@ export default function GamePage() {
             title="Who’s in"
             action={
               <span className="tnum text-[13px] font-bold text-muted">
-                {joinedCount}/{match.capacity}
-                {!cancelled && !finished && spotsLeft > 0 ? ` · ${spotsLeft} left` : ''}
+                {match.capacity == null ? `${joinedCount} going` : `${joinedCount}/${match.capacity}`}
+                {match.capacity != null && !cancelled && !finished && spotsLeft > 0 ? ` · ${spotsLeft} left` : ''}
               </span>
             }
           >
             <Card className="flex flex-col gap-3 p-3.5">
-              <Meter value={joinedCount} max={match.capacity} />
+              {match.capacity != null ? <Meter value={joinedCount} max={match.capacity} /> : null}
               {players.length === 0 ? (
                 <p className="m-0 text-[14px] text-muted">Nobody yet. Be the first in.</p>
               ) : (
@@ -439,12 +442,12 @@ export default function GamePage() {
         ) : null}
 
         {/* About */}
-        <Section title="About this game">
+        <Section title={`About this ${noun}`}>
           <Card className="overflow-hidden">
             <InfoRow k="Host" v={organiser?.name ?? 'Organiser'} />
             <InfoRow k="Sport" v={[sport ? sportLabel(sport.name) : null, match.format].filter(Boolean).join(' · ') || '—'} />
             {match.level ? <InfoRow k="Level" v={LEVEL_LABELS[match.level]} /> : null}
-            <InfoRow k="Type" v={match.kind === 'team-vs-team' ? 'Team vs team' : 'Open game, join as a player'} />
+            <InfoRow k="Type" v={match.kind === 'team-vs-team' ? 'Team vs team' : 'Open to join'} />
             <InfoRow k="Entry" v={ticketing ? priceLabel(ticketing) : 'Free'} />
             <InfoRow
               k="Rules"
@@ -496,7 +499,7 @@ export default function GamePage() {
         {isOrganiser && !cancelled ? (
           <Section title="Host tools">
             <Card className="overflow-hidden">
-              {!over ? <ToolRow icon={<Pencil size={18} />} title="Edit game" sub="Time, spots, level and notes" onClick={() => setSheet('edit')} /> : null}
+              {!over ? <ToolRow icon={<Pencil size={18} />} title={`Edit ${noun}`} sub="Time, limit, level and notes" onClick={() => setSheet('edit')} /> : null}
               {started ? (
                 <ToolRow
                   icon={<Trophy size={18} />}
@@ -508,7 +511,7 @@ export default function GamePage() {
               {!started && match.status !== 'postponed' ? (
                 <ToolRow icon={<Clock size={18} />} title="Postpone" sub="Keep the players, set a time later" onClick={() => setSheet('postpone')} />
               ) : null}
-              {!over ? <ToolRow icon={<Ban size={18} />} title="Cancel game" sub="Everyone who joined is told" onClick={() => setSheet('cancel')} danger /> : null}
+              {!over ? <ToolRow icon={<Ban size={18} />} title={`Cancel ${noun}`} sub="Everyone who joined is told" onClick={() => setSheet('cancel')} danger /> : null}
             </Card>
             {scoreboardInTools ? (
               <Card className="flex flex-col gap-3 p-3.5">
@@ -543,9 +546,11 @@ export default function GamePage() {
                       ? 'You’re in'
                       : match.kind === 'team-vs-team'
                         ? 'Team game'
-                        : spotsLeft > 0
-                          ? `${spotsLeft} spot${spotsLeft === 1 ? '' : 's'} left`
-                          : 'Game is full'}
+                        : match.capacity == null
+                          ? `${joinedCount} going`
+                          : spotsLeft > 0
+                            ? `${spotsLeft} spot${spotsLeft === 1 ? '' : 's'} left`
+                            : `This ${noun} is full`}
             </strong>
             <span className="truncate text-[13px] text-muted">
               {dayLabel(match.starts_at, match.time_zone)} {timeLabel(match.starts_at, match.time_zone)} · {placeLabel(listing)}
@@ -562,7 +567,7 @@ export default function GamePage() {
           ) : null}
           {actions.includes('join') && !ticketing ? (
             <Button variant="primary" size="lg" disabled={busyId === match.id} onClick={() => onJoin(match.id, joinedCount, match.title)}>
-              {busyId === match.id ? 'Joining…' : 'Join game'}
+              {busyId === match.id ? 'Joining…' : `Join ${noun}`}
             </Button>
           ) : null}
           {actions.includes('withdraw') && !ticketing && !isOrganiser ? (
@@ -579,7 +584,7 @@ export default function GamePage() {
       </div>
 
       {/* Sheets */}
-      <Sheet open={sheet === 'edit'} onClose={() => setSheet(null)} title="Edit game">
+      <Sheet open={sheet === 'edit'} onClose={() => setSheet(null)} title={`Edit ${noun}`}>
         <EditForm
           key={match.id + match.starts_at}
           zone={match.time_zone}
@@ -631,7 +636,7 @@ export default function GamePage() {
         ) : null}
       </Sheet>
 
-      <Sheet open={sheet === 'cancel' || sheet === 'postpone'} onClose={() => setSheet(null)} title={sheet === 'cancel' ? 'Cancel this game?' : 'Postpone this game?'}>
+      <Sheet open={sheet === 'cancel' || sheet === 'postpone'} onClose={() => setSheet(null)} title={sheet === 'cancel' ? `Cancel this ${noun}?` : `Postpone this ${noun}?`}>
         <ReasonForm
           kind={sheet === 'cancel' ? 'cancel' : 'postpone'}
           players={Math.max(0, joinedCount - 1)}
@@ -698,16 +703,16 @@ function EditForm({
   onSubmit,
 }: {
   zone?: string | null;
-  initial: { title: string; startsAt: string; capacity: number; level: Level | null; notes: string };
+  initial: { title: string; startsAt: string; capacity: number | null; level: Level | null; notes: string };
   minCapacity: number;
   busy: boolean;
   error: string | null;
   teamGame: boolean;
-  onSubmit: (v: { title: string; startsAt: string; capacity: number; level: Level | null; notes: string }) => void;
+  onSubmit: (v: { title: string; startsAt: string; capacity: number | null; level: Level | null; notes: string }) => void;
 }) {
   const [title, setTitle] = useState(initial.title);
   const [when, setWhen] = useState(toLocalInput(initial.startsAt, zone));
-  const [capacity, setCapacity] = useState(initial.capacity);
+  const [capacity, setCapacity] = useState(initial.capacity == null ? '' : String(initial.capacity));
   const [level, setLevel] = useState<Level | null>(initial.level);
   const [notes, setNotes] = useState(initial.notes);
   const minWhen = useMemo(() => toLocalInput(new Date(Date.now() + 5 * 60000).toISOString(), zone), [zone]);
@@ -716,7 +721,7 @@ function EditForm({
     const [day = '', time = ''] = when.split('T');
     const iso = (zone ? instantIn(day, time, zone) : new Date(when)).toISOString();
     const changedTime = toLocalInput(initial.startsAt, zone) !== when;
-    onSubmit({ title: title.trim(), startsAt: changedTime ? iso : initial.startsAt, capacity, level, notes: notes.trim() });
+    onSubmit({ title: title.trim(), startsAt: changedTime ? iso : initial.startsAt, capacity: capacity === '' ? null : Number(capacity), level, notes: notes.trim() });
   };
   return (
     <form onSubmit={submit} className="flex flex-col gap-3.5">
@@ -731,9 +736,9 @@ function EditForm({
       </label>
       {!teamGame ? (
         <label className={labelCls}>
-          Spots
-          <input className={fieldCls} type="number" min={minCapacity} max={100} value={capacity} onChange={(e) => setCapacity(Number(e.target.value))} />
-          <span className="font-normal text-muted">At least {minCapacity}: that many are already in.</span>
+          Most who can come (optional)
+          <input className={fieldCls} type="number" min={minCapacity} max={1000} value={capacity} placeholder="No limit" onChange={(e) => setCapacity(e.target.value)} />
+          <span className="font-normal text-muted">Leave empty for no limit. {minCapacity} already in.</span>
         </label>
       ) : null}
       <label className={labelCls}>

@@ -340,7 +340,7 @@ export function Segmented<T extends string>({
   className?: string;
 }) {
   return (
-    <div role="tablist" aria-label={label} className={cx('flex gap-1 rounded-xl bg-surface-2 p-1', className)}>
+    <div role="tablist" aria-label={label} className={cx('no-scrollbar flex min-w-0 max-w-full gap-1 overflow-x-auto rounded-xl bg-surface-2 p-1', className)}>
       {options.map((o) => {
         const on = o.value === value;
         return (
@@ -351,7 +351,7 @@ export function Segmented<T extends string>({
             aria-selected={on}
             onClick={() => onChange(o.value)}
             className={cx(
-              'h-11 flex-1 cursor-pointer whitespace-nowrap rounded-[9px] border-0 px-3 text-[14px] font-bold',
+              'h-11 flex-[1_0_auto] cursor-pointer whitespace-nowrap rounded-[9px] border-0 px-3 text-[14px] font-bold',
               on ? 'bg-surface text-ink shadow-[0_1px_2px_rgba(0,0,0,0.12)]' : 'bg-transparent text-muted',
             )}
           >
@@ -457,7 +457,8 @@ export function ErrorNote({ children }: { children: ReactNode }) {
 
 // Bottom sheet on phones, centred panel on wide screens. Escape and the
 // backdrop close it; focus moves into it on open.
-export function Sheet({ open, onClose, title, children, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean }) {
+/** `side` sits it against the right edge on a wide screen, for a list beside what was tapped. */
+export function Sheet({ open, onClose, title, children, wide, side }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean; side?: boolean }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -476,7 +477,7 @@ export function Sheet({ open, onClose, title, children, wide }: { open: boolean;
   if (!open) return null;
   // Drawn at the end of the page: inside a blurred or transformed bar "full screen" would mean the size of the bar.
   return createPortal(
-    <div className="fixed inset-0 z-[2000] flex items-end justify-center bg-black/50 sm:items-center sm:p-6" role="presentation" onClick={onClose}>
+    <div className={cx('fixed inset-0 z-[2000] flex items-end justify-center bg-black/50', side ? 'sm:items-stretch sm:justify-end' : 'sm:items-center sm:p-6')} role="presentation" onClick={onClose}>
       <div
         ref={ref}
         tabIndex={-1}
@@ -485,7 +486,8 @@ export function Sheet({ open, onClose, title, children, wide }: { open: boolean;
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
         className={cx(
-          'flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-surface shadow-[var(--shadow-lg)] outline-none sm:rounded-3xl',
+          'flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-surface shadow-[var(--shadow-lg)] outline-none',
+          side ? 'sm:max-h-none sm:rounded-none' : 'sm:rounded-3xl',
           wide ? 'sm:max-w-[640px]' : 'sm:max-w-[480px]',
         )}
       >

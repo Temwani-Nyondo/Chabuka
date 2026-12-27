@@ -110,9 +110,9 @@ function useReveal(text: string, on: boolean): string {
 // What Gaffer did, in the player's words. Only actions that change something
 // are listed; lookups stay out of sight.
 const STEP_LABELS: Record<string, string> = {
-  create_match: 'Created game',
-  join_match: 'Joined game',
-  withdraw_match: 'Left game',
+  create_match: 'Created it',
+  join_match: 'Joined',
+  withdraw_match: 'Left',
   request_booking: 'Requested venue booking',
   cancel_booking: 'Cancelled booking',
   create_team: 'Created team',
@@ -131,6 +131,7 @@ const STEP_LABELS: Record<string, string> = {
   update_profile: 'Updated profile',
   set_sports: 'Updated sports',
   set_availability: 'Updated availability',
+  set_my_week: 'Saved your week',
   set_position: 'Updated position',
   set_game_types: 'Updated game types',
   add_place: 'Added place',
@@ -142,7 +143,7 @@ const STEP_LABELS: Record<string, string> = {
 // Grouped tools report "area.action" (tournaments.create, pool.report_frames...).
 const GROUPED_LABELS: Record<string, string> = {
   'circles.join_as_team': 'Brought team into circle',
-  'circles.publish_game': 'Posted game in circle',
+  'circles.publish_game': 'Posted in circle',
   'cause_events.set_visibility': 'Changed who can see it',
   'cause_events.open_spectator_tickets': 'Opened ticket sales',
   'cause_events.open_donations': 'Opened donations',

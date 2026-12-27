@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import type { ReactNode } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Bell, BellOff, BellRing, CalendarDays, ChevronLeft, ImagePlus, Megaphone, MessageCircle, Pin, Settings2, Trash2, Trophy, UserPlus, Users, Vote, X } from 'lucide-react';
-import { NOTIFY_LABELS } from '@chabuka/shared';
+import { NOTIFY_LABELS, activityNoun } from '@chabuka/shared';
 import type { NotifyLevel } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import { noteCircleOpen } from '../lib/circles';
 import { joinCircleAction, leaveCircleAction, runAction, updateCircleAction } from '../lib/api';
 import { uploadImage } from '../lib/upload';
 import { fetchCirclePosts, fetchCircleView, timeAgo } from '../lib/social';
@@ -11,7 +13,9 @@ import { fetchSports } from '../lib/matches';
 import type { Sport } from '@chabuka/shared';
 import type { CirclePost, CircleView } from '../lib/social';
 import { ArticleView, PhotoGrid, PollCard, ReactionBar } from '../components/Social';
-import { Avatar, Badge, Button, Card, EmptyState, ErrorNote, ListRow, Segmented, Sheet, Skeleton, cx } from '../components/ui';
+import { Avatar, Badge, Button, Card, Crest, EmptyState, ErrorNote, ListRow, Section, Segmented, Sheet, Skeleton, cx } from '../components/ui';
+import { bannerFit, sportBackdrop } from '../lib/sportArt';
+import { sportLabel } from '../components/GameCard';
 import { Field, ImageField, fieldCls } from '../components/CompetitionForms';
 import { BannedMembers, CircleAdminExtras, InviteSheet, JoinRequests, TeamJoinSheet, circleCall } from '../components/CircleExtras';
 import { CircleJoinSheet, CircleRulesFields } from '../components/CircleRules';
@@ -19,6 +23,8 @@ import type { CircleRulesValue } from '../components/CircleRules';
 
 // A circle as a channel: admins post updates, photos and polls; the app posts new games, results and events; members
 // read, react and vote. Newest at the bottom like a messaging channel, with the pinned post on top.
+
+type Tab = 'posts' | 'events' | 'members';
 
 export default function CircleChannelPage() {
   const { id = '' } = useParams();
@@ -30,12 +36,27 @@ export default function CircleChannelPage() {
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [admin, setAdmin] = useState(false);
-  const [side, setSide] = useState<'posts' | 'games'>('posts');
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = params.get('tab') === 'events' ? 'events' : params.get('tab') === 'members' ? 'members' : 'posts';
+  const setTab = (t: Tab) =>
+    setParams((p) => {
+      p.set('tab', t);
+      return p;
+    }, { replace: true });
+  const [sports, setSports] = useState<Sport[]>([]);
+  useEffect(() => {
+    fetchSports().then(setSports).catch(() => setSports([]));
+  }, []);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [teamOpen, setTeamOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [joining, setJoining] = useState(false);
   const bottom = useRef<HTMLDivElement | null>(null);
+
+  const signedIn = !!token;
+  useEffect(() => {
+    if (token) noteCircleOpen(token, 'circle');
+  }, [signedIn, id]);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -91,36 +112,55 @@ export default function CircleChannelPage() {
   // A join that shows the welcome, rules or age confirm first; a public circle with none of these joins in one tap.
   const startJoin = () => (rules.length || c.welcome || confirmAge.length || (privacy === 'private' && !view.invited) ? setJoinOpen(true) : join());
 
+  const sport = sports.find((s) => s.id === c.sport_id)?.name ?? null;
+  const noun = activityNoun(sport);
+  const nouns = `${noun.charAt(0).toUpperCase()}${noun.slice(1)}s`;
+  const today = new Date().toISOString().slice(0, 10);
+  // Games and events in one list, soonest first; events already held go under Earlier.
+  const coming = [
+    ...view.games.map((g) => ({
+      key: g.id,
+      to: `/games/${g.id}`,
+      at: g.starts_at,
+      title: g.title,
+      sub: [new Date(g.starts_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }), g.venue_name ?? g.area, g.going ? `${g.going} going` : null].filter(Boolean).join(' · '),
+    })),
+    ...view.events.filter((e) => e.starts_on >= today).map((e) => ({ key: e.id, to: e.kind === 'race' ? `/races/${e.id}` : `/competitions/${e.id}`, at: e.starts_on, title: e.name, sub: e.kind === 'race' ? 'Race or ride' : e.kind === 'golf_day' ? 'Golf day' : 'Competition' })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  const earlierEvents = view.events.filter((e) => e.starts_on < today);
+  const roleOf = new Map(view.admins.map((a) => [a.userId, a.role]));
+  const people = [...view.admins, ...view.members.filter((m) => !roleOf.has(m.userId))];
+
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col pb-28 lg:pb-8">
-      <header className="relative overflow-hidden">
-        {c.cover_url ? <img src={c.cover_url} alt="" className="h-28 w-full object-cover lg:mt-4 lg:rounded-t-3xl" /> : <div className="h-16 bg-brand-soft lg:mt-4 lg:rounded-t-3xl" />}
-        {/* On a phone the name gets its own full-width line under the photo and buttons (it was squeezed to "Avon..."). */}
-        <div className="flex flex-wrap items-end gap-3 px-4 pb-3">
-          <Link to="/circles" aria-label="Back to circles" className="-ml-2 mb-1 inline-flex h-10 w-10 items-center justify-center rounded-xl text-ink hover:bg-surface-2">
-            <ChevronLeft size={22} />
-          </Link>
-          {c.photo_url ? (
-            <img src={c.photo_url} alt="" className="-mt-8 h-16 w-16 rounded-2xl border-4 border-bg object-cover" />
-          ) : (
-            <span className="-mt-8 flex h-16 w-16 items-center justify-center rounded-2xl border-4 border-bg bg-brand text-on-brand">
-              <Megaphone size={26} />
-            </span>
-          )}
-          <div className="order-last min-w-0 basis-full sm:order-none sm:basis-auto sm:flex-1">
-            <h1 className="m-0 line-clamp-2 text-[22px] leading-tight">{c.name}</h1>
-            {view.org ? (
-              <Link to={`/o/${view.org.id}`} className="text-[13px] font-semibold text-brand-text no-underline">
-                Official circle of {view.org.name}
-              </Link>
-            ) : null}
-            <p className="m-0 text-[13px] text-muted">
-              {[c.area, `${view.memberCount} member${view.memberCount === 1 ? '' : 's'}`, view.role ? (view.role === 'owner' ? 'You own this circle' : 'You are an admin') : view.moderator ? 'You are a moderator' : null, privacy === 'private' ? 'Private' : privacy === 'invite_only' ? 'Invite only' : null].filter(Boolean).join(' · ')}
-            </p>
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 pb-28 pt-3 lg:pb-8">
+      <Link to="/circles" className="-ml-1 inline-flex h-9 items-center gap-1 self-start text-[14px] font-semibold text-ink no-underline">
+        <ChevronLeft size={20} /> Circles
+      </Link>
+      <header className="rounded-2xl border-2 border-ink">
+        <img src={c.cover_url || sportBackdrop(sport)} alt="" className={cx('h-24 w-full rounded-t-[14px] lg:h-36', c.cover_url ? 'object-cover' : bannerFit(sport))} />
+        <div className="flex flex-col gap-2 p-3.5">
+          <div className="flex items-start gap-3">
+            {c.photo_url ? <img src={c.photo_url} alt="" className="h-14 w-14 shrink-0 rounded-2xl object-cover" /> : null}
+            <div className="min-w-0 flex-1">
+              <h1 className="m-0 line-clamp-2 text-[24px] leading-tight">{c.name}</h1>
+              <p className="m-0 text-[13px] text-muted">
+                {[sport ? sportLabel(sport) : null, c.area, `${view.memberCount} member${view.memberCount === 1 ? '' : 's'}`, privacy === 'private' ? 'private' : privacy === 'invite_only' ? 'invite only' : 'public', view.role ? (view.role === 'owner' ? 'you own it' : 'you are an admin') : view.moderator ? 'you are a moderator' : null].filter(Boolean).join(' · ')}
+              </p>
+              {view.org ? (
+                <Link to={`/o/${view.org.id}`} className="text-[13px] font-semibold text-brand-text no-underline">
+                  Official circle of {view.org.name}
+                </Link>
+              ) : null}
+            </div>
           </div>
-          <div className="ml-auto flex shrink-0 items-center gap-2">
-            {view.isMember && !view.archived ? <Button size="sm" icon={<UserPlus size={15} />} onClick={() => setInviteOpen(true)}>Invite</Button> : null}
-            {view.isMember ? <NotifyMenu value={view.notify} onChange={(n) => void act(() => runAction('set_circle_notify', { circleId: id, notify: n }, token))} /> : null}
+          {c.description ? <p className="m-0 line-clamp-3 whitespace-pre-line text-[14px]">{c.description}</p> : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {view.isMember && !view.archived ? <Button size="sm" variant="primary" icon={<UserPlus size={15} />} onClick={() => setInviteOpen(true)}>Invite</Button> : null}
+            {view.whatsappUrl ? (
+              <a href={view.whatsappUrl} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line px-3 text-[13px] font-bold text-ink no-underline hover:bg-surface-2">
+                <MessageCircle size={15} /> WhatsApp group
+              </a>
+            ) : null}
             {staff ? (
               <Button size="sm" icon={<Settings2 size={15} />} onClick={() => setAdmin(true)}>
                 {view.role ? 'Manage' : 'Moderate'}{view.requestCount ? ` (${view.requestCount})` : ''}
@@ -143,26 +183,29 @@ export default function CircleChannelPage() {
             {view.myTeamsToAdd?.length && !view.archived ? (
               <Button size="sm" icon={<Users size={15} />} onClick={() => setTeamOpen(true)}>Join as a team</Button>
             ) : null}
+            {view.isMember ? <NotifyMenu value={view.notify} onChange={(n) => void act(() => runAction('set_circle_notify', { circleId: id, notify: n }, token))} /> : null}
           </div>
         </div>
       </header>
-      {error ? <div className="px-4"><ErrorNote>{error}</ErrorNote></div> : null}
-      {view.removed ? <p className="mx-4 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">The admins removed you from this circle.</p> : null}
-      {view.invited && !view.isMember ? <p className="mx-4 rounded-xl bg-brand-soft p-3 text-[14px]">You&apos;re invited to {c.name}. Accept to join, or decline.</p> : null}
-      {view.requested && !view.isMember ? <p className="mx-4 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">Request sent. The circle&apos;s admins will let you in.</p> : null}
-      {view.archived ? <p className="mx-4 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">This circle is archived: you can read it, but there are no new posts or members.{view.role === 'owner' ? ' Bring it back from Manage.' : ''}</p> : null}
-      {view.whatsappUrl ? (
-        <a href={view.whatsappUrl} target="_blank" rel="noreferrer" className="mx-4 mt-2 inline-flex items-center gap-2 self-start rounded-xl border border-line px-3 py-2 text-[14px] font-semibold text-ink no-underline hover:bg-surface-2">
-          <MessageCircle size={16} /> Join the conversation on WhatsApp
-        </a>
-      ) : null}
+      {error ? <ErrorNote>{error}</ErrorNote> : null}
+      {view.removed ? <p className="m-0 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">The admins removed you from this circle.</p> : null}
+      {view.invited && !view.isMember ? <p className="m-0 rounded-xl bg-brand-soft p-3 text-[14px]">You&apos;re invited to {c.name}. Accept to join, or decline.</p> : null}
+      {view.requested && !view.isMember ? <p className="m-0 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">Request sent. The circle&apos;s admins will let you in.</p> : null}
+      {view.archived ? <p className="m-0 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">This circle is archived: you can read it, but there are no new posts or members.{view.role === 'owner' ? ' Bring it back from Manage.' : ''}</p> : null}
 
-      <div className="px-4 lg:hidden">
-        <Segmented<'posts' | 'games'> label="Circle sections" value={side} onChange={setSide} options={[{ value: 'posts', label: 'Posts' }, { value: 'games', label: `Games${view.games.length ? ` (${view.games.length})` : ''}` }]} />
-      </div>
+      <Segmented<Tab>
+        label="Circle sections"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: 'posts', label: 'Posts' },
+          { value: 'events', label: `${nouns} and events${coming.length ? ` (${coming.length})` : ''}` },
+          { value: 'members', label: 'Members' },
+        ]}
+      />
 
-      <div className="grid gap-4 px-4 pt-3 lg:grid-cols-[1fr_300px]">
-        <section className={cx('flex min-w-0 flex-col gap-3', side !== 'posts' && 'hidden lg:flex')} aria-label="Posts">
+      {tab === 'posts' ? (
+        <section className="flex min-w-0 flex-col gap-3" aria-label="Posts">
           {pinned ? (
             <Card className="flex items-start gap-2 border-brand p-3">
               <Pin size={16} className="mt-0.5 shrink-0 text-brand-text" />
@@ -177,29 +220,24 @@ export default function CircleChannelPage() {
           )}
           <div ref={bottom} />
           {canPost && !view.archived ? <Composer circleId={id} token={token} userId={user?.id ?? 'me'} onPosted={() => void load()} /> : null}
-          {view.isMember && view.role !== 'owner' ? (
-            <button type="button" className="cursor-pointer self-center border-0 bg-transparent text-[13px] text-muted underline" onClick={() => void act(() => leaveCircleAction(id, token)).then(() => navigate('/circles'))}>
-              Leave this circle
-            </button>
-          ) : null}
         </section>
+      ) : null}
 
-        <aside className={cx('flex flex-col gap-3', side !== 'games' && 'hidden lg:flex')} aria-label="Upcoming games and events">
-          <strong className="text-[15px]">Upcoming games</strong>
-          {view.games.length === 0 ? (
-            <p className="m-0 text-[14px] text-muted">No games in this circle yet.</p>
+      {tab === 'events' ? (
+        <div className="flex flex-col gap-4">
+          {coming.length === 0 ? (
+            <EmptyState icon={<CalendarDays size={22} />} title="Nothing planned yet" body={`${nouns} and events posted to this circle show here.`} />
           ) : (
-            <Card>
-              {view.games.map((g) => (
-                <ListRow key={g.id} to={`/games/${g.id}`} leading={<CalendarDays size={18} className="text-muted" />} title={g.title} sub={`${new Date(g.starts_at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${g.venue_name ? ` · ${g.venue_name}` : ''}`} />
+            <Card className="overflow-hidden">
+              {coming.map((e) => (
+                <ListRow key={e.key} to={e.to} leading={<DateBlock at={e.at} />} title={e.title} sub={e.sub} />
               ))}
             </Card>
           )}
-          {view.results?.length ? (
-            <>
-              <strong className="text-[15px]">Results</strong>
-              <Card>
-                {view.results.map((r, i) => (
+          {view.results?.length || earlierEvents.length ? (
+            <Section title="Earlier">
+              <Card className="overflow-hidden">
+                {(view.results ?? []).map((r, i) => (
                   <ListRow
                     key={`${r.id}-${i}`}
                     to={r.type === 'match' ? `/games/${r.id}` : `/competitions/${r.id}`}
@@ -208,77 +246,68 @@ export default function CircleChannelPage() {
                     sub={r.at ? new Date(r.at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) : undefined}
                   />
                 ))}
-              </Card>
-            </>
-          ) : null}
-          {view.events.length ? (
-            <>
-              <strong className="text-[15px]">Events</strong>
-              <Card>
-                {view.events.map((e) => (
+                {earlierEvents.map((e) => (
                   <ListRow key={e.id} to={e.kind === 'race' ? `/races/${e.id}` : `/competitions/${e.id}`} leading={<Trophy size={18} className="text-muted" />} title={e.name} sub={e.starts_on} />
                 ))}
               </Card>
-            </>
+            </Section>
           ) : null}
-          {c.description ? (
-            <>
-              <strong className="text-[15px]">About</strong>
-              <p className="m-0 whitespace-pre-line text-[14px] text-muted">{c.description}</p>
-            </>
+        </div>
+      ) : null}
+
+      {tab === 'members' ? (
+        <div className="flex flex-col gap-4">
+          <Card className="overflow-hidden">
+            {people.map((m) => (
+              <ListRow
+                key={m.userId}
+                to={`/players/${m.userId}`}
+                leading={<Crest name={m.name} id={m.userId} src={m.photo} size={34} />}
+                title={m.name}
+                sub={roleOf.get(m.userId) === 'owner' ? 'Owner' : roleOf.get(m.userId) === 'admin' ? 'Admin' : roleOf.get(m.userId) === 'moderator' ? 'Moderator' : undefined}
+              />
+            ))}
+          </Card>
+          {!view.isMember && !staff ? <p className="m-0 text-[13px] text-muted">Join to see who else is in it.</p> : null}
+          {view.teams?.length ? (
+            <Section title="Teams">
+              <Card className="overflow-hidden">
+                {view.teams.map((t) => (
+                  <ListRow key={t.id} to={`/teams/${t.id}`} leading={<Crest name={t.name} id={t.id} src={t.logoUrl} size={34} />} title={t.name} />
+                ))}
+              </Card>
+            </Section>
           ) : null}
           {rules.length ? (
-            <>
-              <strong className="text-[15px]">Circle rules</strong>
+            <Section title="Circle rules">
               <ol className="m-0 flex flex-col gap-1 pl-5 text-[14px] text-muted">
                 {rules.map((r) => <li key={r}>{r}</li>)}
               </ol>
-            </>
+            </Section>
           ) : null}
-          {view.teams?.length ? (
-            <>
-              <strong className="text-[15px]">Teams</strong>
-              <div className="flex flex-wrap gap-2">
-                {view.teams.map((t) => (
-                  <Link key={t.id} to={`/teams/${t.id}`} className="flex items-center gap-1.5 text-[13px] text-ink no-underline">
-                    <Avatar name={t.name} src={t.logoUrl} size={24} />
-                    {t.name}
-                  </Link>
-                ))}
-              </div>
-            </>
+          {view.isMember && view.role !== 'owner' ? (
+            <button type="button" className="cursor-pointer self-center border-0 bg-transparent text-[13px] text-muted underline" onClick={() => void act(() => leaveCircleAction(id, token)).then(() => navigate('/circles'))}>
+              Leave this circle
+            </button>
           ) : null}
-          {view.isMember && view.members.length ? (
-            <>
-              <strong className="text-[15px]">Members ({view.memberCount})</strong>
-              <div className="flex flex-wrap gap-2">
-                {view.members.slice(0, 40).map((m) => (
-                  <Link key={m.userId} to={`/players/${m.userId}`} className="flex items-center gap-1.5 text-[13px] text-ink no-underline">
-                    <Avatar name={m.name} src={m.photo} size={24} />
-                    {m.name}
-                  </Link>
-                ))}
-              </div>
-            </>
-          ) : null}
-          <strong className="text-[15px]">Admins and moderators</strong>
-          <div className="flex flex-wrap gap-2">
-            {view.admins.map((a) => (
-              <Link key={a.userId} to={`/players/${a.userId}`} className="flex items-center gap-1.5 text-[13px] text-ink no-underline">
-                <Avatar name={a.name} src={a.photo} size={24} />
-                {a.name}
-                {a.role === 'moderator' ? <span className="text-muted">(moderator)</span> : null}
-              </Link>
-            ))}
-          </div>
-        </aside>
-      </div>
+        </div>
+      ) : null}
 
       {staff ? <AdminSheet open={admin} view={view} token={token} onClose={() => setAdmin(false)} onChanged={() => void load()} /> : null}
       <CircleJoinSheet open={joinOpen} name={c.name} privacy={privacy} rules={rules} welcome={c.welcome ?? null} invited={view.invited} busy={joining} ageBands={confirmAge} onJoin={join} onClose={() => setJoinOpen(false)} />
       <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} circleId={id} circleName={c.name} token={token} />
       {view.myTeamsToAdd?.length ? <TeamJoinSheet open={teamOpen} onClose={() => setTeamOpen(false)} circleId={id} teams={view.myTeamsToAdd} token={token} onDone={() => void load()} /> : null}
     </div>
+  );
+}
+
+function DateBlock({ at }: { at: string }): ReactNode {
+  const d = new Date(at);
+  return (
+    <span className="flex w-11 shrink-0 flex-col items-center rounded-xl bg-surface-2 py-1 leading-tight">
+      <span className="text-[11px] font-bold uppercase text-muted">{d.toLocaleDateString(undefined, { weekday: 'short' })}</span>
+      <strong className="text-[18px]">{d.getDate()}</strong>
+    </span>
   );
 }
 

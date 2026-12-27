@@ -20,6 +20,6 @@ describe('notification text', () => {
   it('joins several players joining one game into a single line', () => {
     const g = describeGroup([1, 2, 3].map((i) => note('player_joined', { playerName: `P${i}` })));
     expect(g.count).toBe(1);
-    expect(g.title).toMatch(/joined your game/);
+    expect(g.title).toMatch(/joined you/);
   });
 });

@@ -1,6 +1,7 @@
 import { isEventAdmin, leagueRole } from './competitions.js';
 import { recordFixture, reopenFixture } from './fixtures.js';
 import { recordMatchResult, reopenMatch } from './games.js';
+import { childMasks } from './roster.js';
 import { DbError, StaleError, applyChange, change, commit, follows, versionOf } from './lifecycle.js';
 import type { Json, Write } from './lifecycle.js';
 import crypto from 'node:crypto';
@@ -160,7 +161,10 @@ export async function loadBoard(service: SupabaseClient, by: { id?: string; code
 async function loadPlayers(service: SupabaseClient, boardId: string): Promise<PlayerRow[]> {
   const { data, error } = await service.from('scoreboard_players').select('*').eq('scoreboard_id', boardId).order('created_at');
   if (error) throw new ActionError(500, 'Could not load the line-ups.');
-  return (data ?? []) as PlayerRow[];
+  const rows = (data ?? []) as PlayerRow[];
+  // Anyone with the link can watch, so a child is named in short unless a guardian has allowed the full name.
+  const masks = await childMasks(service, rows.flatMap((r) => (r.user_id ? [r.user_id] : [])), null);
+  return rows.map((r) => ({ ...r, name: (r.user_id && masks.get(r.user_id)?.name) || r.name }));
 }
 
 async function loadEvents(service: SupabaseClient, boardId: string): Promise<EventRow[]> {

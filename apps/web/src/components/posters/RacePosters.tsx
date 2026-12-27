@@ -98,15 +98,25 @@ function Logo({ src, x, y, size, ring }: { src: string | null; x: number; y: num
 /** The race's name set as a wordmark: bold name, accent year, chevrons. */
 function Wordmark({ name, year, x, y, color, accent, align = 'end', size = 64, maxWidth = 470 }: { name: string; year: string | null; x: number; y: number; color: string; accent: string; align?: 'start' | 'end'; size?: number; maxWidth?: number }) {
   const words = name.toUpperCase().split(/\s+/);
-  const first = words.slice(0, Math.ceil(words.length / 2)).join(' ');
-  const rest = words.slice(Math.ceil(words.length / 2)).join(' ');
-  const s1 = fit(first, maxWidth, size);
-  const s2 = fit(rest || ' ', maxWidth, size);
+  // Two lines, or three for a long name in a narrow space; the last is in the accent colour.
+  const count = maxWidth < 400 && name.length > 22 ? 3 : 2;
+  const perLine = Math.ceil(name.length / count);
+  const lines: string[] = [];
+  for (const word of words) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && (lines.length === count || last.length + 1 + word.length <= perLine)) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(word);
+  }
+  if (lines.length === 1 && words.length > 1) lines.splice(0, 1, words.slice(0, Math.ceil(words.length / 2)).join(' '), words.slice(Math.ceil(words.length / 2)).join(' '));
+  // The heavy italic capitals run wider than the other text on the poster.
+  const sizes = lines.map((line) => fit(line, maxWidth, size, 0.8));
+  const ys = sizes.map((_, i) => y + sizes.slice(1, i + 1).reduce((sum, v) => sum + v * 0.95, 0));
   return (
     <g fontFamily={D} fontWeight={900} textAnchor={align} fontStyle="italic">
-      <text x={x} y={y} fontSize={s1} fill={color} letterSpacing={1}>{first}</text>
-      {rest ? <text x={x} y={y + s2 * 0.95} fontSize={s2} fill={accent} letterSpacing={1}>{rest}</text> : null}
-      {year ? <text x={x} y={y + (rest ? s2 * 0.95 : 0) + 34} fontSize={26} fill={color} fontStyle="normal" fontWeight={700} letterSpacing={6}>{year}</text> : null}
+      {lines.map((line, i) => (
+        <text key={line + i} x={x} y={ys[i]} fontSize={sizes[i]} fill={i > 0 && i === lines.length - 1 ? accent : color} letterSpacing={1}>{line}</text>
+      ))}
+      {year ? <text x={x} y={ys[ys.length - 1]! + 34} fontSize={26} fill={color} fontStyle="normal" fontWeight={700} letterSpacing={6}>{year}</text> : null}
     </g>
   );
 }
@@ -277,7 +287,7 @@ function splitLayout({ kind, data, w, h, story }: LayoutArgs) {
     <Logo key="logo" src={data.logo} x={60} y={60} size={120} ring={data.accent} />,
   ];
   const tx = 60;
-  els.push(<Wordmark key="wm" name={data.raceName} year={data.year} x={tx} y={story ? 290 : 300} color={text} accent={data.accent} align="start" size={story ? 72 : 52} />);
+  els.push(<Wordmark key="wm" name={data.raceName} year={data.year} x={tx} y={story ? 290 : 300} color={text} accent={data.accent} align="start" size={story ? 72 : 52} maxWidth={story ? w - 120 : panel - 70} />);
   els.push(<text key="script" x={tx} y={story ? 500 : 560} fontFamily={S} fontSize={story ? 120 : 96} fill={text}>{data.headline.script}</text>);
   els.push(<text key="block" x={tx} y={story ? 590 : 650} fontFamily={D} fontWeight={900} fontSize={story ? 92 : fit(data.headline.block, 300, 72)} fill={data.accent}>{data.headline.block.toUpperCase()}</text>);
   els.push(<Chevrons key="ch" x={tx} y={story ? 380 : 700} color={data.accent} />);

@@ -1,7 +1,7 @@
 import { dayIn, DEFAULT_ZONE, instantIn } from './places.js';
 import { z } from 'zod';
 
-// --- Phase 6: records, team ratings, matchmaking, Free tonight ---------------------------------
+// --- Phase 6: records, team ratings, matchmaking, My week ---------------------------------
 // Records come only from games and races that happened on Chabuka (no self-logging, no GPS). Teams get an Elo rating
 // per sport, shown only as a band, never as a number. Players get records, never rankings.
 
@@ -308,7 +308,7 @@ export function gameScore(input: { sportMatch: boolean; levelMatch: boolean | nu
   return { score: Math.round(s * 1000) / 1000, reasons };
 }
 
-// --- Free tonight -----------------------------------------------------------------------------
+// --- My week ----------------------------------------------------------------------------------
 
 /** Midnight at the end of today where the player is. */
 export function endOfTonight(now = new Date(), zone: string = DEFAULT_ZONE): string {
@@ -316,11 +316,22 @@ export function endOfTonight(now = new Date(), zone: string = DEFAULT_ZONE): str
   return instantIn(new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10), '00:00', zone).toISOString();
 }
 
-export const freeTonightSchema = z.object({
-  sports: z.array(z.string().uuid()).min(1, 'Pick at least one sport').max(10),
+/** The weekday (0 is Sunday) and part of day an instant falls in, where the game is played. */
+export function slotOf(instant: string | Date, zone: string = DEFAULT_ZONE): { day: number; timeBand: 'morning' | 'afternoon' | 'evening' } {
+  const at = new Date(instant);
+  const day = new Date(`${dayIn(at, zone)}T00:00:00Z`).getUTCDay();
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hourCycle: 'h23' }).format(at));
+  return { day, timeBand: hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening' };
+}
+
+/** One sport's usual week. No slots takes the sport out. */
+export const myWeekSchema = z.object({
+  sportId: z.string().uuid(),
+  slots: z.array(z.object({ day: z.number().int().min(0).max(6), timeBand: z.enum(['morning', 'afternoon', 'evening']) })).max(21),
+  invite: z.boolean().default(true),
   radiusKm: z.number().min(1).max(50).default(10),
   lat: z.number().min(-90).max(90).nullable().optional(),
   lng: z.number().min(-180).max(180).nullable().optional(),
 });
-export type FreeTonightInput = z.infer<typeof freeTonightSchema>;
+export type MyWeekInput = z.infer<typeof myWeekSchema>;
 export const notifyFreePlayersSchema = z.object({ matchId: z.string().uuid() });

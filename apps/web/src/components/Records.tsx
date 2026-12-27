@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Moon, Swords } from 'lucide-react';
-import type { Band, Sport } from '@chabuka/shared';
+import { ArrowDown, ArrowUp, CalendarDays, Swords } from 'lucide-react';
+import type { Band } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
-import { fetchFreeNearby, fetchMyFreeTonight, fetchOpponents } from '../lib/records';
+import { fetchFreeNearby, fetchOpponents } from '../lib/records';
 import type { BandView, MyRecordView, OpponentSuggestion } from '../lib/records';
 import { sportLabel } from './GameCard';
-import { Badge, Button, Card, Chip, Crest, ErrorNote, FormGuide, ListRow, Sheet, StatTile, cx } from './ui';
+import { Badge, Button, Card, Crest, ErrorNote, FormGuide, ListRow, StatTile, cx } from './ui';
 
-// Records (games and races only), team bands, suggested opponents and Free tonight.
+// Records (games and races only), team bands, suggested opponents and who usually plays nearby.
 
 const BAND_TONE: Record<Band, 'muted' | 'neutral' | 'brand' | 'hl'> = { new: 'muted', starter: 'neutral', club: 'neutral', strong: 'brand', elite: 'hl' };
 
@@ -123,78 +123,7 @@ export function OpponentSuggestions({ teamId, onChallenge }: { teamId: string; o
   );
 }
 
-export function FreeTonightCard({ sports }: { sports: Sport[] }) {
-  const { session } = useAuth();
-  const token = session?.access_token ?? '';
-  const [state, setState] = useState<{ on: boolean; sports?: string[]; radius_km?: number } | null>(null);
-  const [open, setOpen] = useState(false);
-  const [picked, setPicked] = useState<string[]>([]);
-  const [radius, setRadius] = useState(10);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!token) return;
-    fetchMyFreeTonight(token)
-      .then((s) => {
-        setState(s);
-        if (s.sports) setPicked(s.sports);
-        if (s.radius_km) setRadius(s.radius_km);
-      })
-      .catch(() => setState({ on: false }));
-  }, [token]);
-  if (!state) return null;
-  const save = async () => {
-    setError(null);
-    try {
-      await runAction('set_free_tonight', { sports: picked, radiusKm: radius }, token);
-      setState({ on: true, sports: picked, radius_km: radius });
-      setOpen(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not switch it on.');
-    }
-  };
-  return (
-    <>
-      <Card className="flex items-center gap-3 p-3.5">
-        <Moon size={20} className="shrink-0 text-muted" />
-        <div className="min-w-0 flex-1">
-          <strong className="block text-[14px]">Free tonight</strong>
-          <span className="text-[13px] text-muted">
-            {state.on ? `On until midnight, within ${state.radius_km ?? radius} km. Organisers nearby can invite you; they never see your name.` : 'Let organisers nearby know you could play tonight.'}
-          </span>
-        </div>
-        {state.on ? (
-          <Button size="sm" onClick={() => void runAction('clear_free_tonight', {}, token).then(() => setState({ on: false }))}>Turn off</Button>
-        ) : (
-          <Button size="sm" variant="primary" onClick={() => setOpen(true)}>Turn on</Button>
-        )}
-      </Card>
-      <Sheet open={open} onClose={() => setOpen(false)} title="Free tonight">
-        <div className="flex flex-col gap-3">
-          <span className="text-[13px] font-semibold">Which sports?</span>
-          <div className="flex flex-wrap gap-2">
-            {sports.map((s) => (
-              <Chip key={s.id} on={picked.includes(s.id)} onClick={() => setPicked(picked.includes(s.id) ? picked.filter((x) => x !== s.id) : [...picked, s.id])}>
-                {sportLabel(s.name)}
-              </Chip>
-            ))}
-          </div>
-          <label className="flex items-center gap-3 text-[14px]">
-            Within
-            <input type="range" min={2} max={30} value={radius} onChange={(e) => setRadius(Number(e.target.value))} className="flex-1" />
-            <strong className="w-14 text-right">{radius} km</strong>
-          </label>
-          <p className="m-0 text-[13px] text-muted">Switches itself off at midnight. Organisers see only how many players are free, never who, and can send you one invite per evening.</p>
-          {error ? <ErrorNote>{error}</ErrorNote> : null}
-          <Button variant="primary" disabled={picked.length === 0} onClick={() => void save()}>
-            I'm free tonight
-          </Button>
-        </div>
-      </Sheet>
-    </>
-  );
-}
-
-/** For an organiser's game starting later today: how many players are free nearby, and a button to tell them. */
+/** For an organiser's game in the next week: how many nearby players usually play then, and a button to tell them. */
 export function FreeNearbyPanel({ matchId }: { matchId: string }) {
   const { session } = useAuth();
   const token = session?.access_token ?? '';
@@ -207,12 +136,12 @@ export function FreeNearbyPanel({ matchId }: { matchId: string }) {
   if (!data || !data.eligible || (data.count === 0 && !data.alreadyTold)) return null;
   return (
     <Card className="flex items-center gap-3 p-3.5">
-      <Moon size={20} className="shrink-0 text-brand-text" />
+      <CalendarDays size={20} className="shrink-0 text-brand-text" />
       <span className="flex-1 text-[14px]">
-        <strong>{data.count}</strong> player{data.count === 1 ? '' : 's'} free tonight nearby.
+        {data.alreadyTold ? 'Nearby players have been told about this.' : <><strong>{data.count}</strong> nearby player{data.count === 1 ? '' : 's'} usually play{data.count === 1 ? 's' : ''} then.</>}
       </span>
       {data.alreadyTold ? (
-        <Badge tone="muted">Told tonight</Badge>
+        <Badge tone="muted">Told</Badge>
       ) : (
         <Button
           size="sm"

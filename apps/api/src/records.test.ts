@@ -28,7 +28,7 @@ function world() {
   const names = [
     'matches', 'challenges', 'scoreboards', 'scoreboard_players', 'scoreboard_events', 'match_participants', 'fixtures', 'competitions', 'teams',
     'team_members', 'team_ratings', 'rating_events', 'player_stats', 'sports', 'race_entries', 'race_distances', 'profiles', 'user_sports',
-    'user_availability', 'free_tonight', 'venues', 'platform_admins', 'user_follows', 'user_places',
+    'user_availability', 'play_times', 'play_invites', 'venues', 'platform_admins', 'user_follows', 'user_places',
   ];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = {
@@ -38,7 +38,8 @@ function world() {
     rating_events: (x) => String(x['source_id']),
     player_stats: (x) => `${String(x['user_id'])}:${String(x['source'])}:${String(x['source_id'])}`,
     user_availability: (x) => `${String(x['user_id'])}:${String(x['day'])}:${String(x['time_band'])}`,
-    free_tonight: (x) => String(x['user_id']),
+    play_times: (x) => `${String(x['user_id'])}:${String(x['sport_id'])}:${String(x['day'])}:${String(x['time_band'])}`,
+    play_invites: (x) => String(x['user_id']),
     platform_admins: (x) => String(x['user_id']),
     user_follows: (x) => `${String(x['user_id'])}:${String(x['subject_type'])}:${String(x['subject_id'])}`,
   };
@@ -190,53 +191,67 @@ describe('matchmaking', () => {
   });
 });
 
-describe('Free tonight', () => {
+describe('My week', () => {
+  // Friday 20 November 2026, 19:00 in Lusaka.
+  const EVENING = { day: 5, timeBand: 'evening' as const };
   function tonight(w: ReturnType<typeof world>) {
-    w.t.matches!.set(GAME, { id: GAME, title: 'Tonight 5-a-side', organiser_id: ORG, sport_id: SPORT, starts_at: '2026-11-20T17:00:00Z', lat: -15.42, lng: 28.3, venue_id: null, status: 'open', free_notified_at: null });
+    w.t.matches!.set(GAME, { id: GAME, title: 'Friday 5-a-side', organiser_id: ORG, sport_id: SPORT, starts_at: '2026-11-20T17:00:00Z', lat: -15.42, lng: 28.3, venue_id: null, status: 'open', free_notified_at: null });
   }
-  it('organisers see only a count of nearby free players, and tell them once', async () => {
+  const plays = (w: ReturnType<typeof world>, who: string, more: Record<string, unknown> = {}) =>
+    r.setMyWeek(w.client, who, { sportId: SPORT, slots: [EVENING], radiusKm: 5, lat: -15.421, lng: 28.301, ...more });
+
+  it('organisers see only a count of those who usually play then and are near, and tell them once', async () => {
     const w = world();
     tonight(w);
-    w.t.profiles!.set(FREE1, { id: FREE1, lat: -15.421, lng: 28.301 });
-    await r.setFreeTonight(w.client, FREE1, { sports: [SPORT], radiusKm: 5 }, { now: NOW });
-    await r.setFreeTonight(w.client, FREE2, { sports: [SPORT], radiusKm: 5, lat: -15.0, lng: 28.0 }, { now: NOW });
-    const near = await r.freeNearby(w.client, ORG, GAME, { now: NOW });
-    expect(near).toEqual({ count: 1, eligible: true, alreadyTold: false });
+    await plays(w, FREE1);
+    await plays(w, FREE2, { lat: -15.0, lng: 28.0 });
+    await plays(w, P3, { slots: [{ day: 5, timeBand: 'morning' }] });
+    await plays(w, P2, { invite: false });
+    expect(await r.freeNearby(w.client, ORG, GAME, { now: NOW })).toEqual({ count: 1, eligible: true, alreadyTold: false });
     await expect(r.freeNearby(w.client, P1, GAME, { now: NOW })).rejects.toThrow(/organiser/);
-    const told = await r.notifyFreePlayers(w.client, ORG, { matchId: GAME }, { now: NOW });
-    expect(told).toMatchObject({ count: 1 });
+    expect(await r.notifyFreePlayers(w.client, ORG, { matchId: GAME }, { now: NOW })).toMatchObject({ count: 1 });
     expect(sent.at(-1)).toMatchObject({ ids: [FREE1], type: 'free_tonight_game' });
     await expect(r.notifyFreePlayers(w.client, ORG, { matchId: GAME }, { now: NOW })).rejects.toThrow(/already told/);
   });
 
-  it('free tonight uses a pinned place when the profile has no coordinates, and says how to fix it when there is none', async () => {
+  it('nobody is invited twice in a day', async () => {
+    const w = world();
+    tonight(w);
+    await plays(w, FREE1);
+    await r.notifyFreePlayers(w.client, ORG, { matchId: GAME }, { now: NOW });
+    const other = id(999);
+    w.t.matches!.set(other, { ...w.t.matches!.get(GAME)!, id: other, free_notified_at: null });
+    expect(await r.notifyFreePlayers(w.client, ORG, { matchId: other }, { now: NOW })).toMatchObject({ count: 0 });
+  });
+
+  it('uses a pinned place when the profile has no coordinates, and says how to fix it when there is none', async () => {
     const w = world();
     w.t.profiles!.set(FREE1, { id: FREE1, area: 'Avondale', lat: null, lng: null });
-    await expect(r.setFreeTonight(w.client, FREE1, { sports: [SPORT], radiusKm: 5 }, { now: NOW })).rejects.toThrow(/pin your usual place/);
+    const week = { sportId: SPORT, slots: [EVENING], radiusKm: 5 };
+    await expect(r.setMyWeek(w.client, FREE1, week)).rejects.toThrow(/pin your usual place/);
+    await expect(r.setMyWeek(w.client, FREE1, { ...week, invite: false })).resolves.toEqual({ state: 'saved' });
     w.t.user_places!.set('pl1', { id: 'pl1', user_id: FREE1, label: 'Home pitch', lat: -15.38, lng: 28.33 });
-    await expect(r.setFreeTonight(w.client, FREE1, { sports: [SPORT], radiusKm: 5 }, { now: NOW })).resolves.toMatchObject({ state: 'on' });
-    expect(w.t.free_tonight!.get(FREE1) ?? [...w.t.free_tonight!.values()][0]).toMatchObject({ lat: -15.38, lng: 28.33 });
+    await r.setMyWeek(w.client, FREE1, week);
+    expect(w.t.play_invites!.get(FREE1)).toMatchObject({ lat: -15.38, lng: 28.33, invite: true });
   });
 
-  it('the create form sees a count only from three free players up, and only for tonight', async () => {
+  it('gives back each sport’s week, and an empty one takes the sport out', async () => {
+    const w = world();
+    await plays(w, FREE1);
+    expect(await r.myWeek(w.client, FREE1)).toMatchObject({ sports: [{ sportId: SPORT, slots: [EVENING] }], invite: true, radiusKm: 5, general: [EVENING] });
+    await plays(w, FREE1, { slots: [] });
+    expect((await r.myWeek(w.client, FREE1)).sports).toEqual([]);
+  });
+
+  it('the create form sees a count only from three players up', async () => {
     const w = world();
     const q = { sportId: SPORT, startsAt: '2026-11-20T17:00:00Z', lat: -15.42, lng: 28.3 };
-    await r.setFreeTonight(w.client, FREE1, { sports: [SPORT], radiusKm: 5, lat: -15.421, lng: 28.301 }, { now: NOW });
-    await r.setFreeTonight(w.client, FREE2, { sports: [SPORT], radiusKm: 5, lat: -15.422, lng: 28.302 }, { now: NOW });
+    await plays(w, FREE1);
+    await plays(w, FREE2);
     expect(await r.freeNearbyPreview(w.client, ORG, q, { now: NOW })).toEqual({ count: 0, eligible: true });
-    await r.setFreeTonight(w.client, P3, { sports: [SPORT], radiusKm: 5, lat: -15.423, lng: 28.303 }, { now: NOW });
+    await plays(w, P3);
     expect(await r.freeNearbyPreview(w.client, ORG, q, { now: NOW })).toEqual({ count: 3, eligible: true });
-    // The organiser's own "free tonight" never counts.
+    // The organiser's own week never counts.
     expect(await r.freeNearbyPreview(w.client, FREE1, q, { now: NOW })).toEqual({ count: 0, eligible: true });
-    expect(await r.freeNearbyPreview(w.client, ORG, { ...q, startsAt: '2026-11-21T17:00:00Z' }, { now: NOW })).toEqual({ count: 0, eligible: false });
-    expect(await r.freeNearbyPreview(w.client, ORG, { ...q, lat: null, lng: null }, { now: NOW })).toEqual({ count: 0, eligible: false });
-  });
-
-  it('switches itself off at midnight Lusaka', async () => {
-    const w = world();
-    const out = await r.setFreeTonight(w.client, FREE1, { sports: [SPORT], radiusKm: 5, lat: -15.4, lng: 28.3 }, { now: NOW });
-    expect(out.until).toBe('2026-11-20T22:00:00.000Z');
-    expect((await r.myFreeTonight(w.client, FREE1, { now: NOW })).on).toBe(true);
-    expect((await r.myFreeTonight(w.client, FREE1, { now: new Date('2026-11-20T22:30:00Z') })).on).toBe(false);
   });
 });

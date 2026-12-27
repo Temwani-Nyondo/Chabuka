@@ -19,7 +19,8 @@ import { fetchMyRaces } from '../lib/races';
 import { fetchFamily } from '../lib/family';
 import { fetchMyRecord } from '../lib/records';
 import type { MyRecordView } from '../lib/records';
-import { FreeTonightCard, RecordCard } from '../components/Records';
+import { RecordCard } from '../components/Records';
+import MyWeekCard from '../components/MyWeek';
 import { GolfRecord } from '../components/golf/GolfRecord';
 import { ShareInvite } from '../components/ShareInvite';
 import type { Sport } from '@chabuka/shared';
@@ -331,7 +332,7 @@ export default function ProfilePage() {
 
             <Section title="Circles" count={circles.length} action={<SectionLink to="/circles">{circles.length ? 'All' : 'Find circles'}</SectionLink>}>
               {circles.length === 0 ? (
-                <p className="m-0 text-[14px] text-muted">Join a circle for your sport and area to hear about its games.</p>
+                <p className="m-0 text-[14px] text-muted">Join a circle for your sport and area to hear what’s on.</p>
               ) : (
                 <Card className="overflow-hidden">
                   {circles.map(({ circle, memberCount }) => (
@@ -348,7 +349,7 @@ export default function ProfilePage() {
             </Section>
 
             {/* Your own things come first; these two prompts sit after them. */}
-            <FreeTonightCard sports={allSports} />
+            <MyWeekCard sports={allSports} />
 
             {/* Personal invite link: friends who sign up with it are recorded as brought by this player. Hidden once
                 they already play with a few people. */}

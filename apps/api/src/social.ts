@@ -541,7 +541,7 @@ export async function getCircle(svc: SupabaseClient, userId: string, circleId: s
     admins: admins.map((a) => ({ userId: a.user_id, role: a.role, name: names.get(a.user_id)?.name ?? 'Admin', photo: names.get(a.user_id)?.photo ?? null })),
     members: canSeeMembers ? members.map((m) => ({ userId: m.user_id, name: names.get(m.user_id)?.name ?? 'Member', photo: names.get(m.user_id)?.photo ?? null, since: m.created_at })) : [],
     pinnedPostId: (pinned as PostRow | null)?.deleted_at ? null : ((pinned as PostRow | null)?.id ?? null),
-    games: gamesRes.data ?? [],
+    games: await withGoing(svc, (gamesRes.data ?? []) as { id: string }[]),
     events: eventsRes.data ?? [],
     ...(await circleExtras(svc, circle.id, userId, !!mine || !!role, circle.sport_id)),
     // The circle's WhatsApp conversation: members only, so the group is never handed to strangers.
@@ -550,6 +550,14 @@ export async function getCircle(svc: SupabaseClient, userId: string, circleId: s
     /** The club, school or academy this is the official circle of. */
     org: circle.org_id ? ((await orgNames(svc, [circle.org_id])).get(circle.org_id) ?? null) : null,
   };
+}
+
+/** How many are in each game. A count only. */
+async function withGoing<T extends { id: string }>(svc: SupabaseClient, games: T[]): Promise<(T & { going: number })[]> {
+  if (!games.length) return [];
+  const { data } = await svc.from('match_participants').select('match_id,status').in('match_id', games.map((g) => g.id));
+  const rows = (data ?? []) as { match_id: string; status: string }[];
+  return games.map((g) => ({ ...g, going: rows.filter((r) => r.match_id === g.id && r.status === 'joined').length }));
 }
 
 /** Teams in the circle, recent results of its games and fixtures, and the captain's teams that could join. */

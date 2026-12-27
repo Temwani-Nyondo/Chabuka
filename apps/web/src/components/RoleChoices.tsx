@@ -3,7 +3,7 @@ import type { Intent } from '../lib/intent';
 import { cx } from './ui';
 
 export const ROLE_CHOICES: { value: Intent; label: string; sub: string; icon: typeof Volleyball }[] = [
-  { value: 'play', label: 'I play', sub: 'Find games and book pitches', icon: Volleyball },
+  { value: 'play', label: 'I play', sub: 'Find games and runs, book pitches', icon: Volleyball },
   { value: 'team', label: 'I run a team', sub: 'Squad, availability and fixtures', icon: Shield },
   { value: 'league', label: 'I run a league', sub: 'Teams, fixtures and a live table', icon: Trophy },
   { value: 'school', label: 'School, club or organisation', sub: 'Teams, coaches and players in one place', icon: GraduationCap },

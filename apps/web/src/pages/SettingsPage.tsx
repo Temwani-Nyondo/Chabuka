@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ChevronDown, Copy, LogOut, Monitor, Moon, Sun } from 'lucide-react';
-import { GAME_TYPES, TIME_BANDS, WEEK_DAYS } from '@chabuka/shared';
-import type { GameType, ProfileVisibility, TimeBand } from '@chabuka/shared';
+import MyWeekCard from '../components/MyWeek';
+import { GAME_TYPES } from '@chabuka/shared';
+import type { GameType, ProfileVisibility } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { supabase } from '../lib/supabase';
 import { uploadImage } from '../lib/upload';
@@ -15,7 +16,6 @@ import {
   mintAgentToken,
   revokeAgentToken,
   runAction,
-  setAvailabilityAction,
   setGameTypesAction,
 } from '../lib/api';
 import type { AgentTokenRow } from '../lib/api';
@@ -136,11 +136,7 @@ export default function SettingsPage() {
     }
   };
 
-  // Week + game types
-  const [week, setWeek] = useState<Set<string>>(new Set());
-  const [weekSaved, setWeekSaved] = useState<Set<string>>(new Set());
-  const [weekMsg, setWeekMsg] = useState<string | null>(null);
-  const [weekBusy, setWeekBusy] = useState(false);
+  // Game types
   const [gameTypes, setGameTypes] = useState<GameType[]>([]);
   const [typesSaved, setTypesSaved] = useState<GameType[]>([]);
   const [typesMsg, setTypesMsg] = useState<string | null>(null);
@@ -149,13 +145,9 @@ export default function SettingsPage() {
   useEffect(() => {
     if (!user || !supabase) return;
     void Promise.all([
-      supabase.from('user_availability').select('day,time_band').eq('user_id', user.id),
       supabase.from('user_game_types').select('game_type').eq('user_id', user.id),
     ])
-      .then(([{ data: avail }, { data: types }]) => {
-        const set = new Set(((avail ?? []) as { day: number; time_band: string }[]).map((s) => `${s.day}-${s.time_band}`));
-        setWeek(set);
-        setWeekSaved(new Set(set));
+      .then(([{ data: types }]) => {
         const t = ((types ?? []) as { game_type: string }[])
           .map((x) => x.game_type)
           .filter((g): g is GameType => (GAME_TYPES as readonly string[]).includes(g));
@@ -165,31 +157,7 @@ export default function SettingsPage() {
       .catch(() => undefined);
   }, [user]);
 
-  const weekDirty = week.size !== weekSaved.size || [...week].some((k) => !weekSaved.has(k));
   const typesDirty = gameTypes.length !== typesSaved.length || gameTypes.some((g) => !typesSaved.includes(g));
-
-  const saveWeek = async () => {
-    if (!token) return;
-    setWeekBusy(true);
-    setWeekMsg(null);
-    try {
-      await setAvailabilityAction(
-        {
-          slots: [...week].map((k) => {
-            const [d, b] = k.split('-');
-            return { day: Number(d), timeBand: b as TimeBand };
-          }),
-        },
-        token,
-      );
-      setWeekSaved(new Set(week));
-      setWeekMsg('Saved');
-    } catch (err) {
-      setWeekMsg(err instanceof Error ? err.message : 'Could not save your week.');
-    } finally {
-      setWeekBusy(false);
-    }
-  };
 
   const saveTypes = async () => {
     if (!token) return;
@@ -336,51 +304,8 @@ export default function SettingsPage() {
         />
       </Block>
 
-      <Block id="week" title="When you’re usually free" sub="Games near you are ranked around these times.">
-        <div className="grid grid-cols-[44px_repeat(3,minmax(0,1fr))] gap-1.5" role="group" aria-label="Weekly availability">
-          <span />
-          {TIME_BANDS.map((b) => (
-            <span key={b} className="text-center text-[11px] font-bold capitalize text-muted">
-              {b}
-            </span>
-          ))}
-          {WEEK_DAYS.map((label, day) => (
-            <Fragment key={day}>
-              <span className="flex items-center text-[13px] font-semibold">{label}</span>
-              {TIME_BANDS.map((b) => {
-                const key = `${day}-${b}`;
-                const on = week.has(key);
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={on}
-                    aria-label={`${label} ${b}`}
-                    onClick={() => {
-                      setWeekMsg(null);
-                      setWeek((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(key)) next.delete(key);
-                        else next.add(key);
-                        return next;
-                      });
-                    }}
-                    className={cx('h-10 cursor-pointer rounded-[10px] border', on ? 'border-brand bg-brand text-on-brand' : 'border-line bg-surface hover:bg-surface-2')}
-                  >
-                    {on ? <Check size={16} className="mx-auto" /> : null}
-                  </button>
-                );
-              })}
-            </Fragment>
-          ))}
-        </div>
-        <div className="flex items-center gap-3">
-          <Button variant="primary" disabled={weekBusy || !weekDirty} onClick={() => void saveWeek()}>
-            {weekBusy ? 'Saving…' : 'Save my week'}
-          </Button>
-          <span className="text-[13px] text-muted">{week.size} slot{week.size === 1 ? '' : 's'}</span>
-          <Saved msg={weekMsg} />
-        </div>
+      <Block id="week" title="My week" sub="When you usually play each sport.">
+        <MyWeekCard />
       </Block>
 
       <Block title="Kinds of games you like" sub="Games like these are shown to you first.">

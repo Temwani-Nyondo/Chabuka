@@ -42,7 +42,7 @@ export interface CircleView {
   admins: { userId: string; role: string; name: string; photo: string | null }[];
   members: { userId: string; name: string; photo: string | null; since: string }[];
   pinnedPostId: string | null;
-  games: { id: string; title: string; starts_at: string; status: string; venue_name: string | null; area: string | null }[];
+  games: { id: string; title: string; starts_at: string; status: string; venue_name: string | null; area: string | null; going?: number }[];
   events: { id: string; name: string; kind: string; starts_on: string; status: string; banner_url: string | null }[];
   teams?: { id: string; name: string; logoUrl: string | null }[];
   results?: { type: 'match' | 'fixture'; id: string; title: string; at: string; home: string | null; away: string | null; homeScore: number | null; awayScore: number | null }[];

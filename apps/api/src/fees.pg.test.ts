@@ -113,6 +113,23 @@ describe('yearly fees', () => {
     expect(JSON.parse(Buffer.from(body, 'base64url').toString()).items).toEqual([{ kind: 'team', id: OLD, name: 'Old Boys' }]);
   });
 
+  it('shows the price WaitApp will charge, and none when WaitApp cannot say', async () => {
+    const asked: string[] = [];
+    const waitapp = (async (url: string) => {
+      asked.push(url);
+      return new Response(JSON.stringify({ local: { ZM: { amount: 100, currency: 'ZMW' } }, card: { amount: 5, currency: 'USD' } }));
+    }) as typeof fetch;
+    const down = (async () => new Response('{}', { status: 500 })) as typeof fetch;
+    const none = await fees.feeStatus(svc, CAPTAIN, { teamIds: [OLD] }, { ...at('2029-01-01'), fetch: down });
+    expect(none.teams[0]?.price).toBeNull();
+    const first = await fees.feeStatus(svc, CAPTAIN, { teamIds: [OLD] }, { ...at('2029-01-02'), fetch: waitapp });
+    expect(first.teams[0]?.price).toEqual({ amount: 100, currency: 'ZMW' });
+    await fees.feeStatus(svc, CAPTAIN, { teamIds: [OLD] }, { ...at('2029-01-02'), fetch: waitapp });
+    expect(asked).toHaveLength(1);
+    const token = asked[0]!.split('/api/pay/chabuka/')[1]!;
+    expect(JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString())).toMatchObject({ v: 1, items: [{ kind: 'team' }] });
+  });
+
   it('reminds once, on the right days', async () => {
     expect(await fees.runFeeReminders(svc, at('2029-03-08'))).toEqual({ sent: 0 });
     expect(await fees.runFeeReminders(svc, at('2030-02-13'))).toEqual({ sent: 1 });

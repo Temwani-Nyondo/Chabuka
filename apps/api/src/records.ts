@@ -6,9 +6,10 @@ import {
   buildRecord,
   distanceKm,
   eloUpdate,
-  endOfTonight,
+  dayIn,
   zoneOr,
-  freeTonightSchema,
+  myWeekSchema,
+  slotOf,
   gameScore,
   headToHead,
   notifyFreePlayersSchema,
@@ -529,7 +530,7 @@ export async function gamesForYou(svc: SupabaseClient, userId: string, deps: Dep
   const sports = new Map(((mySports ?? []) as { sport_id: string; level: string }[]).map((s) => [s.sport_id, s.level]));
   const slots = new Set(((avail ?? []) as { day: number; time_band: string }[]).map((a) => `${a.day}-${a.time_band}`));
   const mine = new Set(((joined ?? []) as { match_id: string; status: string }[]).filter((j) => j.status === 'joined').map((j) => j.match_id));
-  const list = ((games ?? []) as { id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; area: string | null; level: string | null; capacity: number; visibility: string }[]).filter(
+  const list = ((games ?? []) as { id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; area: string | null; level: string | null; capacity: number | null; visibility: string }[]).filter(
     (g) => g.visibility !== 'private' && !mine.has(g.id),
   );
   const ids = list.map((g) => g.id);
@@ -546,7 +547,7 @@ export async function gamesForYou(svc: SupabaseClient, userId: string, deps: Dep
       km: p.lat != null && p.lng != null && g.lat != null && g.lng != null ? distanceKm({ lat: p.lat, lng: p.lng }, { lat: g.lat, lng: g.lng }) : null,
       sameArea: !!p.area && !!g.area && p.area.toLowerCase() === g.area.toLowerCase(),
       slotMatch: slots.has(`${local.getUTCDay()}-${band}`),
-      spotsLeft: Math.max(0, g.capacity - (counts.get(g.id) ?? 0)),
+      spotsLeft: g.capacity == null ? Number.MAX_SAFE_INTEGER : Math.max(0, g.capacity - (counts.get(g.id) ?? 0)),
       hoursAway: (new Date(g.starts_at).getTime() - now.getTime()) / 3_600_000,
     });
     return { matchId: g.id, ...s };
@@ -554,13 +555,16 @@ export async function gamesForYou(svc: SupabaseClient, userId: string, deps: Dep
   return { ranked: ranked.sort((a, b) => b.score - a.score).slice(0, 30) };
 }
 
-// --- Free tonight -------------------------------------------------------------------------------
+// --- My week ------------------------------------------------------------------------------------
 
-export async function setFreeTonight(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
-  const input = freeTonightSchema.parse(raw);
-  await refuseIfMinor(svc, userId, "Free tonight is for adults' pickup games. Under-18s play through their team, school or club.");
-  const now = deps.now ?? new Date();
-  let { lat, lng } = input;
+type Slot = { sport_id: string; day: number; time_band: string };
+
+export async function setMyWeek(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = myWeekSchema.parse(raw);
+  await refuseIfMinor(svc, userId, "My week is for adults' pickup games. Under-18s play through their team, school or club.");
+  const { data: was } = await svc.from('play_invites').select('lat,lng').eq('user_id', userId).maybeSingle();
+  let lat = input.lat ?? (was as { lat: number | null } | null)?.lat ?? null;
+  let lng = input.lng ?? (was as { lng: number | null } | null)?.lng ?? null;
   if (lat == null || lng == null) {
     const { data } = await svc.from('profiles').select('lat,lng').eq('id', userId).maybeSingle();
     lat = (data as { lat: number | null } | null)?.lat ?? null;
@@ -572,30 +576,46 @@ export async function setFreeTonight(svc: SupabaseClient, userId: string, raw: u
     const pinned = ((places ?? []) as { lat: number | null; lng: number | null }[]).find((p) => p.lat != null && p.lng != null);
     if (pinned) ({ lat, lng } = pinned);
   }
-  if (lat == null || lng == null) {
-    throw new ActionError(400, 'Allow your location, or pin your usual place to play under You, so nearby organisers can find you.');
+  if (input.invite && input.slots.length && (lat == null || lng == null)) {
+    throw new ActionError(400, 'Allow your location, or pin your usual place to play under You, so nearby organisers can find you. Or save without invites.');
   }
-  const until = endOfTonight(now, (await placeOf(svc, 'profiles', userId)).zone);
-  const { data: existing } = await svc.from('free_tonight').select('notified_at,until').eq('user_id', userId).maybeSingle();
-  const keepNotified = existing && new Date((existing as { until: string }).until) > now ? (existing as { notified_at: string | null }).notified_at : null;
-  await svc.from('free_tonight').upsert({ user_id: userId, sports: input.sports, lat, lng, radius_km: Math.round(input.radiusKm), until, notified_at: keepNotified });
-  return { state: 'on', until };
+  await svc.from('play_times').delete().eq('user_id', userId).eq('sport_id', input.sportId);
+  if (input.slots.length) {
+    const { error } = await svc.from('play_times').insert(input.slots.map((s) => ({ user_id: userId, sport_id: input.sportId, day: s.day, time_band: s.timeBand })));
+    if (error) throw new ActionError(500, 'Could not save your week.');
+  }
+  await svc.from('play_invites').upsert({ user_id: userId, invite: input.invite, radius_km: Math.round(input.radiusKm), lat, lng }, { onConflict: 'user_id' });
+  // Suggestions elsewhere read the times without the sport: keep them the sum of every sport's week.
+  const { data: all } = await svc.from('play_times').select('day,time_band').eq('user_id', userId);
+  const union = new Map(((all ?? []) as Slot[]).map((s) => [`${s.day}-${s.time_band}`, { user_id: userId, day: s.day, time_band: s.time_band }]));
+  if (union.size) {
+    await svc.from('user_availability').delete().eq('user_id', userId);
+    await svc.from('user_availability').insert([...union.values()]);
+  }
+  return { state: 'saved' };
 }
 
-export async function clearFreeTonight(svc: SupabaseClient, userId: string) {
-  await svc.from('free_tonight').delete().eq('user_id', userId);
-  return { state: 'off' };
-}
-
-export async function myFreeTonight(svc: SupabaseClient, userId: string, deps: Deps = {}) {
-  const { data } = await svc.from('free_tonight').select('sports,radius_km,until').eq('user_id', userId).maybeSingle();
-  const row = data as { sports: string[]; radius_km: number; until: string } | null;
-  return row && new Date(row.until) > (deps.now ?? new Date()) ? { on: true, ...row } : { on: false };
+export async function myWeek(svc: SupabaseClient, userId: string) {
+  const [{ data: times }, { data: prefs }, { data: general }] = await Promise.all([
+    svc.from('play_times').select('sport_id,day,time_band').eq('user_id', userId),
+    svc.from('play_invites').select('invite,radius_km').eq('user_id', userId).maybeSingle(),
+    svc.from('user_availability').select('day,time_band').eq('user_id', userId),
+  ]);
+  const slot = (s: { day: number; time_band: string }) => ({ day: s.day, timeBand: s.time_band });
+  const bySport = new Map<string, { day: number; timeBand: string }[]>();
+  for (const t of (times ?? []) as Slot[]) bySport.set(t.sport_id, [...(bySport.get(t.sport_id) ?? []), slot(t)]);
+  const p = prefs as { invite: boolean; radius_km: number } | null;
+  return {
+    sports: [...bySport].map(([sportId, slots]) => ({ sportId, slots })),
+    invite: p?.invite ?? true,
+    radiusKm: p?.radius_km ?? 10,
+    general: ((general ?? []) as Slot[]).map(slot),
+  };
 }
 
 async function organiserGame(svc: SupabaseClient, userId: string, matchId: string) {
-  const { data } = await svc.from('matches').select('id,title,organiser_id,sport_id,starts_at,lat,lng,venue_id,status,free_notified_at').eq('id', matchId).maybeSingle();
-  const m = data as { id: string; title: string; organiser_id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; venue_id: string | null; status: string; free_notified_at: string | null } | null;
+  const { data } = await svc.from('matches').select('id,title,organiser_id,sport_id,starts_at,lat,lng,venue_id,status,free_notified_at,time_zone').eq('id', matchId).maybeSingle();
+  const m = data as { id: string; title: string; organiser_id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; venue_id: string | null; status: string; free_notified_at: string | null; time_zone?: string | null } | null;
   if (!m) throw new ActionError(404, 'Game not found.');
   if (m.organiser_id !== userId) throw new ActionError(403, 'Only the organiser can see this.');
   let { lat, lng } = m;
@@ -607,35 +627,47 @@ async function organiserGame(svc: SupabaseClient, userId: string, matchId: strin
   return { ...m, lat, lng };
 }
 
-async function freePlayersFor(svc: SupabaseClient, game: Awaited<ReturnType<typeof organiserGame>>, now: Date) {
+/** Adults who usually play this sport then, near enough, open to invites and not yet invited today. */
+async function playersFor(svc: SupabaseClient, game: { id: string; organiser_id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; time_zone?: string | null }, now: Date) {
   if (game.lat == null || game.lng == null) return [];
-  const { data } = await svc.from('free_tonight').select('*').gt('until', now.toISOString());
+  const zone = zoneOr(game.time_zone);
+  const { day, timeBand } = slotOf(game.starts_at, zone);
+  const { data: times } = await svc.from('play_times').select('user_id').eq('sport_id', game.sport_id).eq('day', day).eq('time_band', timeBand);
   const { data: parts } = game.id ? await svc.from('match_participants').select('user_id,status').eq('match_id', game.id) : { data: [] };
-  const inGame = new Set(((parts ?? []) as { user_id: string; status: string }[]).filter((p) => p.status === 'joined').map((p) => p.user_id));
-  return ((data ?? []) as { user_id: string; sports: string[]; lat: number; lng: number; radius_km: number; notified_at: string | null }[]).filter(
-    (f) => f.user_id !== game.organiser_id && !inGame.has(f.user_id) && f.sports.includes(game.sport_id) && distanceKm({ lat: f.lat, lng: f.lng }, { lat: game.lat!, lng: game.lng! }) <= f.radius_km,
-  );
+  const out = new Set(((parts ?? []) as { user_id: string; status: string }[]).filter((p) => p.status === 'joined').map((p) => p.user_id));
+  out.add(game.organiser_id);
+  const ids = ((times ?? []) as { user_id: string }[]).map((t) => t.user_id).filter((id) => !out.has(id));
+  if (!ids.length) return [];
+  const { data } = await svc.from('play_invites').select('user_id,invite,radius_km,lat,lng,last_invited_on').in('user_id', ids);
+  const today = dayIn(now, zone);
+  return ((data ?? []) as { user_id: string; invite: boolean; radius_km: number; lat: number | null; lng: number | null; last_invited_on: string | null }[])
+    .filter((f) => f.invite && f.lat != null && f.lng != null && f.last_invited_on !== today && distanceKm({ lat: f.lat, lng: f.lng }, { lat: game.lat!, lng: game.lng! }) <= f.radius_km)
+    .map((f) => f.user_id);
 }
 
-/** How many players are free tonight near this game. A count only: organisers never see who. */
+/** A game this far ahead or less can be offered to people who usually play then. */
+const INVITE_DAYS = 7;
+const inReach = (startsAt: string | Date, now: Date) => {
+  const at = new Date(startsAt).getTime();
+  return at > now.getTime() && at <= now.getTime() + INVITE_DAYS * 86_400_000;
+};
+
+/** How many nearby players usually play at this game's time. A count only: organisers never see who. */
 export async function freeNearby(svc: SupabaseClient, userId: string, matchId: string, deps: Deps = {}) {
   const now = deps.now ?? new Date();
   const game = await organiserGame(svc, userId, matchId);
-  const zone = zoneOr((game as { time_zone?: string | null }).time_zone);
-  const sameEvening = new Date(game.starts_at).getTime() < new Date(endOfTonight(now, zone)).getTime() && new Date(game.starts_at) > now;
-  if (!sameEvening) return { count: 0, eligible: false, reason: 'Free tonight is for games starting later today.' };
-  if (game.lat == null) return { count: 0, eligible: false, reason: 'Set the game location to see players free nearby.' };
-  const free = await freePlayersFor(svc, game, now);
-  const startOfTonight = new Date(new Date(endOfTonight(now, zone)).getTime() - 86_400_000);
-  return { count: free.length, eligible: true, alreadyTold: !!game.free_notified_at && new Date(game.free_notified_at) > startOfTonight };
+  if (!inReach(game.starts_at, now)) return { count: 0, eligible: false, reason: 'Invites are for the next week only.' };
+  if (game.lat == null) return { count: 0, eligible: false, reason: 'Set the game location to see who plays then nearby.' };
+  if (game.free_notified_at) return { count: 0, eligible: true, alreadyTold: true };
+  return { count: (await playersFor(svc, game, now)).length, eligible: true, alreadyTold: false };
 }
 
 /** Below this, the preview says nothing: moving a pin around must never reveal where one person is. */
 export const FREE_PREVIEW_MIN = 3;
 
 /**
- * While a game is being created (so there is no game yet): roughly how many players are free tonight near this place
- * for this sport. A count only, and only when there are at least FREE_PREVIEW_MIN, so it can't locate anyone.
+ * While a game is being created (so there is no game yet): roughly how many nearby players usually play this sport
+ * then. A count only, and only when there are at least FREE_PREVIEW_MIN, so it can't locate anyone.
  */
 export async function freeNearbyPreview(
   svc: SupabaseClient,
@@ -646,7 +678,7 @@ export async function freeNearbyPreview(
   const now = deps.now ?? new Date();
   if (!q.sportId || !q.startsAt) return { count: 0, eligible: false };
   const starts = new Date(q.startsAt);
-  if (Number.isNaN(starts.getTime()) || starts <= now || starts.getTime() >= new Date(endOfTonight(now, (await placeOf(svc, 'profiles', userId)).zone)).getTime()) return { count: 0, eligible: false };
+  if (Number.isNaN(starts.getTime()) || !inReach(starts, now)) return { count: 0, eligible: false };
   let lat = q.lat ?? null;
   let lng = q.lng ?? null;
   if ((lat == null || lng == null) && q.venueId) {
@@ -655,21 +687,22 @@ export async function freeNearbyPreview(
     lng = (v as { lng: number | null } | null)?.lng ?? null;
   }
   if (lat == null || lng == null) return { count: 0, eligible: false };
-  const free = await freePlayersFor(svc, { id: '', organiser_id: userId, sport_id: q.sportId, lat, lng } as never, now);
-  return free.length >= FREE_PREVIEW_MIN ? { count: free.length, eligible: true } : { count: 0, eligible: true };
+  const zone = (await placeOf(svc, 'profiles', userId)).zone;
+  const found = await playersFor(svc, { id: '', organiser_id: userId, sport_id: q.sportId, starts_at: starts.toISOString(), lat, lng, time_zone: zone }, now);
+  return found.length >= FREE_PREVIEW_MIN ? { count: found.length, eligible: true } : { count: 0, eligible: true };
 }
 
 export async function notifyFreePlayers(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const { matchId } = notifyFreePlayersSchema.parse(raw);
   const now = deps.now ?? new Date();
   const game = await organiserGame(svc, userId, matchId);
-  if (game.status !== 'open') throw new ActionError(409, 'This game is not open for players.');
-  const startOfTonight = new Date(new Date(endOfTonight(now, zoneOr((game as { time_zone?: string | null }).time_zone))).getTime() - 86_400_000);
-  if (game.free_notified_at && new Date(game.free_notified_at) > startOfTonight) throw new ActionError(409, 'You have already told the free players about this game tonight.');
-  const free = (await freePlayersFor(svc, game, now)).filter((f) => !f.notified_at || new Date(f.notified_at) <= startOfTonight);
-  const ids = free.map((f) => f.user_id);
+  if (game.status !== 'open') throw new ActionError(409, 'This is not open for players.');
+  if (!inReach(game.starts_at, now)) throw new ActionError(409, 'Invites are for the next week only.');
+  if (game.free_notified_at) throw new ActionError(409, 'You have already told nearby players about this.');
+  const ids = await playersFor(svc, game, now);
   await notifyUsers(ids, 'free_tonight_game', { matchId: game.id, title: game.title, startsAt: game.starts_at });
-  for (const id of ids) await svc.from('free_tonight').update({ notified_at: now.toISOString() }).eq('user_id', id);
+  const today = dayIn(now, zoneOr(game.time_zone));
+  for (const id of ids) await svc.from('play_invites').update({ last_invited_on: today }).eq('user_id', id);
   await svc.from('matches').update({ free_notified_at: now.toISOString() }).eq('id', game.id);
   return { state: 'told', count: ids.length };
 }

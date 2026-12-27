@@ -1,7 +1,7 @@
 import type { Band, PlayerRecord, StatLine, TeamGame } from '@chabuka/shared';
 import { API_BASE } from './api';
 
-// Phase 6 reads: records (games and races), team bands, suggested opponents, games for you, Free tonight.
+// Phase 6 reads: records (games and races), team bands, suggested opponents, games for you, My week.
 
 export interface MyRecordView {
   record: PlayerRecord;
@@ -63,7 +63,7 @@ export const fetchVersus = (token: string, home: string, away: string) =>
   get<{ home?: BandView; away?: BandView; headToHead: { played: number; won: number; drawn: number; lost: number; last: ('W' | 'D' | 'L')[] } }>(`/api/versus/${home}/${away}`, token, 'Could not load.');
 export const fetchGamesForYou = (token: string) =>
   get<{ ranked: { matchId: string; score: number; reasons: string[] }[] }>('/api/games/for-you', token, 'Could not rank games.').then((r) => r.ranked);
-/** While creating a game: how many players are free tonight near the place (0 below three, so no one can be located). */
+/** While creating a game: how many nearby players usually play then (0 below three, so no one can be located). */
 export function fetchFreePreview(token: string, q: { sportId: string; startsAt: string; lat?: number | null; lng?: number | null; venueId?: string | null }) {
   const p = new URLSearchParams({ sportId: q.sportId, startsAt: q.startsAt });
   if (q.lat != null && q.lng != null) { p.set('lat', String(q.lat)); p.set('lng', String(q.lng)); }
@@ -73,4 +73,5 @@ export function fetchFreePreview(token: string, q: { sportId: string; startsAt: 
 
 export const fetchFreeNearby = (token: string, matchId: string) =>
   get<{ count: number; eligible: boolean; alreadyTold?: boolean; reason?: string }>(`/api/games/${matchId}/free-nearby`, token, 'Could not load.');
-export const fetchMyFreeTonight = (token: string) => get<{ on: boolean; sports?: string[]; radius_km?: number; until?: string }>('/api/me/free-tonight', token, 'Could not load.');
+export interface MyWeek { sports: { sportId: string; slots: { day: number; timeBand: string }[] }[]; invite: boolean; radiusKm: number; general: { day: number; timeBand: string }[] }
+export const fetchMyWeek = (token: string) => get<MyWeek>('/api/me/week', token, 'Could not load.');

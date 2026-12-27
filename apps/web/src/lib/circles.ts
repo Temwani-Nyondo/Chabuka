@@ -2,6 +2,7 @@ import { circleSchema, matchSchema } from '@chabuka/shared';
 import type { Circle, Match } from '@chabuka/shared';
 import { supabase } from './supabase';
 import { fetchOpenMatches } from './matches';
+import { API_BASE } from './api';
 
 export interface CircleListing {
   circle: Circle;
@@ -77,4 +78,13 @@ export async function fetchCircleFeed(
     }
   }
   return feed.sort((a, b) => +new Date(a.match.starts_at) - +new Date(b.match.starts_at));
+}
+
+/** Says a Circles screen was opened, so it can be seen whether people find them. Failure does not matter. */
+export function noteCircleOpen(token: string, what: 'hub' | 'circle'): void {
+  void fetch(`${API_BASE}/api/circles/opened`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ what }),
+  }).catch(() => undefined);
 }

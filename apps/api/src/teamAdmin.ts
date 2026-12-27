@@ -25,7 +25,7 @@ import { ActionError, notifyUsers } from './actions.js';
 import { change, commit, follows, versionOf } from './lifecycle.js';
 import { notes } from './notes.js';
 import { requireActiveTeam } from './fees.js';
-import { rosterHidden } from './roster.js';
+import { childMasks, rosterHidden } from './roster.js';
 
 // Team administration, availability, lineups and rule books. The tables have
 // no client policies: every read and write goes through here, after the
@@ -179,12 +179,16 @@ async function membersOf(service: SupabaseClient, teamId: string): Promise<{ use
   return (data ?? []) as { user_id: string; role: Role; position: string | null; shirt_number: number | null }[];
 }
 
-async function profilesOf(service: SupabaseClient, ids: string[]): Promise<Map<string, { name: string; photoUrl: string | null }>> {
+async function profilesOf(service: SupabaseClient, ids: string[], viewerId: string): Promise<Map<string, { name: string; photoUrl: string | null }>> {
   const out = new Map<string, { name: string; photoUrl: string | null }>();
   if (ids.length === 0) return out;
   const { data } = await service.from('profiles').select('id,name,photo_url').in('id', ids);
   for (const p of (data ?? []) as { id: string; name: string | null; photo_url: string | null }[]) {
     out.set(p.id, { name: p.name?.trim() || 'Player', photoUrl: p.photo_url });
+  }
+  for (const [id, mask] of await childMasks(service, ids, viewerId)) {
+    const p = out.get(id);
+    if (p) out.set(id, { name: mask.name ?? p.name, photoUrl: mask.hidePhoto ? null : p.photoUrl });
   }
   return out;
 }
@@ -235,14 +239,14 @@ async function responsesFor(service: SupabaseClient, subject: Subject): Promise<
   return out;
 }
 
-async function squadFor(service: SupabaseClient, subject: Subject, side: SideInfo, responses: Map<string, { status: Availability; note: string | null }>, canManage: boolean): Promise<SideSquad> {
+async function squadFor(service: SupabaseClient, subject: Subject, side: SideInfo, responses: Map<string, { status: Availability; note: string | null }>, canManage: boolean, viewerId: string): Promise<SideSquad> {
   let rows: { userId: string; role: Role | null; position: string | null; shirt: number | null }[];
   if (side.teamId) {
     rows = (await membersOf(service, side.teamId)).map((m) => ({ userId: m.user_id, role: m.role, position: m.position, shirt: m.shirt_number }));
   } else {
     rows = subject.participants.map((u) => ({ userId: u, role: null, position: null, shirt: null }));
   }
-  const profiles = await profilesOf(service, rows.map((r) => r.userId));
+  const profiles = await profilesOf(service, rows.map((r) => r.userId), viewerId);
   const players: SquadPlayer[] = rows.map((r) => {
     const resp = responses.get(r.userId);
     return {
@@ -280,7 +284,7 @@ export async function getAvailability(service: SupabaseClient, userId: string, t
   const responses = await responsesFor(service, subject);
   const visible = subject.pickup ? [subject.sides[0]] : organiser ? subject.sides : own ? [own] : [];
   const sides: SideSquad[] = [];
-  for (const s of visible) sides.push(await squadFor(service, subject, subject.pickup ? { ...s, name: 'Players' } : s, responses, await canEditSide(service, subject, s, userId)));
+  for (const s of visible) sides.push(await squadFor(service, subject, subject.pickup ? { ...s, name: 'Players' } : s, responses, await canEditSide(service, subject, s, userId), userId));
   const mine = responses.get(userId)?.status ?? (subject.pickup && own ? 'in' : null);
   return {
     subject: { type, id, title: subject.title, startsAt: subject.startsAt, sport: subject.sport, format: subject.format, pickup: subject.pickup },
@@ -376,13 +380,13 @@ export async function getLineups(service: SupabaseClient, userId: string, type: 
   for (const s of subject.sides) {
     if (s.teamId) for (const m of await membersOf(service, s.teamId)) shirts.set(`${s.teamId}:${m.user_id}`, m.shirt_number);
   }
-  const profiles = await profilesOf(service, [...allIds]);
+  const profiles = await profilesOf(service, [...allIds], userId);
   const sides: LineupSideView[] = [];
   for (const s of subject.sides) {
     const canEdit = await canEditSide(service, subject, s, userId);
     const row = rows.find((r) => r.side === s.side) ?? null;
     const shirtOf = (u: string) => (s.teamId ? (shirts.get(`${s.teamId}:${u}`) ?? null) : null);
-    // A school's youth side is named only to its own people.
+    // A youth side of a school, club or academy is named only to its own people.
     const hidden = s.teamId ? await rosterHidden(service, s.teamId, userId) : false;
     const lineup =
       !hidden && row && (row.published || canEdit)
@@ -394,7 +398,7 @@ export async function getLineups(service: SupabaseClient, userId: string, type: 
             updatedAt: row.updated_at,
           }
         : null;
-    const pool = canEdit ? (await squadFor(service, subject, s, responses, true)).players : [];
+    const pool = canEdit ? (await squadFor(service, subject, s, responses, true, userId)).players : [];
     sides.push({ side: s.side, teamId: s.teamId, name: s.name, kitColour: s.kitColour, canEdit, lineup, pool });
   }
   return {
@@ -497,7 +501,7 @@ export async function getTeamAdmin(service: SupabaseClient, userId: string, team
   const mine = pending.find((r) => r.user_id === userId);
   if (mine) view.myRequest = { id: mine.id, createdAt: mine.created_at };
   if (isLeader(myRole)) {
-    const profiles = await profilesOf(service, pending.map((r) => r.user_id));
+    const profiles = await profilesOf(service, pending.map((r) => r.user_id), userId);
     view.requests = pending
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .map((r) => ({ id: r.id, userId: r.user_id, name: profiles.get(r.user_id)?.name ?? 'Player', photoUrl: profiles.get(r.user_id)?.photoUrl ?? null, message: r.message, createdAt: r.created_at }));
@@ -592,7 +596,7 @@ export async function setShirtNumber(service: SupabaseClient, userId: string, in
   if (input.number != null) {
     const holder = members.find((m) => m.shirt_number === input.number && m.user_id !== input.userId);
     if (holder) {
-      const names = await profilesOf(service, [holder.user_id]);
+      const names = await profilesOf(service, [holder.user_id], userId);
       throw new ActionError(409, `Number ${input.number} is already ${names.get(holder.user_id)?.name ?? 'taken'}’s.`);
     }
   }

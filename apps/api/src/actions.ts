@@ -274,7 +274,7 @@ export async function createMatch(
           lng: input.lng ?? null,
           area: input.area,
           format: input.format ?? null,
-          capacity: input.capacity,
+          capacity: input.capacity ?? null,
           level: input.level,
           kind: 'players',
           visibility: input.visibility,
@@ -342,7 +342,7 @@ export async function joinMatch(
     throw new ActionError(409, 'This match is not open.');
   }
   if (new Date(match.starts_at).getTime() < Date.now()) {
-    throw new ActionError(409, 'This game has already started or finished.');
+    throw new ActionError(409, 'This has already started or finished.');
   }
   await refuseIfMinor(privilegedClient(db), userId, "Under-18s don't join open pickup games on Chabuka. They play through their team, school or club.");
   const taken = await games.takePlace(privilegedClient(db), userId, matchId);
@@ -2294,10 +2294,8 @@ export async function runAction(
       return social.unfollow(privilegedClient(db), userId, body);
     case 'set_visibility':
       return social.setVisibility(privilegedClient(db), userId, body);
-    case 'set_free_tonight':
-      return records.setFreeTonight(privilegedClient(db), userId, body);
-    case 'clear_free_tonight':
-      return records.clearFreeTonight(privilegedClient(db), userId);
+    case 'set_my_week':
+      return records.setMyWeek(privilegedClient(db), userId, body);
     case 'notify_free_players':
       return records.notifyFreePlayers(privilegedClient(db), userId, body);
     case 'create_competition':

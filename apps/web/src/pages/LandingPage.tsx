@@ -2,28 +2,30 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Building, CalendarCheck, GraduationCap, MapPin, Moon, Navigation, Search, Shield, Sun, Timer, Trophy, UserPlus } from 'lucide-react';
 import AuthForm from '../components/AuthForm';
-import { Badge, Button, ButtonLink, Meter, Sheet, Wordmark, cx } from '../components/ui';
+import { Button, ButtonLink, Sheet, Wordmark, cx } from '../components/ui';
 import { sportBackdrop, sportLabel } from '../components/GameCard';
 import { useTheme } from '../lib/theme';
 import { API_BASE } from '../lib/api';
 import { stashIntents } from '../lib/intent';
 import type { Intent } from '../lib/intent';
 
-// Live data: upcoming open games and approved venues from the public landing
+// Live data: what is coming up in each sport and approved venues from the public landing
 // endpoint. A signed-out visitor sees no personal data, only game and venue
 // details. Joining needs an account, so Join opens sign-up.
 
-interface LiveGame {
+interface Upcoming {
   id: string;
+  kind: 'game' | 'event' | 'race';
   sport: string;
   title: string;
   area: string | null;
-  venueName: string | null;
-  startsAt: string;
-  spotsTaken: number;
-  capacity: number;
+  placeName: string | null;
   lat: number | null;
   lng: number | null;
+  startsAt: string | null;
+  priceLabel: string | null;
+  spotsLeft: number | null;
+  path: string | null;
 }
 
 interface LiveVenue {
@@ -34,10 +36,8 @@ interface LiveVenue {
   priceNote: string | null;
 }
 
-const SPORT_TILES = ['Football', 'Futsal', 'Basketball', 'Netball', 'Tennis', 'Padel'];
-
 const STEPS = [
-  { icon: Search, title: 'Find a game', body: 'Search by sport and area, or browse open games near you.' },
+  { icon: Search, title: 'Find a game or a run', body: 'Search by sport and area, or browse what’s open near you.' },
   { icon: UserPlus, title: 'Join your side', body: 'Tap Join and the host sees you are in. No calls, no group chats.' },
   { icon: Navigation, title: 'Show up and play', body: 'Directions, kick-off time and the live score in one place.' },
 ];
@@ -55,7 +55,8 @@ const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2
 
 export default function LandingPage() {
   const [sport, setSport] = useState('All');
-  const [games, setGames] = useState<LiveGame[]>([]);
+  const [upcoming, setUpcoming] = useState<Upcoming[]>([]);
+  const [shown, setShown] = useState<string | null>(null);
   const [venues, setVenues] = useState<LiveVenue[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState('');
@@ -66,9 +67,9 @@ export default function LandingPage() {
     let cancelled = false;
     fetch(`${API_BASE}/api/public/landing`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('landing'))))
-      .then((d: { games: LiveGame[]; venues: LiveVenue[] }) => {
+      .then((d: { upcoming?: Upcoming[]; venues: LiveVenue[] }) => {
         if (cancelled) return;
-        setGames(d.games);
+        setUpcoming(d.upcoming ?? []);
         setVenues(d.venues);
       })
       .catch(() => undefined)
@@ -80,26 +81,29 @@ export default function LandingPage() {
     };
   }, []);
 
-  const sportChips = useMemo(() => ['All', ...new Set(games.map((g) => g.sport))], [games]);
+  const sportChips = useMemo(() => ['All', ...new Set(upcoming.map((g) => g.sport))], [upcoming]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return games.filter((g) => {
+    return upcoming.filter((g) => {
       if (sport !== 'All' && g.sport.toLowerCase() !== sport.toLowerCase()) return false;
       if (!q) return true;
-      return g.title.toLowerCase().includes(q) || (g.area ?? '').toLowerCase().includes(q) || g.sport.toLowerCase().includes(q);
+      return [g.title, g.area, g.placeName, g.sport].some((v) => (v ?? '').toLowerCase().includes(q));
     });
-  }, [games, sport, query]);
+  }, [upcoming, sport, query]);
+
+  // One card per sport with something coming up, soonest first within each, busiest sport first.
+  const bySport = useMemo(() => {
+    const groups = new Map<string, Upcoming[]>();
+    for (const g of visible) groups.set(g.sport, [...(groups.get(g.sport) ?? []), g]);
+    return [...groups].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  }, [visible]);
+  const panel = bySport.find(([name]) => name === shown)?.[1] ?? [];
 
   // The general buttons forget an earlier "list your venue" tap, so the first screen asks.
   const signUp = (intent: Intent | null = null) => {
     stashIntents(intent ? [intent] : []);
     setAuthMode('signup');
-  };
-
-  const pickSport = (name: string) => {
-    setSport(name);
-    document.getElementById('games')?.scrollIntoView({ behavior: 'smooth' });
   };
 
   return (
@@ -110,7 +114,7 @@ export default function LandingPage() {
             <Wordmark />
           </Link>
           <nav aria-label="Primary" className="hidden gap-5 text-[14px] font-semibold md:flex">
-            <a href="#games" className="text-muted no-underline hover:text-ink">Games</a>
+            <a href="#games" className="text-muted no-underline hover:text-ink">What’s on</a>
             <a href="#organisers" className="text-muted no-underline hover:text-ink">For organisers</a>
             <a href="#venues" className="text-muted no-underline hover:text-ink">Venues</a>
           </nav>
@@ -141,7 +145,7 @@ export default function LandingPage() {
               Find your game. Book the court. Just show up.
             </h1>
             <p className="m-0 max-w-[52ch] text-[16px] text-white/85">
-              Open grassroots games, teams, leagues and bookable venues in Lusaka. Football, basketball, netball and more.
+              Games, races, golf days, pool nights, leagues and bookable venues in Lusaka.
             </p>
             <form
               role="search"
@@ -171,91 +175,74 @@ export default function LandingPage() {
                 className="min-h-12 min-w-0 shrink-0 rounded-xl border border-line bg-surface px-3 text-[15px] text-ink sm:flex-1"
               />
               <Button type="submit" variant="primary" size="lg" icon={<Search size={18} />}>
-                Find games
+                Search
               </Button>
             </form>
           </div>
         </section>
 
-        <section className="mx-auto max-w-[1120px] px-4 pt-10" aria-label="Sports">
-          <div className="no-scrollbar -mx-4 flex gap-3 overflow-x-auto px-4 pb-1">
-            {SPORT_TILES.map((name) => (
-              <button
-                key={name}
-                type="button"
-                onClick={() => pickSport(name)}
-                className="relative h-28 w-40 shrink-0 cursor-pointer overflow-hidden rounded-2xl border-0 bg-cover bg-center p-0 text-left"
-                style={{ backgroundImage: `url(${sportBackdrop(name)})` }}
-              >
-                <span className="absolute inset-0 bg-black/40" aria-hidden="true" />
-                <span className="absolute bottom-2.5 left-3 text-[15px] font-extrabold text-white">{name}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section id="games" className="mx-auto flex max-w-[1120px] scroll-mt-20 flex-col gap-4 px-4 pt-10" aria-label="Upcoming games">
+        <section id="games" className="mx-auto flex max-w-[1120px] scroll-mt-20 flex-col gap-4 px-4 pt-10" aria-label="What’s on">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="m-0 text-[24px] font-extrabold tracking-[-0.02em]">Upcoming games</h2>
-            {sport !== 'All' ? (
-              <button type="button" onClick={() => setSport('All')} className="cursor-pointer border-0 bg-transparent text-[14px] font-semibold text-brand-text">
-                Showing {sportLabel(sport)} · show all
+            <h2 className="m-0 text-[24px] font-extrabold tracking-[-0.02em]">What’s on, by sport</h2>
+            {sport !== 'All' || query ? (
+              <button type="button" onClick={() => { setSport('All'); setQuery(''); }} className="min-h-11 cursor-pointer border-0 bg-transparent text-[14px] font-semibold text-brand-text">
+                Show everything
               </button>
             ) : null}
           </div>
-          {visible.length === 0 ? (
+          {bySport.length === 0 ? (
             <p className="m-0 rounded-2xl border border-dashed border-line-strong p-6 text-center text-[15px] text-muted">
-              {!loaded
-                ? 'Loading games…'
-                : games.length === 0
-                  ? 'No games are on yet. Sign up and host the first one in your area.'
-                  : 'No games match that search. Try another sport or area.'}
+              {!loaded ? 'Loading…' : upcoming.length === 0 ? 'Nothing is on yet. Sign up and host the first game in your area.' : 'Nothing matches that search. Try another sport or area.'}
             </p>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {visible.map((g) => {
-                const left = Math.max(0, g.capacity - g.spotsTaken);
-                return (
-                  <article key={g.id} className="flex flex-col gap-2.5 rounded-2xl border border-line bg-surface p-4">
-                    <div className="flex items-center justify-between">
-                      <Badge tone="brand">{sportLabel(g.sport)}</Badge>
-                      <span className="text-[12px] font-bold text-muted">{dayFmt.format(new Date(g.startsAt))}</span>
-                    </div>
-                    <span className="tnum text-[24px] font-extrabold leading-none tracking-[-0.03em]">{timeFmt.format(new Date(g.startsAt))}</span>
-                    <strong>{g.title}</strong>
-                    <span className="flex items-center gap-1.5 text-[13px] text-muted">
-                      <MapPin size={14} /> {g.venueName ?? g.area ?? 'Lusaka'}
-                    </span>
-                    <div className="flex flex-col gap-1.5 border-t border-line pt-2.5">
-                      <span className="text-[13px] text-muted">
-                        <strong className="tnum text-ink">
-                          {g.spotsTaken}/{g.capacity}
-                        </strong>{' '}
-                        in · {left} spot{left === 1 ? '' : 's'} left
-                      </span>
-                      <Meter value={g.spotsTaken} max={g.capacity} />
-                    </div>
-                    <div className="mt-auto flex gap-2 pt-1">
-                      <Button variant="primary" size="sm" onClick={() => signUp()}>
-                        Join
-                      </Button>
-                      {g.lat != null && g.lng != null ? (
-                        <a
-                          href={`https://www.google.com/maps/dir/?api=1&destination=${g.lat},${g.lng}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line px-3 text-[13px] font-bold text-ink no-underline hover:bg-surface-2"
-                        >
-                          <Navigation size={14} /> Directions
-                        </a>
-                      ) : null}
-                    </div>
-                  </article>
-                );
-              })}
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {bySport.map(([name, list]) => (
+                <button key={name} type="button" onClick={() => setShown(name)} className="flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-line bg-surface p-0 text-left text-ink hover:border-line-strong">
+                  <span className="relative block h-24 w-full bg-cover bg-center sm:h-32" style={{ backgroundImage: `url("${sportBackdrop(name)}")` }}>
+                    <span className="tnum absolute right-2.5 top-2.5 flex h-9 min-w-9 items-center justify-center rounded-xl bg-[#FFD60A] px-2 text-[15px] font-extrabold text-[#141414]">{list.length}</span>
+                  </span>
+                  <span className="flex flex-col gap-0.5 p-3">
+                    <strong className="text-[16px]">{sportLabel(name)}</strong>
+                    <span className="text-[13px] text-muted">{list[0]?.startsAt ? `Next ${dayFmt.format(new Date(list[0].startsAt))}` : 'Coming up'}</span>
+                  </span>
+                </button>
+              ))}
             </div>
           )}
         </section>
+
+        <Sheet open={panel.length > 0} onClose={() => setShown(null)} title={sportLabel(shown)} side>
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {panel.map((g) => (
+              <li key={g.id} className="flex flex-col gap-1.5 rounded-2xl border border-line p-3.5">
+                <span className="text-[13px] font-bold text-muted">
+                  {g.startsAt ? `${dayFmt.format(new Date(g.startsAt))}, ${timeFmt.format(new Date(g.startsAt))}` : 'Date to come'}
+                </span>
+                <strong>{g.title}</strong>
+                <span className="flex items-center gap-1.5 text-[13px] text-muted">
+                  <MapPin size={14} className="shrink-0" /> {g.placeName ?? g.area ?? 'Lusaka'}
+                </span>
+                <span className="text-[13px] text-muted">{[g.priceLabel, g.spotsLeft != null ? `${g.spotsLeft} spot${g.spotsLeft === 1 ? '' : 's'} left` : null].filter(Boolean).join(' · ')}</span>
+                <div className="flex gap-2 pt-1">
+                  {g.path ? (
+                    <ButtonLink to={g.path} variant="primary" size="sm">
+                      See it
+                    </ButtonLink>
+                  ) : (
+                    <Button variant="primary" size="sm" onClick={() => { setShown(null); signUp(); }}>
+                      {g.kind === 'game' ? 'Join' : 'Enter'}
+                    </Button>
+                  )}
+                  {g.lat != null && g.lng != null ? (
+                    <a href={`https://www.google.com/maps/dir/?api=1&destination=${g.lat},${g.lng}`} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line px-3 text-[13px] font-bold text-ink no-underline hover:bg-surface-2">
+                      <Navigation size={14} /> Directions
+                    </a>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Sheet>
 
         <section className="mx-auto max-w-[1120px] px-4 pt-14" aria-label="How it works">
           <h2 className="m-0 mb-4 text-[24px] font-extrabold tracking-[-0.02em]">How it works</h2>
@@ -300,7 +287,7 @@ export default function LandingPage() {
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {venues.map((v) => (
-                <div key={v.id} className="flex items-start gap-3 rounded-2xl border border-line bg-surface p-4">
+                <Link key={v.id} to={`/venues/${v.id}`} className="flex items-start gap-3 rounded-2xl border border-line bg-surface p-4 text-ink no-underline hover:border-line-strong">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-2">
                     <CalendarCheck size={20} />
                   </span>
@@ -309,7 +296,7 @@ export default function LandingPage() {
                     <span className="text-[13px] text-muted">{[v.area, v.sports.map(sportLabel).join(', ')].filter(Boolean).join(' · ')}</span>
                     {v.priceNote ? <span className="text-[13px] font-semibold">{v.priceNote}</span> : null}
                   </span>
-                </div>
+                </Link>
               ))}
             </div>
           )}

@@ -43,7 +43,7 @@ const clock = () => vi.useFakeTimers({ toFake: ['Date'] });
 
 async function newMatch(startsAt: number, players: string[] = [HOST, P1], extra: Record<string, unknown> = {}) {
   const m = newId();
-  await q(`insert into matches (id, organiser_id, sport_id, title, starts_at, status, capacity, series_id, series_date) values ($1,$2,$3,'Test',$4,'open',$5,$6,$7)`, [m, HOST, FOOTBALL, new Date(startsAt).toISOString(), extra['capacity'] ?? 10, extra['series_id'] ?? null, extra['series_date'] ?? null]);
+  await q(`insert into matches (id, organiser_id, sport_id, title, starts_at, status, capacity, series_id, series_date) values ($1,$2,$3,'Test',$4,'open',$5,$6,$7)`, [m, HOST, FOOTBALL, new Date(startsAt).toISOString(), 'capacity' in extra ? extra['capacity'] : 10, extra['series_id'] ?? null, extra['series_date'] ?? null]);
   for (const p of players) await q(`insert into match_participants (match_id, user_id, status) values ($1,$2,'joined')`, [m, p]);
   return m;
 }
@@ -60,6 +60,16 @@ async function boardWith(m: string, start: number, home: number, away: number) {
   expect(r.error).toBeNull();
   return { ...b, last: t, scorer };
 }
+
+describe('a run with no limit', () => {
+  it('takes everyone who asks and is never full', async () => {
+    const m = await newMatch(Date.now() + 48 * HOUR, [HOST], { capacity: null });
+    for (const p of [P1, P2, P3]) await games.takePlace(svc, p, m);
+    expect((await one('matches', m))['status']).toBe('open');
+    await games.leavePlace(svc, P1, m);
+    expect((await one('matches', m))['status']).toBe('open');
+  });
+});
 
 describe('the forgotten scoreboard', () => {
   const start = Date.UTC(2026, 11, 20, 14, 0);
@@ -147,6 +157,8 @@ describe('correcting, withdrawing and calling off', () => {
     await actions.reportScore(svc, HOST, { matchId: m, homeScore: 3, awayScore: 2 });
     expect((await q('select count(*)::int n from player_stats where source_id = $1', [m]))[0]!['n']).toBe(2);
     await expect(actions.reportScore(svc, HOST, { matchId: m, homeScore: 9, awayScore: 0 })).rejects.toThrow(/already has a result: 3-2/);
+    // The clock is frozen: move it on, or both history rows carry the same time and come back in either order.
+    at(start + 2 * HOUR + 1000);
     await actions.reportScore(svc, HOST, { matchId: m, homeScore: 9, awayScore: 0, replace: true });
     const history = await q(`select type, data from lifecycle_events where entity_id = $1 order by created_at`, [m]);
     expect(history.map((h) => h['type'])).toEqual(['finish', 'correct']);

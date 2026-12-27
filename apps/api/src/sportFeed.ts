@@ -76,10 +76,10 @@ function appUrl(): string {
 
 export async function readSportFeed(
   svc: SupabaseClient,
-  q: { sport?: string; lat?: number | null; lng?: number | null; days?: number } = {},
+  q: { sport?: string; lat?: number | null; lng?: number | null; days?: number; longest?: number } = {},
   now = new Date(),
 ): Promise<SportFeed> {
-  const days = Math.min(30, Math.max(1, q.days ?? 14));
+  const days = Math.min(q.longest ?? 30, Math.max(1, q.days ?? 14));
   const until = new Date(now.getTime() + days * 86_400_000).toISOString();
   const base = appUrl();
 
@@ -105,7 +105,7 @@ export async function readSportFeed(
   if (gameErr) throw new Error(gameErr.message);
   const games = (gameRows ?? []) as {
     id: string; title: string; sport_id: string; starts_at: string; area: string | null; venue_name: string | null;
-    lat: number | null; lng: number | null; capacity: number; series_id: string | null;
+    lat: number | null; lng: number | null; capacity: number | null; series_id: string | null;
     level?: string | null; format?: string | null; notes?: string | null;
   }[];
   const seenSeries = new Set<string>();
@@ -144,7 +144,7 @@ export async function readSportFeed(
       lng: g.lng,
       startsAt: g.starts_at,
       priceLabel: tix ? (min > 0 ? `From ${money(min, tix.currency)}` : 'Free') : 'Free',
-      spotsLeft: Math.max(0, g.capacity - (joined.get(g.id) ?? 0)),
+      spotsLeft: g.capacity == null ? null : Math.max(0, g.capacity - (joined.get(g.id) ?? 0)),
       image: null,
       chabukaUrl: `${base}/games/${g.id}`,
       checkoutUrl: tix?.checkout_url ?? null,
@@ -154,11 +154,12 @@ export async function readSportFeed(
     });
   }
 
-  // --- Events: tournaments and leagues taking entries, races with entries open (events are always public). ---
+  // --- Events: public tournaments and leagues taking entries, races with entries open. ---
   let cq = svc
     .from('competitions')
     .select('id,name,kind,sport_id,starts_on,status,area,location,banner_url,max_entries,waitapp_checkout_url,golf_settings,pool_settings,category,fee_currency,country_code')
     .eq('status', 'registration')
+    .neq('visibility', 'private')
     .lte('starts_on', until.slice(0, 10))
     .gte('starts_on', now.toISOString().slice(0, 10));
   if (wanted) cq = cq.eq('sport_id', wanted.id);

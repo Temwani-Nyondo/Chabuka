@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MapPin, Repeat } from 'lucide-react';
-import { LEVEL_LABELS, dayIn } from '@chabuka/shared';
+import { LEVEL_LABELS, dayIn, turnout } from '@chabuka/shared';
 import { fetchMatchPeople, type MatchListing, type MatchPerson } from '../lib/matches';
 import { priceLabel } from '../lib/waitapp';
 import { WhatsAppInvite } from './ShareInvite';
@@ -61,7 +61,7 @@ export function statusBadge(l: MatchListing): { label: string; tone: 'live' | 'h
   const startedAgo = Date.now() - new Date(m.starts_at).getTime();
   if (startedAgo > 4 * 3600 * 1000) return { label: 'Awaiting result', tone: 'muted' };
   if (startedAgo >= 0) return { label: 'Under way', tone: 'live' };
-  if (m.kind === 'players' && (m.status === 'full' || l.joinedCount >= m.capacity)) return { label: 'Full', tone: 'muted' };
+  if (m.kind === 'players' && (m.status === 'full' || (m.capacity != null && l.joinedCount >= m.capacity))) return { label: 'Full', tone: 'muted' };
   return null;
 }
 
@@ -85,7 +85,6 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy, later
   const { match, sport, joinedCount, isParticipant, isOrganiser, ticketing } = listing;
   const status = statusBadge(listing);
   const open = !status && match.kind === 'players';
-  const spotsLeft = Math.max(0, match.capacity - joinedCount);
   const href = `/games/${match.id}`;
   const canJoin = open && !isParticipant && !ticketing && onJoin;
 
@@ -143,15 +142,13 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy, later
         <div className="flex flex-col gap-1.5 border-t border-line pt-2.5">
           <div className="flex items-center justify-between gap-2 text-[13px]">
             <span className="text-muted">
-              <strong className="tnum text-ink">
-                {joinedCount}/{match.capacity}
-              </strong>{' '}
-              in{open ? ` · ${spotsLeft} spot${spotsLeft === 1 ? '' : 's'} left` : ''}
+              <strong className="tnum text-ink">{turnout(joinedCount, match.capacity).count}</strong>
+              {open && turnout(joinedCount, match.capacity).left ? ` · ${turnout(joinedCount, match.capacity).left}` : ''}
               {match.level ? ` · ${LEVEL_LABELS[match.level]}` : ''}
             </span>
             {ticketing ? <span className="font-bold text-ink">{priceLabel(ticketing)}</span> : null}
           </div>
-          <Meter value={joinedCount} max={match.capacity} />
+          {match.capacity != null ? <Meter value={joinedCount} max={match.capacity} /> : null}
         </div>
       ) : null}
 
@@ -202,7 +199,7 @@ export function NextGameHero({ listing, laterDates = [] }: { listing: MatchListi
 
   const status = statusBadge(listing);
   const players = match.kind === 'players';
-  const spotsLeft = Math.max(0, match.capacity - joinedCount);
+  const spotsLeft = match.capacity == null ? Infinity : Math.max(0, match.capacity - joinedCount);
   const place = venue?.name ?? match.venue_name ?? match.area ?? venue?.area ?? null;
   const canInvite = players && !status && (isOrganiser || listing.isParticipant || match.visibility !== 'private');
   const shown = people.slice(0, 4);
@@ -245,19 +242,17 @@ export function NextGameHero({ listing, laterDates = [] }: { listing: MatchListi
                 {spotsLeft > 0 ? <span className={cx('h-8 w-8 rounded-full border-2 border-dashed border-line-strong', shown.length > 0 && '-ml-2')} aria-hidden="true" /> : null}
               </span>
               <span className="text-[13px] text-muted">
-                <strong className="tnum text-ink">
-                  {joinedCount} of {match.capacity} in
-                </strong>
-                {spotsLeft > 0 ? ` · ${spotsLeft} spot${spotsLeft === 1 ? '' : 's'} left` : ' · full'}
+                <strong className="tnum text-ink">{turnout(joinedCount, match.capacity).count}</strong>
+                {turnout(joinedCount, match.capacity).left ? ` · ${turnout(joinedCount, match.capacity).left}` : ''}
               </span>
             </div>
-            <Meter value={joinedCount} max={match.capacity} />
+            {match.capacity != null ? <Meter value={joinedCount} max={match.capacity} /> : null}
           </>
         ) : null}
         <div className={cx('grid gap-2.5', canInvite ? 'grid-cols-2' : 'grid-cols-1')}>
           {canInvite ? <WhatsAppInvite matchId={match.id} block /> : null}
           <ButtonLink to={`/games/${match.id}`} block>
-            Open game
+            View
           </ButtonLink>
         </div>
         {laterDates.length > 0 ? (

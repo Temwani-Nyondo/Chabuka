@@ -1,3 +1,4 @@
+import { DEFAULT_ZONE, dayIn } from '@chabuka/shared';
 import { placeOf } from './place.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -233,3 +234,10 @@ export async function myCirclesForSharing(svc: SupabaseClient, userId: string) {
   return { circles: ((circles ?? []) as { id: string; name: string; archived_at: string | null }[]).filter((c) => !c.archived_at).map((c) => ({ id: c.id, name: c.name })) };
 }
 
+
+/** Counted once per person, day and screen (see the circle_opens table). Nothing is shown to anyone. */
+export async function recordCircleOpen(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { what } = z.object({ what: z.enum(['hub', 'circle']) }).parse(raw);
+  await svc.from('circle_opens').upsert({ user_id: userId, day: dayIn(new Date(), DEFAULT_ZONE), what }, { onConflict: 'user_id,day,what' });
+  return { ok: true };
+}

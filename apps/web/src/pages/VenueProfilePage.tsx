@@ -217,7 +217,7 @@ export default function VenueProfilePage() {
       ) : null}
 
       {view.games.length > 0 ? (
-        <Section title="Open games here" count={view.games.length}>
+        <Section title="Open to join here" count={view.games.length}>
           <Card>
             {view.games.slice(0, 8).map((g) => (
               <ListRow
@@ -226,7 +226,7 @@ export default function VenueProfilePage() {
                 leading={<Users size={18} />}
                 title={g.title}
                 sub={`${longDay(venueYmd(g.startsAt, venue.timeZone))}, ${venueTime(g.startsAt, venue.timeZone)}`}
-                trailing={<Badge tone={g.placesLeft > 0 ? 'brand' : 'muted'}>{g.placesLeft > 0 ? `${g.placesLeft} left` : 'Full'}</Badge>}
+                trailing={<Badge tone={g.placesLeft === 0 ? 'muted' : 'brand'}>{g.placesLeft == null ? 'Open' : g.placesLeft > 0 ? `${g.placesLeft} left` : 'Full'}</Badge>}
               />
             ))}
           </Card>

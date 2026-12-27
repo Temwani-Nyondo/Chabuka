@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { as, pgWorld } from './pgTesting.js';
 
-// The rule the app's own reads are held to: who may see the members of a school's under-18 side.
+// The rule the app's own reads are held to: who may see the members of an under-18 side.
 
 let db: PGlite;
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -39,8 +39,12 @@ describe('who may read a team’s members', () => {
     for (const own of [PUPIL, MATE, COACH, MUM]) expect(await seen(own, YOUTH)).toBe(2);
   });
 
-  it('adult school sides and club teams read as before', async () => {
+  it('a club’s under-18 side is protected too, with its player and guardian still seeing it', async () => {
+    expect(await seen(STRANGER, CLUB_YOUTH)).toBe(0);
+    for (const own of [PUPIL, MUM]) expect(await seen(own, CLUB_YOUTH)).toBe(1);
+  });
+
+  it('adult sides read as before', async () => {
     expect(await seen(STRANGER, STAFF_SIDE)).toBe(1);
-    expect(await seen(STRANGER, CLUB_YOUTH)).toBe(1);
   });
 });

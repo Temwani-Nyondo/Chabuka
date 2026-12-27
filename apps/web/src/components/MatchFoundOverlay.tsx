@@ -59,11 +59,11 @@ export default function MatchFoundOverlay({ home, away, homeScore, awayScore, ti
       ) : (
         <>
           <div className="versus">Match found</div>
-          <div className="side">{title ?? 'Your game is on'}</div>
+          <div className="side">{title ?? 'You’re in'}</div>
         </>
       )}
       <button className="btn btn-primary" type="button" onClick={onClose}>
-        {court ? `On my way to ${court}` : isScore ? 'Back to the board' : 'Game on'}
+        {court ? `On my way to ${court}` : isScore ? 'Back to the board' : 'Let’s go'}
       </button>
     </div>
   );

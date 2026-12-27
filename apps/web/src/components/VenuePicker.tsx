@@ -147,7 +147,7 @@ export default function VenuePicker({ sportName, area, onAreaChange, onPick }: P
           {!loadError && venues.length === 0 ? (
             <p className="hint">
               {sportName
-                ? `No listed venues with ${sportName} courts yet — drop a pin or type the area below.`
+                ? `No listed venues for ${sportName} yet — drop a pin or type the area below.`
                 : 'No listed venues yet — drop a pin or type the area below.'}
             </p>
           ) : null}

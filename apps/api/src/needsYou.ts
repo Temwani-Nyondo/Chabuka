@@ -234,7 +234,7 @@ async function childAsks(svc: SupabaseClient, userId: string, now: number): Prom
 
 async function noFreeTimes(svc: SupabaseClient, userId: string): Promise<NeedsItem[]> {
   if ((await rows(svc.from('user_availability').select('day').eq('user_id', userId))).length) return [];
-  return [{ kind: 'week', id: 'week', target: 'week', title: 'Tell us when you are usually free', sub: 'Games near you get ranked around your week.', to: '/you/settings#week', cta: 'Set' }];
+  return [{ kind: 'week', id: 'week', target: 'week', title: 'Tell us when you are usually free', sub: 'What’s near you gets ranked around your week.', to: '/you/settings#week', cta: 'Set' }];
 }
 
 /** Most urgent first. One part failing leaves the rest of the list standing. */

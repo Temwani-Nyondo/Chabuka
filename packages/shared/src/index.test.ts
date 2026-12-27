@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   availableActions,
-  createMatchSchema,
+  activityNoun,
   didFillMatch,
+  turnout,
+  createMatchSchema,
   forYouScore,
   formatEventLocation,
   levelSchema,
@@ -246,5 +248,21 @@ describe('formatEventLocation', () => {
   it('skips a duplicate area and missing parts', () => {
     expect(formatEventLocation({ name: 'Avondale', area: 'Avondale' })).toBe('Avondale');
     expect(formatEventLocation({})).toBeNull();
+  });
+});
+
+describe('a run is not a game', () => {
+  it('names each kind of get-together', () => {
+    expect([activityNoun('running'), activityNoun('marathon'), activityNoun('cycling'), activityNoun('hiking'), activityNoun('Football'), activityNoun(null)]).toEqual(['run', 'run', 'ride', 'hike', 'game', 'game']);
+  });
+
+  it('needs no number of players, and is never full without one', () => {
+    const run = { sportId: '00000000-0000-4000-8000-000000000001', title: 'Saturday run', startsAt: '2027-01-09T06:00:00+02:00', area: 'Woodlands', level: 'recreational' };
+    expect(createMatchSchema.safeParse(run).success).toBe(true);
+    expect(createMatchSchema.safeParse({ ...run, capacity: null }).success).toBe(true);
+    expect(availableActions({ status: 'open', kind: 'players', isOrganiser: false, isParticipant: false, joinedCount: 500, capacity: null })).toEqual(['join']);
+    expect(didFillMatch(9, 10, null)).toBe(false);
+    expect(turnout(4, null)).toEqual({ count: '4 going', left: null });
+    expect(turnout(4, 10)).toEqual({ count: '4/10 in', left: '6 spots left' });
   });
 });

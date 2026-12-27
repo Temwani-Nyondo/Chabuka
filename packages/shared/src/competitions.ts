@@ -505,7 +505,7 @@ export const createSeriesSchema = z.object({
   lat: z.number().min(-90).max(90).optional(),
   lng: z.number().min(-180).max(180).optional(),
   format: optText(40),
-  capacity: z.number().int().min(2).max(100),
+  capacity: z.number().int().min(2).max(1000).nullable().optional(),
   level: z.enum(['recreational', 'intermediate', 'competitive']),
   notes: optText(500),
   visibility: z.enum(['public', 'private']).default('public'),

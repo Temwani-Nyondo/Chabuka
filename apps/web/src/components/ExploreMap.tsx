@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CircleMarker, MapContainer, Popup, TileLayer } from 'react-leaflet';
-import { DEFAULT_MAP_CENTER } from '@chabuka/shared';
+import { DEFAULT_MAP_CENTER, turnout } from '@chabuka/shared';
 import type { Venue } from '@chabuka/shared';
 import type { MatchListing } from '../lib/matches';
 import { fetchVenues } from '../lib/venues';
@@ -70,7 +70,7 @@ export default function ExploreMap({ listings, onSelect }: Props) {
               <strong>{listing.match.title}</strong>
               <br />
               {listing.venue?.name ?? listing.match.area ?? 'Area to be confirmed'} ·{' '}
-              {listing.joinedCount}/{listing.match.capacity} players in
+              {turnout(listing.joinedCount, listing.match.capacity).count}
             </Popup>
           </CircleMarker>
         ))}

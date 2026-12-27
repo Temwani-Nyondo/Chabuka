@@ -20,7 +20,6 @@ export function setNoteTimeZone(zone: string | undefined): void {
 }
 const dayAndTime: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' };
 const fmtDateTime = (iso: string): string => new Date(iso).toLocaleString(undefined, { ...dayAndTime, ...(noteTimeZone ? { timeZone: noteTimeZone } : {}) });
-const fmtTime = (iso: string): string => new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', ...(noteTimeZone ? { timeZone: noteTimeZone } : {}) });
 
 function text(value: unknown): string {
   // Numbers too (a bib, a position, a count): they used to vanish, leaving "is in: bib".
@@ -65,19 +64,19 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       };
     case 'game_invite':
       return {
-        title: `${text(p.from) || 'A player'} invited ${text(p.via) || 'you'} to a game`,
+        title: `${text(p.from) || 'A player'} invited ${text(p.via) || 'you'} to join them`,
         body: text(p.title),
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
       };
     case 'invite_joined':
       return {
         title: `${text(p.name) || 'A friend'} joined Chabuka from your link`,
-        body: 'Invite them to your next game.',
+        body: 'Ask them to join you next time.',
         href: '/today',
       };
     case 'player_joined':
       return {
-        title: `${text(p.playerName) || 'A player'} joined your game`,
+        title: `${text(p.playerName) || 'A player'} joined you`,
         body: text(p.title),
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
       };
@@ -174,20 +173,20 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       };
     case 'venue_new_game':
       return {
-        title: `New game at ${text(p.title)}`,
+        title: `New at ${text(p.title)}`,
         body: [text(p.game), text(p.startsAt) ? fmtDateTime(text(p.startsAt)) : '', Number(p.weeks ?? 1) > 1 ? `weekly for ${text(p.weeks)} weeks` : ''].filter(Boolean).join(' - '),
         href: text(p.matchId) ? `/games/${text(p.matchId)}` : '/explore',
       };
     case 'free_tonight_game':
       return {
-        title: 'A game near you tonight',
-        body: [text(p.title), text(p.startsAt) ? fmtTime(text(p.startsAt)) : ''].filter(Boolean).join(' - '),
+        title: 'Near you, at a time you usually play',
+        body: [text(p.title), text(p.startsAt) ? fmtDateTime(text(p.startsAt)) : ''].filter(Boolean).join(' - '),
         href: text(p.matchId) ? `/games/${text(p.matchId)}` : '/explore',
       };
     case 'circle_post':
       return {
         title: `${p.important ? 'Important: ' : ''}${text(p.title)}`,
-        body: text(p.excerpt) || (text(p.kind) === 'poll' ? 'New poll' : text(p.kind) === 'game' ? 'New game' : 'New post'),
+        body: text(p.excerpt) || (text(p.kind) === 'poll' ? 'New poll' : text(p.kind) === 'game' ? 'Something new planned' : 'New post'),
         href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles',
       };
     case 'circle_admin_added':
@@ -245,7 +244,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: `${text(p.teamName) || 'A team'} challenged you to a match`, body: [text(p.venue), when(p.startsAt)].filter(Boolean).join(' - '), href: '/explore?tab=teams' };
     case 'booking_game_unvenued':
       return {
-        title: Number(p.count ?? 1) > 1 ? `${text(p.count)} games need a new venue` : 'Your game needs a new venue',
+        title: Number(p.count ?? 1) > 1 ? `${text(p.count)} dates need a new venue` : 'You need a new venue',
         body: [text(p.title), `${text(p.venue)} cancelled the booking`, when(p.startsAt)].filter(Boolean).join(' - '),
         href: text(p.matchId) ? `/games/${text(p.matchId)}` : '/explore',
       };
@@ -279,14 +278,14 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       };
     case 'game_cancelled':
       return {
-        title: 'A game you joined was cancelled',
+        title: 'Something you joined was cancelled',
         body: [text(p.title), text(p.reason)].filter(Boolean).join(' - '),
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : null,
       };
     case 'game_postponed': {
       const newTime = when(p.newDate);
       return {
-        title: text(p.newDate) ? 'A game you joined has a new time' : 'A game you joined was postponed',
+        title: text(p.newDate) ? 'Something you joined has a new time' : 'Something you joined was postponed',
         body: [text(p.title), newTime ? `now ${newTime}` : '', text(p.reason)].filter(Boolean).join(' - '),
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
       };
@@ -326,7 +325,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
     case 'player_left':
       return {
         title: text(p.playerName) ? `${text(p.playerName)} dropped out` : 'A player dropped out',
-        body: text(p.title) ? `${text(p.title)} has a place free.` : 'Your game has a place free.',
+        body: text(p.title) ? `${text(p.title)} has a place free.` : 'There is a place free.',
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
       };
     case 'game_result':
@@ -337,7 +336,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       };
     case 'game_venue_booked':
       return {
-        title: 'The venue is booked for your game',
+        title: 'Your venue is booked',
         body: [text(p.title), text(p.venue), text(p.spaceName)].filter(Boolean).join(' - '),
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
       };
@@ -487,7 +486,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
     case 'game_result_final':
       return { title: p.corrected ? 'Result corrected' : 'Result confirmed', body: `${text(p.name)}: ${String(p.home ?? '')}–${String(p.away ?? '')}`, href: `/competitions/${text(p.competitionId)}?tab=fixtures` };
     case 'series_game_added':
-      return { title: `You’re in next week: ${text(p.title)}`, body: 'As a regular you’re added to each new game.', href: text(p.matchId) ? `/games/${text(p.matchId)}` : null };
+      return { title: `You’re in next week: ${text(p.title)}`, body: 'As a regular you’re added each time.', href: text(p.matchId) ? `/games/${text(p.matchId)}` : null };
     case 'org_staff_requested':
       return { title: `${text(p.person) || 'Someone'} asks to help run ${text(p.name)}`, body: 'Check who they are, then add or decline.', href: `/orgs/${text(p.orgId)}?tab=home` };
     case 'shared_house_confirm':
@@ -595,14 +594,14 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
 }
 
 /**
- * One row for a group of notes (see groupNotes): joins to one game read "Mutale and 3 others joined your game";
+ * One row for a group of notes (see groupNotes): joins to one listing read "Mutale and 3 others joined you";
  * other repeats keep the newest note's words and carry a count.
  */
 export function describeGroup(notes: Note[]): { title: string; body: string; href: string | null; count: number } {
   const face = describeNote(notes[0]!);
   if (notes.length > 1 && notes[0]!.type === 'player_joined') {
     const who = peopleLabel(notes.map((n) => text(n.payload['playerName'])), notes.length);
-    return { ...face, title: `${who} joined your game`, count: 1 };
+    return { ...face, title: `${who} joined you`, count: 1 };
   }
   return { ...face, count: notes.length };
 }

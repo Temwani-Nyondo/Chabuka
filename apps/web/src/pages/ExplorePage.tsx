@@ -32,7 +32,7 @@ type Tab = 'games' | 'teams' | 'competitions' | 'venues' | 'circles';
 type When = 'any' | 'today' | 'week' | 'weekend';
 
 const TABS: { value: Tab; label: string }[] = [
-  { value: 'games', label: 'Games' },
+  { value: 'games', label: 'Games & runs' },
   { value: 'teams', label: 'Teams' },
   { value: 'competitions', label: 'Leagues' },
   { value: 'venues', label: 'Venues' },
@@ -184,7 +184,7 @@ export default function ExplorePage() {
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search games, teams, venues, areas"
+          placeholder="Search games, runs, teams, venues"
           className="h-12 w-full rounded-2xl border border-line bg-surface pl-10 pr-3 text-[15px] text-ink focus-visible:outline-2 focus-visible:outline-brand"
         />
       </label>
@@ -286,7 +286,7 @@ export default function ExplorePage() {
           ) : visibleGames.length === 0 ? (
             <EmptyState
               icon={<Volleyball size={22} />}
-              title={games.length === 0 ? 'No open games yet' : 'No games match'}
+              title={games.length === 0 ? 'Nothing open yet' : 'Nothing matches'}
               body={games.length === 0 ? 'Host one and players nearby will see it here.' : 'Try another sport or time, or clear the search.'}
               action={
                 <Button variant="primary" size="sm" onClick={() => requestCreate('match')}>
@@ -352,7 +352,7 @@ export default function ExplorePage() {
             {visibleComps.map(({ competition, entryTeamIds }) => (
               <ListRow
                 key={competition.id}
-                to={`/competitions/${competition.id}`}
+                to={competitionPath(competition)}
                 leading={
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
                     <Trophy size={20} />
@@ -360,7 +360,7 @@ export default function ExplorePage() {
                 }
                 title={competition.name}
                 sub={compSub(competition, entryTeamIds.length, sports)}
-                trailing={<Badge tone={competition.status === 'registration' ? 'hl' : competition.status === 'live' ? 'brand' : 'muted'}>{competitionStatusLabel(competition.status, competition.starts_on)}</Badge>}
+                trailing={<Badge tone={competition.status === 'registration' ? 'hl' : competition.status === 'live' ? 'brand' : 'muted'}>{competitionStatusLabel(competition.status, competition.starts_on, new Date(), competition.kind)}</Badge>}
               />
             ))}
           </Card>
@@ -433,7 +433,11 @@ export default function ExplorePage() {
   );
 }
 
+function competitionPath(c: Competition): string {
+  return c.kind === 'race' ? `/races/${c.id}` : c.kind === 'golf_day' ? `/golf/${c.id}` : `/competitions/${c.id}`;
+}
+
 function compSub(c: Competition, entries: number, sports: Sport[]): string {
   const sport = sportLabel(sports.find((s) => s.id === c.sport_id)?.name) || null;
-  return [CATEGORY_LABELS[c.category], sport, formatLabel(c.format), `${entries}/${c.max_entries} teams`, c.area].filter(Boolean).join(' · ');
+  return [CATEGORY_LABELS[c.category], sport, c.kind === 'golf_day' ? 'Golf day' : formatLabel(c.format), c.kind === 'race' || c.kind === 'golf_day' ? null : `${entries}/${c.max_entries} teams`, c.area].filter(Boolean).join(' · ');
 }

@@ -46,7 +46,7 @@ interface MatchRow {
   venue_name: string | null;
   format: string | null;
   level: string | null;
-  capacity: number;
+  capacity: number | null;
   status: string;
   kind: string;
 }

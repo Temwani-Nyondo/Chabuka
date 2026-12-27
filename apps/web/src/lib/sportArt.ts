@@ -26,6 +26,16 @@ const COURTS = {
 
 export type Court = keyof typeof COURTS;
 
+// Sports without a court get their own drawing, in the bib's yellow on black: a route, a climb, a hole, a track.
+const OPEN_AIR: [RegExp, string][] = [
+  [/swim/i, '<path d="M3 12H97M3 24H97M3 36H97M3 48H97" stroke-dasharray="5 4"/><path d="M8 3V57M92 3V57"/>'],
+  [/athlet|track|sprint/i, '<rect x="8" y="8" width="84" height="44" rx="22"/><rect x="16" y="16" width="68" height="28" rx="14"/><rect x="24" y="24" width="52" height="12" rx="6"/>'],
+  [/cycl|bike|ride|hik|trail/i, '<path d="M3 50L20 38L30 44L48 18L58 30L68 24L82 40L97 34"/><path d="M3 55H97" stroke-dasharray="2 5"/>'],
+  [/run|walk|marathon|10k|5k/i, '<path d="M8 50C24 50 14 28 34 28S46 46 62 46S66 12 90 12" stroke-dasharray="7 5"/><circle cx="8" cy="50" r="4"/><circle cx="90" cy="12" r="4"/>'],
+  [/golf/i, '<path d="M14 50C6 38 24 30 40 34S58 14 76 10S96 22 88 30S66 34 58 46S22 62 14 50Z"/><path d="M76 24V8L86 12L76 15"/><circle cx="20" cy="47" r="2"/>'],
+  [/chess/i, '<rect x="26" y="6" width="48" height="48"/><path d="M38 6V54M50 6V54M62 6V54M26 18H74M26 30H74M26 42H74"/>'],
+];
+
 const FLOOR: Record<Court, string> = {
   football: '#17713F', rugby: '#17713F', cricket: '#17713F',
   futsal: '#AD431C', basketball: '#AD431C', volleyball: '#AD431C',
@@ -67,17 +77,25 @@ export function floorFor(sport: string | null | undefined, format?: string | nul
 
 const made = new Map<string, string>();
 
+/** How a wide banner shows the drawing: a court may be cropped, a route or hole is shown whole on black. */
+export function bannerFit(sport: string | null | undefined, format?: string | null): string {
+  return courtFor(sport, format) ? 'object-cover' : 'bg-[#141414] object-contain';
+}
+
 /**
  * The sport's drawing as an image address. `fill` stretches the whole court into the box (thumbnails);
  * otherwise it covers the box without distorting, cropping the edges (banners).
  */
 export function sportBackdrop(sport: string | null | undefined, format?: string | null, fill = false): string {
   const court = courtFor(sport, format);
-  const key = `${court ?? 'bib'}:${fill}`;
+  const open = court ? undefined : OPEN_AIR.find(([re]) => re.test(sport ?? ''));
+  const key = `${court ?? open?.[0].source ?? 'bib'}:${fill}`;
   let url = made.get(key);
   if (!url) {
     const svg = court
       ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" width="1000" height="600" preserveAspectRatio="${fill ? 'none' : 'xMidYMid slice'}"><rect x="-50" y="-50" width="200" height="160" fill="${FLOOR[court]}"/><g fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="2">${COURTS[court].replace(/<(rect|path|circle|ellipse)/g, '<$1 vector-effect="non-scaling-stroke"')}</g></svg>`
+      : open
+      ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" width="1000" height="600" preserveAspectRatio="${fill ? 'none' : 'xMidYMid slice'}"><rect x="-50" y="-50" width="200" height="160" fill="${INK}"/><g fill="none" stroke="${BIB_YELLOW}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${open[1].replace(/<(rect|path|circle)/g, '<$1 vector-effect="non-scaling-stroke"')}</g></svg>`
       : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" width="1000" height="600" preserveAspectRatio="xMidYMid slice"><rect x="-50" y="-50" width="200" height="160" fill="${INK}"/><path transform="translate(28 8) scale(.69)" d="${BIB_PATH}" fill="${BIB_YELLOW}"/></svg>`;
     url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg).replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
     made.set(key, url);

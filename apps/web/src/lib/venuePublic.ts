@@ -9,8 +9,8 @@ export interface PublicGame {
   title: string;
   sport: string | null;
   startsAt: string;
-  capacity: number;
-  placesLeft: number;
+  capacity: number | null;
+  placesLeft: number | null;
   level: string | null;
 }
 

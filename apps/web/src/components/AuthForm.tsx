@@ -290,7 +290,7 @@ export default function AuthForm({
     mode === 'signup' ? 'Create your account' : mode === 'forgot' ? 'Reset your password' : 'Welcome back';
   const subheading =
     mode === 'signup'
-      ? 'Find a game, a team and a place to play.'
+      ? 'Find people to play or run with, a team and a place.'
       : mode === 'forgot'
         ? 'We will email you a link to choose a new one.'
         : 'Log in to see your games and teams.';

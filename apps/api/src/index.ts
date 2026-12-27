@@ -942,6 +942,7 @@ app.get('/api/competitions/:id/venue-bookings', async (req, res) => {
 
 // --- Circles: invites, management, teams, games (circles.ts, invites.ts) and clearable reminders (prompts.ts) --------
 const circlePosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
+  ['/api/circles/opened', circleTools.recordCircleOpen],
   ['/api/circles/invite-link', invites.circleInviteLink],
   ['/api/circles/invite-link/revoke', invites.revokeCircleLinks],
   ['/api/circles/invite-people', circleTools.inviteToCircle],
@@ -1456,7 +1457,7 @@ socialGet('/api/follow-state/:type/:id', 'follow state', async (u, p) => {
   return { following: !!mine, followers: ((all ?? []) as unknown[]).length, alerts };
 });
 
-// --- Phase 6: records, ratings (bands only), matchmaking, Free tonight ---------------------------
+// --- Phase 6: records, ratings (bands only), matchmaking, My week ---------------------------
 socialGet('/api/records/me', 'my record', (u) => records.recordFor(createServiceClient(), u));
 socialGet('/api/teams/:id/record', 'team record', (_u, p) => records.getTeamRecord(createServiceClient(), uuidOr404(p['id'])));
 socialGet('/api/teams/:id/opponents', 'opponent suggestions', (u, p) => records.suggestOpponents(createServiceClient(), u, uuidOr404(p['id'])));
@@ -1475,7 +1476,7 @@ socialGet('/api/free-nearby', 'free nearby preview', (u, _p, q) => {
     venueId: uuid(q['venueId']) ?? null,
   });
 });
-socialGet('/api/me/free-tonight', 'free tonight', (u) => records.myFreeTonight(createServiceClient(), u));
+socialGet('/api/me/week', 'my week', (u) => records.myWeek(createServiceClient(), u));
 // --- Golf (golf.ts): course cards ------------------------------------------------------------
 socialGet('/api/golf/courses', 'golf courses', (u) => golf.pickableCourses(createServiceClient(), u).then((courses) => ({ courses })));
 socialGet('/api/golf/courses/:id', 'golf course', (_u, p) => golf.getCourse(createServiceClient(), uuidOr404(p['id'])));

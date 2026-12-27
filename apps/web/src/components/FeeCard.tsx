@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BadgeCheck, CircleAlert } from 'lucide-react';
+import { formatMoney } from '@chabuka/shared';
 import { fetchFees, payFee, type FeeStatus } from '../lib/fees';
 import { longDay } from '../lib/venueBooking';
 import { isNativeApp } from '../native/platform';
@@ -36,6 +37,7 @@ export default function FeeCard({ token, teamId, orgId }: { token: string; teamI
   }[fee.state];
   const due = fee.state !== 'paid';
   const outlasts = teamId ? status.teams[0]?.outlasts : undefined;
+  const price = !isNativeApp() && fee.price ? `${formatMoney(fee.price.amount, fee.price.currency)} a year` : null;
 
   const pay = async () => {
     setBusy(true);
@@ -54,7 +56,7 @@ export default function FeeCard({ token, teamId, orgId }: { token: string; teamI
       <div className="flex items-start gap-3">
         {fee.active ? <BadgeCheck size={20} className="mt-0.5 shrink-0 text-brand" /> : <CircleAlert size={20} className="mt-0.5 shrink-0 text-danger" />}
         <p className="m-0 flex-1 text-[14px]">
-          <strong>{who}</strong>
+          <strong>{who}{price ? ` · ${price}` : ''}</strong>
           <span className="block text-muted">{line}</span>
           {outlasts ? <span className="block text-muted">{outlasts.name} runs to {longDay(outlasts.endsOn)}. Renewing now adds a year to your date.</span> : null}
         </p>

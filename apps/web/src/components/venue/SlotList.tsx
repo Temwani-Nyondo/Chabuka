@@ -31,7 +31,7 @@ function Join({ slot }: { slot: PublicSlot }) {
     >
       <Users size={15} />
       <span className="min-w-0 flex-1 truncate">
-        {g.sport ?? g.title}, {g.placesLeft === 0 ? 'full' : `${g.placesLeft} ${g.placesLeft === 1 ? 'place' : 'places'} left`}
+        {g.sport ?? g.title}, {g.placesLeft == null ? 'open to everyone' : g.placesLeft === 0 ? 'full' : `${g.placesLeft} ${g.placesLeft === 1 ? 'place' : 'places'} left`}
       </span>
       <span className="inline-flex items-center font-bold">{g.placesLeft === 0 ? 'View' : 'Join'}<ChevronRight size={14} /></span>
     </Link>

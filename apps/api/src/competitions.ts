@@ -854,7 +854,7 @@ interface SeriesRow {
   lat: number | null;
   lng: number | null;
   format: string | null;
-  capacity: number;
+  capacity: number | null;
   level: string | null;
   notes: string | null;
   visibility: 'public' | 'private';
@@ -890,7 +890,7 @@ export async function topUpSeries(service: SupabaseClient, seriesId: string, now
   const regulars = ((regs ?? []) as { user_id: string }[]).map((r) => r.user_id).filter((u) => u !== s.organiser_id);
   for (const at of missing) {
     const id = crypto.randomUUID();
-    const joiners = [s.organiser_id, ...regulars].slice(0, s.capacity);
+    const joiners = [s.organiser_id, ...regulars].slice(0, s.capacity ?? undefined);
     try {
       const out = await commit(service, {
         checks: [{ table: 'match_series', id: s.id, version: s.version }],
@@ -902,7 +902,7 @@ export async function topUpSeries(service: SupabaseClient, seriesId: string, now
             row: {
               id, organiser_id: s.organiser_id, sport_id: s.sport_id, title: s.title, starts_at: at, series_date: seriesDay(at), venue_id: s.venue_id, venue_name: s.venue_name, place_id: s.place_id,
               lat: s.lat, lng: s.lng, area: s.area, format: s.format, capacity: s.capacity, level: s.level, kind: 'players', visibility: s.visibility,
-              status: joiners.length >= s.capacity ? 'full' : 'open', notes: s.notes, circle_id: s.circle_id, series_id: s.id,
+              status: s.capacity != null && joiners.length >= s.capacity ? 'full' : 'open', notes: s.notes, circle_id: s.circle_id, series_id: s.id,
             },
           },
           { op: 'insert', table: 'match_participants', rows: joiners.map((u) => ({ match_id: id, user_id: u, status: 'joined' })) },
@@ -978,7 +978,7 @@ export async function createSeries(service: SupabaseClient, userId: string, inpu
     lat: input.lat ?? null,
     lng: input.lng ?? null,
     format: input.format ?? null,
-    capacity: input.capacity,
+    capacity: input.capacity ?? null,
     level: input.level,
     notes: input.notes ?? null,
     visibility: input.visibility,

@@ -12,7 +12,7 @@ import { baseUrl, partnerSecret } from './waitapp.js';
 // Who has paid the yearly fee, what a Listed team may not do, and the way to pay (plan Part B, phase 6). The rule
 // itself is feeStanding in packages/shared; WaitApp takes the money and holds the prices.
 
-type Deps = { now?: Date };
+type Deps = { now?: Date; fetch?: typeof fetch };
 
 /** The day fees begin. Unset: nothing is charged and nothing is locked. */
 export function feesFrom(): string | null {
@@ -109,6 +109,37 @@ export function signFeeToken(payload: Record<string, unknown>): string {
   return `${body}.${crypto.createHmac('sha256', partnerSecret()).update(`fee.${body}`).digest('hex')}`;
 }
 
+export interface FeePrice { amount: number; currency: string }
+
+const PRICE_KEPT_MS = 10 * 60_000;
+const priceCache = new Map<string, { at: number; price: FeePrice }>();
+
+/**
+ * One year's price as WaitApp will charge it, read from its payment page's own endpoint so it is never written down
+ * twice. Null when WaitApp can't say: the card then shows no price and WaitApp shows it at payment.
+ */
+export async function feePrice(userId: string, kind: FeeItem['kind'], countryCode: string, deps: Deps = {}): Promise<FeePrice | null> {
+  const at = (deps.now ?? new Date()).getTime();
+  const key = `${kind}:${countryCode}`;
+  const kept = priceCache.get(key);
+  if (kept && at - kept.at < PRICE_KEPT_MS) return kept.price;
+  try {
+    // A link that only asks the price: it is never given to anyone and runs out in a minute.
+    const token = signFeeToken({ v: 1, exp: Math.floor(at / 1000) + 60, by: userId, country: countryCode, items: [{ kind, id: userId, name: 'Price' }], back: `${appUrl()}/` });
+    const res = await (deps.fetch ?? fetch)(`${baseUrl()}/api/pay/chabuka/${token}`, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { local?: Record<string, FeePrice>; card?: FeePrice };
+    const price = body.local?.[countryCode] ?? body.card;
+    if (!price || !(price.amount > 0) || typeof price.currency !== 'string') return null;
+    priceCache.set(key, { at, price });
+    return price;
+  } catch {
+    return null;
+  }
+}
+
+type ListedFee = TeamFee & { outlasts?: { name: string; endsOn: string }; price?: FeePrice | null };
+
 const payLinkSchema = z
   .object({ teamIds: z.array(z.string().uuid()).max(40).optional(), orgId: z.string().uuid().optional() })
   .refine((v) => !!v.teamIds?.length || !!v.orgId, 'Choose what to pay for.');
@@ -154,14 +185,16 @@ async function endsAfter(svc: SupabaseClient, teamId: string, until: string): Pr
 export async function feeStatus(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const input = z.object({ teamIds: z.array(z.string().uuid()).max(100).default([]), orgId: z.string().uuid().optional() }).parse(raw);
   const on = !!feesFrom();
-  if (!on) return { on, teams: [] as TeamFee[], school: null };
-  const teams: (TeamFee & { outlasts?: { name: string; endsOn: string } })[] = [];
+  if (!on) return { on, teams: [] as ListedFee[], school: null };
+  const teams: ListedFee[] = [];
+  const { countryCode } = await placeOf(svc, 'profiles', userId);
   for (const fee of (await teamFees(svc, input.teamIds, deps)).values()) {
     if (!(await mayPayFor(svc, userId, fee.teamId))) continue;
     const outlasts = fee.state === 'paid' && fee.until ? await endsAfter(svc, fee.teamId, fee.until) : null;
-    teams.push(outlasts ? { ...fee, outlasts } : fee);
+    const price = fee.state === 'free' || fee.state === 'off' ? null : await feePrice(userId, fee.schoolId ? 'school' : 'team', countryCode, deps);
+    teams.push({ ...fee, ...(outlasts ? { outlasts } : {}), price });
   }
-  let school: (FeeStanding & { orgId: string; name: string }) | null = null;
+  let school: (FeeStanding & { orgId: string; name: string; price?: FeePrice | null }) | null = null;
   if (input.orgId) {
     const [{ data: org }, { data: staff }, { data: account }] = await Promise.all([
       svc.from('organisations').select('name,kind,created_at').eq('id', input.orgId).maybeSingle(),
@@ -170,7 +203,7 @@ export async function feeStatus(svc: SupabaseClient, userId: string, raw: unknow
     ]);
     const o = org as { name: string; kind: string; created_at: string } | null;
     const paidUntil = (account as { paid_until: string | null } | null)?.paid_until ?? null;
-    if (o?.kind === 'school' && staff) school = { orgId: input.orgId, name: o.name, ...feeStanding({ createdAt: o.created_at, claimed: true, paidUntil }, today(deps), feesFrom()) };
+    if (o?.kind === 'school' && staff) school = { orgId: input.orgId, name: o.name, ...feeStanding({ createdAt: o.created_at, claimed: true, paidUntil }, today(deps), feesFrom()), price: await feePrice(userId, 'school', countryCode, deps) };
   }
   return { on, teams, school };
 }

@@ -87,9 +87,10 @@ export default function CompetitionsPage() {
   const tile = (l: CompetitionListing) => {
     const c = l.competition;
     const isRace = c.kind === 'race';
+    const isGolf = c.kind === 'golf_day';
     const role = c.organiser_id === user?.id ? 'Organising' : l.entryTeamIds.some((t) => myTeamIds.has(t)) ? 'Your team is in' : following.has(c.id) ? 'Following' : null;
     return (
-      <Link key={c.id} to={isRace ? `/races/${c.id}` : `/competitions/${c.id}`} className="flex flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink no-underline hover:border-line-strong">
+      <Link key={c.id} to={isRace ? `/races/${c.id}` : isGolf ? `/golf/${c.id}` : `/competitions/${c.id}`} className="flex flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink no-underline hover:border-line-strong">
         <span
           className="relative block h-28 bg-cover bg-center"
           style={{ backgroundImage: `url(${c.banner_url || sportBackdrop(sports.find((s) => s.id === c.sport_id)?.name)})` }}
@@ -102,11 +103,11 @@ export default function CompetitionsPage() {
         <span className="flex flex-col gap-1 p-3.5">
           <strong className="text-[16px]">{c.name}</strong>
           <span className="text-[13px] text-muted">
-            {[sportName(c.sport_id), formatLabel(c.format), c.area].filter(Boolean).join(' · ')}
+            {[sportName(c.sport_id), isGolf ? 'Golf day' : formatLabel(c.format), c.area].filter(Boolean).join(' · ')}
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Badge tone={c.status === 'registration' ? 'hl' : c.status === 'live' ? 'brand' : 'muted'}>{competitionStatusLabel(c.status, c.starts_on)}</Badge>
-            {isRace ? null : (
+            <Badge tone={c.status === 'registration' ? 'hl' : c.status === 'live' ? 'brand' : 'muted'}>{competitionStatusLabel(c.status, c.starts_on, new Date(), c.kind)}</Badge>
+            {isRace || isGolf ? null : (
               <span className="text-[12px] font-semibold text-muted">
                 {l.entryTeamIds.length}/{c.max_entries} teams
               </span>

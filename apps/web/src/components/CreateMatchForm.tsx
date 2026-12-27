@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { createMatchSchema, LEVEL_LABELS, LEVELS } from '@chabuka/shared';
+import { createMatchSchema, LEVEL_LABELS, LEVELS, activityNoun } from '@chabuka/shared';
 import type { Level, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { createMatchAction, runAction } from '../lib/api';
@@ -24,7 +24,8 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
   const [startsAt, setStartsAt] = useState('');
   const [area, setArea] = useState(profile?.area ?? '');
   const [format, setFormat] = useState('');
-  const [capacity, setCapacity] = useState(10);
+  // Empty is no limit. A team game starts at 10; a run or a ride asks for none.
+  const [limit, setLimit] = useState<string | null>(null);
   const [level, setLevel] = useState<Level>('recreational');
   const [visibility, setVisibility] = useState<'public' | 'private'>('public');
   const [notes, setNotes] = useState('');
@@ -86,7 +87,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
-  // Free tonight: a game later today, in public, with a place set shows how many players nearby are free for this sport.
+  // A public game in the next week with a place set shows how many nearby players usually play this sport then.
   useEffect(() => {
     const token = session?.access_token;
     const hasPlace = (venuePick.lat != null && venuePick.lng != null) || !!venuePick.venueId;
@@ -102,6 +103,8 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
   }, [session, sportId, startsAt, visibility, venuePick.lat, venuePick.lng, venuePick.venueId]);
 
   const sport = sports.find((s) => s.id === sportId);
+  const noun = activityNoun(sport?.name);
+  const capacity = limit ?? (noun === 'game' ? '10' : '');
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -122,7 +125,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
       lat: venuePick.lat,
       lng: venuePick.lng,
       format: format || undefined,
-      capacity,
+      capacity: capacity === '' ? null : Number(capacity),
       level,
       visibility,
       notes: notes.trim() || undefined,
@@ -194,7 +197,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
           className="input"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          placeholder="e.g. Saturday football"
+          placeholder={noun === 'game' ? 'e.g. Saturday football' : `e.g. Saturday morning ${noun}`}
           maxLength={80}
         />
       </label>
@@ -232,7 +235,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
       />
       {freeCount > 0 ? (
         <p className="hint" role="status">
-          {freeCount} players near here are free tonight for {sport?.name?.toLowerCase() ?? 'this sport'}. Once the game is created, you can let them know from the game page.
+          {freeCount} players near here usually play {sport?.name?.toLowerCase() ?? 'this sport'} at that time. Once it is created, you can let them know from its page.
         </p>
       ) : null}
       <label className="field">
@@ -242,7 +245,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
           <option value={1}>Every week, same day and time</option>
           <option value={2}>Every 2 weeks</option>
         </select>
-        {repeat ? <span className="hint">The next 4 games are always listed so people can join ahead. Regulars can join every week in one tap.</span> : null}
+        {repeat ? <span className="hint">The next 4 {noun}s are always listed so people can join ahead. Regulars can join every week in one tap.</span> : null}
       </label>
       {repeat ? (
         <label className="field">
@@ -271,18 +274,19 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
               </option>
             ))}
           </select>
-          {slotId ? <span className="hint">The venue gets a booking request tied to this game and confirms it.</span> : null}
+          {slotId ? <span className="hint">The venue gets a booking request tied to this {noun} and confirms it.</span> : null}
         </label>
       ) : null}
       <label className="field">
-        Players needed (including you)
+        {noun === 'game' ? 'Players needed, you included' : 'Most who can come (optional)'}
         <input
           className="input"
           type="number"
           min={2}
-          max={100}
+          max={1000}
           value={capacity}
-          onChange={(e) => setCapacity(Number(e.target.value))}
+          placeholder="No limit"
+          onChange={(e) => setLimit(e.target.value)}
         />
       </label>
       <div className="field">
@@ -336,7 +340,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
       ) : null}
       {error ? <p className="error">{error}</p> : null}
       <button className="btn btn-primary" type="submit" disabled={busy}>
-        {busy ? 'Creating…' : repeat ? 'Create weekly game' : 'Create game'}
+        {busy ? 'Creating…' : repeat ? `Create weekly ${noun}` : `Create ${noun}`}
       </button>
     </form>
   );

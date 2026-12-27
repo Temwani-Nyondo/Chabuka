@@ -93,7 +93,7 @@ function boardWrites(b: GameBoard, c: BoardChange, now: string): Write[] {
 }
 
 const REFUSED: Record<string, string> = {
-  cancelled: 'This game was cancelled. Create a new one instead.',
+  cancelled: 'This was cancelled. Create a new one instead.',
   finished: 'This game already has a result.',
   declined: 'This challenge was declined.',
 };
@@ -152,7 +152,10 @@ async function joinedIds(svc: SupabaseClient, matchId: string): Promise<string[]
   return ((data ?? []) as { user_id: string }[]).map((r) => r.user_id);
 }
 
-const placesStatus = (g: GameRow, joined: number, capacity: number) => (g['kind'] === 'players' && joined >= capacity ? 'full' : 'open');
+/** Null is no limit (a run, walk or ride): such a game is never full. */
+const capOf = (g: GameRow): number | null => (g['capacity'] == null ? null : Number(g['capacity']));
+const isFull = (joined: number, capacity: number | null) => capacity != null && joined >= capacity;
+const placesStatus = (g: GameRow, joined: number, capacity: number | null) => (g['kind'] === 'players' && isFull(joined, capacity) ? 'full' : 'open');
 
 export interface ResultInput {
   home: number;
@@ -253,7 +256,7 @@ export async function reopenMatch(svc: SupabaseClient, actor: string, matchId: s
     const old = score(g);
     return {
       type: 'reopen',
-      set: { status: placesStatus(g, joined.length, Number(g['capacity'])), home_score: null, away_score: null, result_source: null, result_confirmed: true },
+      set: { status: placesStatus(g, joined.length, capOf(g)), home_score: null, away_score: null, result_source: null, result_confirmed: true },
       board: board ? { to: 'unposted', set: opts.boardSet ?? {} } : null,
       boardVersion: opts.boardVersion,
       ...(opts.writes ? { writes: opts.writes } : {}),
@@ -277,13 +280,13 @@ export async function changeMatch(svc: SupabaseClient, userId: string, input: Up
     const moving = input.startsAt !== undefined && new Date(input.startsAt).getTime() !== startOf(g);
     if (g.status === 'finished') throw new ActionError(409, 'This game is finished. Only its score can change now.');
     if (ticketing && (moving || input.status === 'cancelled' || input.status === 'postponed')) {
-      throw new ActionError(409, 'This game sells tickets through WaitApp. Cancel or move it there so ticket holders are refunded or told.');
+      throw new ActionError(409, 'This sells tickets through WaitApp. Cancel or move it there so ticket holders are refunded or told.');
     }
     if (moving && new Date(input.startsAt!).getTime() < Date.now()) throw new ActionError(409, 'Pick a time in the future.');
-    if (input.status === 'open' && !moving && startOf(g) < Date.now()) throw new ActionError(409, 'Pick a new time for this game first.');
+    if (input.status === 'open' && !moving && startOf(g) < Date.now()) throw new ActionError(409, 'Pick a new time first.');
     const joined = await joinedIds(svc, g.id);
-    if (input.capacity !== undefined && input.capacity < joined.length) {
-      throw new ActionError(409, `${joined.length} players are already in, so the game needs at least ${joined.length} spots.`);
+    if (input.capacity != null && input.capacity < joined.length) {
+      throw new ActionError(409, `${joined.length} players are already in, so the limit must be at least ${joined.length}.`);
     }
     const set: Json = {};
     if (input.title !== undefined) set['title'] = input.title;
@@ -302,7 +305,7 @@ export async function changeMatch(svc: SupabaseClient, userId: string, input: Up
       set['status'] = 'postponed';
       change = { to: 'closed', reason: 'postponed' };
     } else {
-      const capacity = (set['capacity'] as number | undefined) ?? Number(g['capacity']);
+      const capacity = 'capacity' in set ? (set['capacity'] as number | null) : capOf(g);
       // A new time brings a postponed (or never finished) game back; open and full follow the places.
       if (g.status !== 'postponed' || moving) set['status'] = placesStatus(g, joined.length, capacity);
       if (moving) {
@@ -332,7 +335,7 @@ export async function followTicketing(svc: SupabaseClient, matchId: string, what
     const joined = await joinedIds(svc, matchId);
     return {
       type: 'move',
-      set: { starts_at: what.startsAt, status: placesStatus(g, joined.length, Number(g['capacity'])) },
+      set: { starts_at: what.startsAt, status: placesStatus(g, joined.length, capOf(g)) },
       board: board ? { to: 'fresh' } : null,
       data: { reason: '', oldTime: g['starts_at'], newTime: what.startsAt, refundChoiceDeadline: what.refundChoiceDeadline },
       result: 'moved',
@@ -360,17 +363,17 @@ async function refuseIfTicketed(svc: SupabaseClient, matchId: string, why: strin
 
 /** Take a place. Counting and taking are one step, so the last place goes to one person. */
 export async function takePlace(svc: SupabaseClient, userId: string, matchId: string, opts: { paid?: boolean } = {}) {
-  if (!opts.paid) await refuseIfTicketed(svc, matchId, 'This game sells tickets. Buy a ticket to join.');
+  if (!opts.paid) await refuseIfTicketed(svc, matchId, 'This sells tickets. Buy a ticket to join.');
   return moveGame<'joined'>(svc, { table: 'matches', id: matchId, actor: userId }, async (g) => {
     const mine = await seatOf(svc, matchId, userId);
     if (mine[0]?.status === 'joined') return null;
     const joined = await joinedIds(svc, matchId);
     if (!opts.paid) {
-      if (g.status !== 'open' && g.status !== 'full') throw new ActionError(409, 'This match is not open.');
-      if (startOf(g) < Date.now()) throw new ActionError(409, 'This game has already started or finished.');
-      if (joined.length >= Number(g['capacity'])) throw new ActionError(409, 'This match is full.');
+      if (g.status !== 'open' && g.status !== 'full') throw new ActionError(409, 'This is not open to join.');
+      if (startOf(g) < Date.now()) throw new ActionError(409, 'This has already started or finished.');
+      if (isFull(joined.length, capOf(g))) throw new ActionError(409, 'This is full.');
     }
-    const set: Json = g.status === 'open' || g.status === 'full' ? { status: placesStatus(g, joined.length + 1, Number(g['capacity'])) } : {};
+    const set: Json = g.status === 'open' || g.status === 'full' ? { status: placesStatus(g, joined.length + 1, capOf(g)) } : {};
     if (set['status'] === g.status) delete set['status'];
     return { type: opts.paid ? 'join_paid' : 'join', set, writes: [seat(mine, matchId, userId, 'joined')], data: { userId, count: joined.length + 1 }, result: 'joined' };
   });
@@ -378,14 +381,14 @@ export async function takePlace(svc: SupabaseClient, userId: string, matchId: st
 
 /** Give a place up. A full game has room again. */
 export async function leavePlace(svc: SupabaseClient, userId: string, matchId: string, opts: { refunded?: boolean } = {}) {
-  if (!opts.refunded) await refuseIfTicketed(svc, matchId, 'This game sells tickets. Ask for a refund through WaitApp to give up your spot.');
+  if (!opts.refunded) await refuseIfTicketed(svc, matchId, 'This sells tickets. Ask for a refund through WaitApp to give up your spot.');
   return moveGame<'left'>(svc, { table: 'matches', id: matchId, actor: userId }, async (g) => {
     const mine = await seatOf(svc, matchId, userId);
     if (mine[0]?.status !== 'joined') return null;
     if (!opts.refunded) {
-      if (g.status === 'finished' || g.status === 'no_result') throw new ActionError(409, 'This game is over, so you are part of its record.');
+      if (g.status === 'finished' || g.status === 'no_result') throw new ActionError(409, 'This is over, so you are part of its record.');
       if (g.status === 'open' || g.status === 'full') {
-        if (startOf(g) < Date.now()) throw new ActionError(409, 'This game has already started. Tell the host if you did not play.');
+        if (startOf(g) < Date.now()) throw new ActionError(409, 'This has already started. Tell the host if you did not come.');
       }
     }
     const joined = await joinedIds(svc, matchId);

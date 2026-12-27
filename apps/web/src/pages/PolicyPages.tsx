@@ -198,7 +198,7 @@ export function CommunityPage() {
           clubs can list pupils on a roster; a parent links to their child only by confirming the child&apos;s date of birth.
         </p>
         <p className="muted">
-          Children are hidden from public search, cannot join open pickup games, circles or &ldquo;free tonight&rdquo; lists,
+          Children are hidden from public search, cannot join open pickup games, circles or &ldquo;My week&rdquo; invites,
           and cannot be challenged to games involving money. Child profiles are being switched on gradually, for schools,
           clubs and organisations Chabuka has approved. Every organisation that handles children&apos;s details must be
           approved by Chabuka first, and is responsible for its own safeguarding duties towards the children in its care.

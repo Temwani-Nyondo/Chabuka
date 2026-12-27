@@ -46,7 +46,7 @@ export function useMatchActions(reload: () => Promise<void>) {
       void joinMatchAction(matchId, token)
         .then((res) => {
           if (before !== undefined && didFillMatch(before, res.joinedCount, res.capacity)) {
-            setCelebration({ matchId, title: title ?? 'Your game is on' });
+            setCelebration({ matchId, title: title ?? 'You’re in' });
           }
           return reload();
         })

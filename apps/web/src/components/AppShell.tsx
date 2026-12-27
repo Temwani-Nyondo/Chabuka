@@ -15,7 +15,7 @@ import {
   Ellipsis,
   Flag,
   House,
-  LayoutGrid,
+  Radio,
   LogOut,
   MessageSquareText,
   Plus,
@@ -45,7 +45,7 @@ type CreateMode = 'menu' | 'match' | 'team' | 'opponent' | 'competition' | 'plac
 
 const TITLES: Record<CreateMode, string> = {
   menu: 'Create',
-  match: 'Host a game',
+  match: 'Host a game, run or ride',
   team: 'Start a team',
   opponent: 'Challenge a team',
   competition: 'Start a competition',
@@ -63,15 +63,16 @@ export function requestCreate(mode: CreateMode = 'menu'): void {
 const BIB_OF: Record<Place['type'], string> = { team: 'team', venue: 'venue', org: 'school', league: 'league', competition: 'league', event: 'play', child: 'play' };
 
 const TABS = [
-  { to: '/today', label: 'Home', icon: House, match: ['/today'] },
-  { to: '/explore', label: 'Find', icon: Compass, match: ['/explore', '/board', '/competitions', '/leagues', '/venues/', '/games/', '/circles', '/races', '/golf', '/pool'] },
-  { to: '/places', label: 'My places', icon: LayoutGrid, match: ['/places', '/teams', '/orgs', '/seasons', '/family', '/venues/dashboard'] },
+  // Your own places are listed on Home, so they light it up.
+  { to: '/today', label: 'Home', icon: House, match: ['/today', '/places', '/teams', '/orgs', '/seasons', '/family', '/venues/dashboard'] },
+  { to: '/explore', label: 'Find', icon: Compass, match: ['/explore', '/board', '/competitions', '/leagues', '/venues/', '/games/', '/races', '/golf', '/pool'] },
+  { to: '/circles', label: 'Circles', icon: Radio, match: ['/circles'] },
   { to: '/you', label: 'You', icon: CircleUserRound, match: ['/you', '/profile'] },
 ] as const;
 
-// My places is asked first: a venue dashboard is yours, any other venue page is something you found.
+// Home is asked first: a venue dashboard is yours, any other venue page is something you found.
 function tabFor(pathname: string): string | null {
-  return [TABS[2], TABS[0], TABS[1], TABS[3]].find((t) => t.match.some((p) => pathname.startsWith(p)))?.to ?? null;
+  return TABS.find((t) => t.match.some((p) => pathname.startsWith(p)))?.to ?? null;
 }
 
 /** After an invite: why it didn't fully go through ("This game is full."), or what to do next as a new captain. */
@@ -344,7 +345,7 @@ export default function AppShell() {
             </CreateGroup>
           ) : (
             <div className="overflow-hidden rounded-2xl border border-line">
-              <CreateItem icon={<Volleyball size={20} />} title="Host a game" sub="An open game anyone nearby can join" onClick={() => setMode('match')} />
+              <CreateItem icon={<Volleyball size={20} />} title="Host a game, run or ride" sub="Anyone nearby can join" onClick={() => setMode('match')} />
               <CreateItem icon={<Swords size={20} />} title="Challenge a team" sub="Find an opponent for your side" onClick={() => setMode('opponent')} />
               <CreateItem icon={<Shield size={20} />} title="Start a team" sub="Squad, captains and games" onClick={() => setMode('team')} />
               <CreateItem icon={<Trophy size={20} />} title="Start a competition" sub="League, cup, race, golf day or pool" onClick={() => setMode('competition')} />

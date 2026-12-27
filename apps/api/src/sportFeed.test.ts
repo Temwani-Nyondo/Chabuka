@@ -59,6 +59,8 @@ describe('the public sport feed', () => {
     w.t.race_distances!.set('d1', { id: 'd1', competition_id: id(200), starts_at: '2026-11-28T05:00:00Z', price: 150, currency: 'ZMW' });
     w.t.race_distances!.set('d2', { id: 'd2', competition_id: id(200), starts_at: '2026-11-28T06:00:00Z', price: 100, currency: 'ZMW' });
     w.t.competitions!.set(id(201), { id: id(201), name: 'Cup', kind: 'tournament', sport_id: FOOTBALL, starts_on: '2026-11-25', status: 'registration', area: 'Lusaka', location: null, banner_url: null, max_entries: 8, waitapp_checkout_url: null });
+    // A school's or club's own event, not for the public.
+    w.t.competitions!.set(id(202), { ...w.t.competitions!.get(id(201))!, id: id(202), name: 'House Cup', visibility: 'private' });
     w.t.competition_entries!.set('e1', { competition_id: id(201), team_id: 't1', status: 'approved' });
     w.t.competition_entries!.set('e2', { competition_id: id(201), team_id: 't2', status: 'rejected' });
     const feed = await readSportFeed(w.client, {}, NOW);

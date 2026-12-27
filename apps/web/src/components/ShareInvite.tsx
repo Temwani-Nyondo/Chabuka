@@ -95,13 +95,13 @@ export function ShareInvite({
   return (
     <>
       <Button variant={variant} size={size} block={block} icon={matchId ? <UserPlus size={16} /> : <Share2 size={16} />} onClick={() => setOpen(true)}>
-        {label ?? (matchId ? 'Invite players' : 'Invite friends')}
+        {label ?? (matchId ? 'Invite people' : 'Invite friends')}
       </Button>
-      <Sheet open={open} onClose={() => setOpen(false)} title={matchId ? 'Invite players' : 'Invite friends to Chabuka'}>
+      <Sheet open={open} onClose={() => setOpen(false)} title={matchId ? 'Invite people' : 'Invite friends to Chabuka'}>
         <div className="flex flex-col gap-4">
           <p className="text-[14px] text-muted">
             {matchId
-              ? 'Anyone with this link can see the game and join it. New players sign up on the way in.'
+              ? 'Anyone with this link can see this and join. New players sign up on the way in.'
               : 'Friends who sign up with your link land straight in Chabuka, and you will see when they join.'}
           </p>
 
@@ -195,7 +195,7 @@ export function WhatsAppInvite({ matchId, block }: { matchId: string; block?: bo
     };
   }, [matchId, token]);
 
-  if (failed) return <ShareInvite matchId={matchId} canNotify variant="primary" block={block} label="Invite players" />;
+  if (failed) return <ShareInvite matchId={matchId} canNotify variant="primary" block={block} label="Invite people" />;
   return (
     <a
       className={`${buttonClass('primary', 'md', block)} no-underline ${link ? '' : 'pointer-events-none opacity-60'}`}

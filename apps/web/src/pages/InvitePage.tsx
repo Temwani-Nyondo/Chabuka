@@ -106,7 +106,7 @@ export default function InvitePage() {
 
   const game = preview?.game ?? null;
   const inviter = preview?.inviter?.firstName ?? 'A friend';
-  const spotsLeft = game ? Math.max(0, game.capacity - game.joined) : 0;
+  const spotsLeft = !game ? 0 : game.capacity == null ? Infinity : Math.max(0, game.capacity - game.joined);
   const circle = preview?.circle ?? null;
   const team = preview?.team ?? null;
   const club = preview?.club ?? null;
@@ -261,7 +261,7 @@ export default function InvitePage() {
               ) : null}
               <p className="flex items-center gap-2 text-[14px]">
                 <Users size={16} className="shrink-0 text-muted" />
-                {spotsLeft > 0 ? `${spotsLeft} of ${game.capacity} spots left` : 'Full right now. You can still open the game.'}
+                {game.capacity == null ? `${game.joined} going` : spotsLeft > 0 ? `${spotsLeft} of ${game.capacity} spots left` : 'Full right now. You can still open it.'}
                 {game.format ? <span className="text-muted"> · {game.format}</span> : null}
               </p>
             </Card>
