@@ -12,6 +12,7 @@ import RouteMap from '../components/RouteMap';
 import { FollowButton } from '../components/Social';
 import RoutePlanner from '../components/RoutePlanner';
 import ElevationChart from '../components/ElevationChart';
+import Sponsorship from '../components/Sponsorship';
 import { EventDetailsFields, SponsorManager, detailsToInput, emptyDetails } from '../components/CompetitionForms';
 import type { EventDetails } from '../components/CompetitionForms';
 import { Badge, Button, ButtonLink, Card, Chip, EmptyState, ErrorNote, ListRow, Section, Segmented, Skeleton, StatTile, cx } from '../components/ui';
@@ -701,7 +702,14 @@ function SalesStaff({ view, token, act, reload }: { view: RaceView; token: strin
           </div>
         </Card>
       </Section>
+      <Section title="Public page">
+        <p className="muted">Anyone can see the distances and pick a sponsor package here, without signing in.</p>
+        <ButtonLink to={`/e/${view.race.id}`} size="sm" variant="secondary">
+          Open the public page
+        </ButtonLink>
+      </Section>
       <Section title="Sponsors">
+        {token ? <Sponsorship token={token} competitionId={view.race.id} /> : null}
         <SponsorManager competitionId={view.race.id} sponsors={view.sponsors as never} onChanged={() => void reload()} />
       </Section>
       <Section title="Circle">

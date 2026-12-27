@@ -26,11 +26,11 @@ export async function openSpectatorTickets(svc: SupabaseClient, userId: string, 
   const input = z.object({ competitionId: z.string().uuid(), tiers: tiersSchema, capacity: z.number().int().min(1).max(100000).optional() }).parse(raw);
   const { data } = await svc
     .from('competitions')
-    .select('id,name,kind,status,organiser_id,season_id,org_id,league_id,starts_on,ends_on,area,location,category,visibility,banner_url,spectator_sale_id')
+    .select('id,name,kind,status,organiser_id,season_id,org_id,circle_id,league_id,starts_on,ends_on,area,location,category,visibility,banner_url,spectator_sale_id')
     .eq('id', input.competitionId)
     .maybeSingle();
   const c = data as {
-    id: string; name: string; kind: string; status: string; organiser_id: string; season_id: string | null; org_id: string | null;
+    id: string; name: string; kind: string; status: string; organiser_id: string; season_id: string | null; org_id: string | null; circle_id?: string | null;
     starts_on: string | null; ends_on: string | null; area: string | null; location: string | null; category: string | null; visibility: string | null;
     banner_url: string | null; spectator_sale_id: string | null;
   } | null;
@@ -48,6 +48,7 @@ export async function openSpectatorTickets(svc: SupabaseClient, userId: string, 
     {
       id: saleId,
       kind: 'spectator',
+      seller: { orgId: c.org_id, circleId: c.circle_id, alreadyOnSale: !!c.spectator_sale_id },
       title: `${c.name}: tickets`,
       date: saleDate(c.starts_on, deps.now ?? new Date()),
       tiers: input.tiers,

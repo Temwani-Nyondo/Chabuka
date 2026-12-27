@@ -1658,6 +1658,17 @@ export function activityNoun(sport: string | null | undefined): 'run' | 'walk' |
   return 'game';
 }
 
+/**
+ * The WaitApp activity kind a ticketed outing starts as, or null for sport that is not an outing (a match, a gym session).
+ * An outing's buyers are asked for what WaitApp requires of that kind; the organiser may pick the other one.
+ */
+export function outingType(sport: string | null | undefined): 'outdoor_adventure' | 'wellness' | null {
+  const noun = activityNoun(sport);
+  if (noun === 'hike' || noun === 'ride') return 'outdoor_adventure';
+  if (noun === 'run' || noun === 'walk' || noun === 'swim') return 'wellness';
+  return null;
+}
+
 /** "4/10 in · 6 spots left", or just "4 going" where there is no limit. */
 export function turnout(joined: number, capacity: number | null): { count: string; left: string | null } {
   if (capacity == null) return { count: `${joined} going`, left: null };

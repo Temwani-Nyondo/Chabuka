@@ -5,9 +5,10 @@ import { confirmSponsorFromTicket, sponsorEventFor, sponsorTicketsRefunded } fro
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError, notifyUsers } from './actions.js';
-import { canMove } from '@chabuka/shared';
+import { canMove, outingType } from '@chabuka/shared';
 import { change, commit } from './lifecycle.js';
 import { notes } from './notes.js';
+import { sellerCall } from './sellers.js';
 import { followTicketing, leavePlace, takePlace } from './games.js';
 import { confirmRaceFromTicket, raceForEvent, raceTicketsRefunded } from './races.js';
 import { confirmGolfFromTicket, golfDayForEvent, golfTicketsRefunded } from './golfDays.js';
@@ -91,16 +92,6 @@ export function verifyState(state: string, userId: string, now = Date.now()): bo
   return safeEqual(sig, hmac(`${uid}.${exp}`));
 }
 
-export function buildConnectUrl(userId: string): string {
-  const appUrl = process.env.APP_URL;
-  if (!appUrl) throw new ActionError(503, 'Ticket sales are not set up yet.');
-  const redirect = `${appUrl.replace(/\/+$/, '')}/connect/waitapp`;
-  const url = new URL(`${baseUrl()}/connect/chabuka`);
-  url.searchParams.set('state', signState(userId));
-  url.searchParams.set('redirect', redirect);
-  return url.toString();
-}
-
 // --- Links ----------------------------------------------------------------------
 
 export interface WaitAppLink {
@@ -128,14 +119,12 @@ async function getLinkToken(service: SupabaseClient, userId: string): Promise<st
   return decryptToken((data as { token_enc: string }).token_enc);
 }
 
-export async function completeLink(
-  service: SupabaseClient,
-  userId: string,
+/** Trades WaitApp's one-time code for the scoped token. The state must already have been checked. */
+export async function exchangeCode(
   code: string,
   state: string,
   deps: { fetch?: typeof fetch } = {},
-): Promise<WaitAppLink> {
-  if (!verifyState(state, userId)) throw new ActionError(400, 'That link request has expired. Start again.');
+): Promise<{ token: string; restaurantId: string; organiserName: string | null; currency: string | null }> {
   const fetchImpl = deps.fetch ?? fetch;
   let res: Response;
   try {
@@ -154,23 +143,100 @@ export async function completeLink(
   if (!res.ok || !data?.token || !data.restaurantId) {
     throw new ActionError(400, data?.error ?? 'WaitApp did not accept the link. Start again.');
   }
+  return { token: data.token, restaurantId: data.restaurantId, organiserName: data.organiserName ?? null, currency: data.currency ?? null };
+}
+
+export async function completeLink(
+  service: SupabaseClient,
+  userId: string,
+  code: string,
+  state: string,
+  deps: { fetch?: typeof fetch } = {},
+  opts: { stateChecked?: boolean } = {},
+): Promise<WaitAppLink> {
+  if (!opts.stateChecked && !verifyState(state, userId)) throw new ActionError(400, 'That link request has expired. Start again.');
+  const data = await exchangeCode(code, state, deps);
   const { error } = await service.from('waitapp_links').upsert(
     {
       user_id: userId,
       restaurant_id: data.restaurantId,
       token_enc: encryptToken(data.token),
-      organiser_name: data.organiserName ?? null,
-      currency: data.currency ?? null,
+      organiser_name: data.organiserName,
+      currency: data.currency,
     },
     { onConflict: 'user_id' },
   );
   if (error) throw new ActionError(500, 'Could not save the WaitApp link.');
-  return { restaurantId: data.restaurantId, organiserName: data.organiserName ?? null, currency: data.currency ?? null };
+  return { restaurantId: data.restaurantId, organiserName: data.organiserName, currency: data.currency };
 }
 
 export async function removeLink(service: SupabaseClient, userId: string): Promise<void> {
   const { error } = await service.from('waitapp_links').delete().eq('user_id', userId);
   if (error) throw new ActionError(500, 'Could not remove the WaitApp link.');
+}
+
+// --- What an outing must ask its buyers ----------------------------------------
+
+let rulesCache: { at: number; rules: Record<string, unknown> } | null = null;
+
+/** WaitApp's activity rules (which fields each kind uses, and what each requires). Kept for ten minutes. */
+export async function activityRules(deps: { fetch?: typeof fetch; now?: Date } = {}): Promise<Record<string, unknown>> {
+  const now = (deps.now ?? new Date()).getTime();
+  if (rulesCache && now - rulesCache.at < 10 * 60_000) return rulesCache.rules;
+  const fetchImpl = deps.fetch ?? fetch;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl()}/api/partner/chabuka/activity-rules`, {
+      headers: { 'x-partner-secret': partnerSecret() },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new ActionError(502, 'Could not reach WaitApp. Try again.');
+  }
+  const rules = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok || !Array.isArray(rules?.types)) throw new ActionError(502, 'Could not reach WaitApp. Try again.');
+  rulesCache = { at: now, rules: rules! };
+  return rules!;
+}
+
+// --- WaitApp's sport events (the other half of the calendar) -------------------
+
+export interface WaitAppEvent {
+  id: string;
+  title: string;
+  organiser: string;
+  startsAt: string;
+  place: string | null;
+  city: string | null;
+  fromPrice: number;
+  currency: string;
+  placesLeft: number | null;
+  url: string;
+}
+
+let calendarCache: { at: number; events: WaitAppEvent[] } | null = null;
+
+/**
+ * Sport events of organisers connected to Chabuka, asked of WaitApp at most every five minutes. Cancelled and changed
+ * events correct themselves on the next ask. When WaitApp cannot be reached the last answer stands (or nothing).
+ */
+export async function waitappCalendar(deps: { fetch?: typeof fetch; now?: Date } = {}): Promise<WaitAppEvent[]> {
+  const now = (deps.now ?? new Date()).getTime();
+  const coming = (list: WaitAppEvent[]) => list.filter((e) => new Date(e.startsAt).getTime() > now);
+  if (calendarCache && now - calendarCache.at < 5 * 60_000) return coming(calendarCache.events);
+  try {
+    const res = await (deps.fetch ?? fetch)(`${baseUrl()}/api/partner/chabuka/sport-events`, {
+      headers: { 'x-partner-secret': partnerSecret() },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const body = (await res.json().catch(() => null)) as { events?: WaitAppEvent[] } | null;
+    if (!res.ok || !Array.isArray(body?.events)) throw new Error(`calendar ${res.status}`);
+    calendarCache = { at: now, events: body!.events!.filter((e) => typeof e.url === 'string' && e.url.startsWith(`${baseUrl()}/`)) };
+  } catch {
+    // Try again in a minute rather than on every page view.
+    calendarCache = { at: now - 4 * 60_000, events: calendarCache?.events ?? [] };
+  }
+  return coming(calendarCache.events);
 }
 
 // --- Creating the WaitApp event for a game ------------------------------------
@@ -187,6 +253,21 @@ export const ticketingInputSchema = z.object({
     )
     .min(1)
     .max(6),
+  /** A hike, run or ride: what buyers are asked for. WaitApp owns the rules and checks them; this is passed on to it. */
+  activity: z
+    .object({
+      type: z.enum(['outdoor_adventure', 'wellness']),
+      difficulty: z.string().max(20).optional(),
+      distanceKm: z.number().min(0.1).max(2000).optional(),
+      meetingPoint: z
+        .object({ name: z.string().trim().max(120).optional(), time: z.string().trim().max(40).optional(), lat: z.number().optional(), lng: z.number().optional() })
+        .optional(),
+      requirements: z.object({ emergencyContact: z.boolean().optional(), waiver: z.boolean().optional() }).optional(),
+      waiverText: z.string().max(6000).optional(),
+    })
+    .optional(),
+  /** "Also show on WaitApp": on unless switched off. A private game is never listed. */
+  listed: z.boolean().optional(),
 });
 export type TicketingInput = z.infer<typeof ticketingInputSchema>;
 
@@ -213,6 +294,9 @@ interface MatchRow {
   capacity: number | null;
   kind: string;
   status: string;
+  visibility?: string | null;
+  sport_id: string | null;
+  circle_id: string | null;
   venue_id: string | null;
   venue_name: string | null;
   area: string | null;
@@ -224,7 +308,7 @@ interface MatchRow {
 async function loadOwnMatch(service: SupabaseClient, userId: string, matchId: string): Promise<MatchRow> {
   const { data, error } = await service
     .from('matches')
-    .select('id,organiser_id,title,starts_at,capacity,kind,status,venue_id,venue_name,area,lat,lng,notes')
+    .select('id,organiser_id,title,starts_at,capacity,kind,status,visibility,sport_id,circle_id,venue_id,venue_name,area,lat,lng,notes')
     .eq('id', matchId)
     .maybeSingle();
   if (error) throw new ActionError(500, 'Could not load the game.');
@@ -235,7 +319,7 @@ async function loadOwnMatch(service: SupabaseClient, userId: string, matchId: st
 }
 
 // One call to a WaitApp partner route with a given link token.
-async function callWithToken(
+export async function callWithToken(
   token: string,
   path: string,
   init: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown },
@@ -321,15 +405,22 @@ export async function createTicketing(
   if (match.status !== 'open' && match.status !== 'full') throw new ActionError(409, 'This game is not open.');
   if (new Date(match.starts_at) <= (deps.now ?? new Date())) throw new ActionError(409, 'The game has already started.');
 
+  if (!input.activity && match.sport_id) {
+    const { data } = await service.from('sports').select('name').eq('id', match.sport_id).maybeSingle();
+    if (outingType((data as { name?: string } | null)?.name)) throw new ActionError(400, 'Say what people should know before they book.');
+  }
+
   let venueName = match.venue_name;
   if (!venueName && match.venue_id) {
     const { data } = await service.from('venues').select('name').eq('id', match.venue_id).maybeSingle();
     venueName = (data as { name?: string } | null)?.name ?? null;
   }
 
-  const { status, data } = await waitappCall(
+  const { data: before } = await service.from('match_ticketing').select('waitapp_event_id').eq('match_id', match.id).maybeSingle();
+  const { status, data } = await sellerCall(
     service,
     userId,
+    { saleId: match.id, circleId: match.circle_id, alreadyOnSale: !!before },
     '/api/partner/chabuka/events',
     {
       method: 'POST',
@@ -343,6 +434,10 @@ export async function createTicketing(
         ...(match.lat != null ? { lat: match.lat } : {}),
         ...(match.lng != null ? { lng: match.lng } : {}),
         ...(match.capacity != null ? { capacity: match.capacity } : {}),
+        ...(input.activity ? { activity: input.activity } : {}),
+        listed: input.listed !== false && match.visibility === 'public',
+        // An outing's kind is its category on WaitApp; other sport is listed under Sports.
+        ...(input.activity ? {} : { category: 'sports' }),
         tiers: input.tiers,
       },
     },
@@ -776,7 +871,7 @@ export async function refreshTicketing(
   if (!ticketing) throw new ActionError(404, 'This game is not selling tickets.');
   const eventId = (ticketing as { waitapp_event_id: string }).waitapp_event_id;
 
-  const { status, data } = await waitappCall(service, userId, `/api/partner/chabuka/events/${encodeURIComponent(eventId)}`, { method: 'GET' }, deps);
+  const { status, data } = await sellerCall(service, userId, { saleId: matchId, alreadyOnSale: true }, `/api/partner/chabuka/events/${encodeURIComponent(eventId)}`, { method: 'GET' }, deps);
   if (status >= 400) throw new ActionError(502, 'WaitApp could not report on this event.');
 
   const sales = Array.isArray(data.sales) ? (data.sales as Record<string, unknown>[]) : [];

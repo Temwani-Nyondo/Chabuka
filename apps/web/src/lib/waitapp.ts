@@ -67,8 +67,79 @@ export async function unlinkWaitApp(token: string): Promise<void> {
   await call('/api/waitapp/link', 'DELETE', token);
 }
 
-export async function createTicketing(token: string, matchId: string, tiers: TierInput[]): Promise<void> {
-  await call('/api/waitapp/ticketing', 'POST', token, { matchId, tiers });
+export interface TicketAccount {
+  organiserName: string | null;
+  payeeName: string;
+  /** null: WaitApp could not be asked just now. */
+  approved: boolean | null;
+}
+
+export async function getTicketAccount(token: string, kind: 'org' | 'circle', id: string): Promise<TicketAccount | null> {
+  return (await call<{ account: TicketAccount | null }>(`/api/waitapp/organiser/${kind}/${encodeURIComponent(id)}`, 'GET', token)).account;
+}
+
+export async function startTicketAccount(token: string, kind: 'org' | 'circle', id: string, payeeName: string): Promise<string> {
+  return (await call<{ url: string }>('/api/waitapp/organiser', 'POST', token, { kind, id, payeeName })).url;
+}
+
+export async function removeTicketAccount(token: string, kind: 'org' | 'circle', id: string): Promise<void> {
+  await call(`/api/waitapp/organiser/${kind}/${encodeURIComponent(id)}`, 'DELETE', token);
+}
+
+export type OutingType = 'outdoor_adventure' | 'wellness';
+
+export interface OutingInput {
+  type: OutingType;
+  difficulty?: string;
+  distanceKm?: number;
+  meetingPoint?: { name?: string; time?: string; lat?: number; lng?: number };
+  requirements?: { emergencyContact?: boolean; waiver?: boolean };
+  waiverText?: string;
+}
+
+/** WaitApp's own rules for each kind of activity. */
+export interface ActivityRules {
+  waiver: { min: number; max: number };
+  difficulties: { id: string; label: string }[];
+  types: {
+    id: string;
+    label: string;
+    fields: { difficulty: boolean; distance: boolean; meetingPoint: boolean };
+    defaults: { emergencyContact: boolean; waiver: boolean };
+    required: { emergencyContact: boolean; waiver: boolean };
+  }[];
+}
+
+export async function getActivityRules(token: string): Promise<ActivityRules> {
+  return call<ActivityRules>('/api/waitapp/activity-rules', 'GET', token);
+}
+
+export async function createTicketing(token: string, matchId: string, tiers: TierInput[], activity?: OutingInput, listed = true): Promise<void> {
+  await call('/api/waitapp/ticketing', 'POST', token, { matchId, tiers, listed, ...(activity ? { activity } : {}) });
+}
+
+export interface WaitAppEvent {
+  id: string;
+  title: string;
+  organiser: string;
+  startsAt: string;
+  place: string | null;
+  city: string | null;
+  fromPrice: number;
+  currency: string;
+  placesLeft: number | null;
+  url: string;
+}
+
+/** Sport events booked on WaitApp. Quietly empty when it cannot be read. */
+export async function fetchWaitAppEvents(): Promise<WaitAppEvent[]> {
+  try {
+    const res = await fetch(`${API_BASE}/api/public/waitapp-calendar`);
+    if (!res.ok) return [];
+    return ((await res.json()) as { events?: WaitAppEvent[] }).events ?? [];
+  } catch {
+    return [];
+  }
 }
 
 export async function refreshTicketing(token: string, matchId: string): Promise<void> {

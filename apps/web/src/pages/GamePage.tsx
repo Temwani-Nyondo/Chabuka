@@ -523,7 +523,14 @@ export default function GamePage() {
               </Card>
             ) : null}
             {venue?.waitapp_restaurant_id ? <GameVenueBooking matchId={match.id} venueId={venue.id} startsAt={match.starts_at} /> : null}
-            {match.kind === 'players' && !over ? <TicketingPanel matchId={match.id} ticketing={ticketing} onChanged={() => void reload()} /> : null}
+            {match.kind === 'players' && !over ? <TicketingPanel
+                matchId={match.id}
+                ticketing={ticketing}
+                sport={sport?.name}
+                circleId={match.circle_id}
+                place={{ name: venue?.name ?? match.venue_name ?? match.area, lat: match.lat ?? venue?.lat, lng: match.lng ?? venue?.lng }}
+                onChanged={() => void reload()}
+              /> : null}
           </Section>
         ) : null}
         {token ? <GameHistory token={token} kind="match" id={match.id} /> : null}

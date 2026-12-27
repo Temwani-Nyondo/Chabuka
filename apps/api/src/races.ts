@@ -46,7 +46,7 @@ import { notes } from './notes.js';
 import type { Told } from './notes.js';
 import { ActionError, notifyUsers } from './actions.js';
 import { detailColumns } from './competitions.js';
-import { waitappCall } from './waitapp.js';
+import { sellerCall } from './sellers.js';
 import { eventNewsToCircle } from './social.js';
 import { checkSnapCaps, followRoads, planSnap, recordSnapUse } from './googleRoutes.js';
 
@@ -60,6 +60,7 @@ type Deps = { fetch?: typeof fetch; now?: Date };
 
 interface RaceRow {
   id: string;
+  org_id?: string | null;
   organiser_id: string;
   name: string;
   kind: string;
@@ -398,9 +399,10 @@ export async function openRaceEntries(svc: SupabaseClient, userId: string, raw: 
   if (race.visibility === 'private') throw new ActionError(409, 'Publish the race before putting entries on sale.');
   if (race.waitapp_event_id) return { state: 'open', checkoutUrl: race.waitapp_checkout_url };
   const first = [...distances].sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0]!;
-  const { status, data } = await waitappCall(
+  const { status, data } = await sellerCall(
     svc,
     userId,
+    { saleId: race.id, orgId: race.org_id, circleId: race.circle_id },
     '/api/partner/chabuka/events',
     {
       method: 'POST',

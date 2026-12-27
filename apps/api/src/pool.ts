@@ -37,7 +37,7 @@ import { ENTRY_TRIES, cancelEntry, entriesRefunded, entryPaid, saveEntry } from 
 import type { Check, Json, LifecycleEvent, Write } from './lifecycle.js';
 import { isMinor } from './guardians.js';
 import { refundStake, settleStake } from './stakes.js';
-import { waitappCall } from './waitapp.js';
+import { sellerCall } from './sellers.js';
 
 // Competitive pool (phase 3). Tournaments are competitions with kind 'pool': individual entries (a doubles entry names
 // its partner), held 30 minutes while a paid entry is checked out on WaitApp (ref "pool:<entryId>"), then a draw by the
@@ -50,6 +50,8 @@ type Deps = { now?: Date; fetch?: typeof fetch };
 
 interface PoolRow {
   id: string;
+  org_id?: string | null;
+  circle_id?: string | null;
   organiser_id: string;
   name: string;
   kind: string;
@@ -198,9 +200,10 @@ export async function openPoolEntries(svc: SupabaseClient, userId: string, raw: 
   if (s.entryFee <= 0) return { state: 'free', checkoutUrl: null };
   if (g.waitapp_event_id) return { state: 'open', checkoutUrl: g.waitapp_checkout_url };
   await requireOnlinePayments(svc, userId);
-  const { status, data } = await waitappCall(
+  const { status, data } = await sellerCall(
     svc,
     userId,
+    { saleId: g.id, orgId: g.org_id, circleId: g.circle_id },
     '/api/partner/chabuka/events',
     {
       method: 'POST',

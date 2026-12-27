@@ -133,7 +133,14 @@ export default function MatchCard({ listing, busy, onJoin, onWithdraw, highlight
         <GameVenueBooking matchId={match.id} venueId={venue.id} startsAt={match.starts_at} />
       ) : null}
       {isOrganiser && match.kind === 'players' ? (
-        <TicketingPanel matchId={match.id} ticketing={ticketing} onChanged={() => onTicketingChanged?.()} />
+        <TicketingPanel
+          matchId={match.id}
+          ticketing={ticketing}
+          sport={sport?.name}
+          circleId={match.circle_id}
+          place={{ name: venue?.name ?? match.venue_name ?? match.area, lat: destLat, lng: destLng }}
+          onChanged={() => onTicketingChanged?.()}
+        />
       ) : null}
       <div className="actions-row">
           <button

@@ -24,7 +24,7 @@ import { ActionError } from './actions.js';
 import { detailColumns } from './competitions.js';
 import { getCourse, roundsFromGolfDay } from './golf.js';
 import type { CourseView } from './golf.js';
-import { waitappCall } from './waitapp.js';
+import { sellerCall } from './sellers.js';
 
 // Golf days (G3) and their scoring (G4). Modelled on races (races.ts): a competition row with kind 'golf_day', individual
 // entries held for 30 minutes while a paid entry is checked out on WaitApp (ref "golf:<entryId>"), flights of up to four,
@@ -50,6 +50,7 @@ interface GolfDayRow {
   description: string | null;
   banner_url: string | null;
   circle_id?: string | null;
+  org_id?: string | null;
   golf_settings: GolfDaySettings | null;
   golf_results_published_at: string | null;
   waitapp_event_id: string | null;
@@ -178,9 +179,10 @@ export async function openGolfEntries(svc: SupabaseClient, userId: string, raw: 
   const s = g.golf_settings;
   if (s.entryFee <= 0) return { state: 'free', checkoutUrl: null };
   if (g.waitapp_event_id) return { state: 'open', checkoutUrl: g.waitapp_checkout_url };
-  const { status, data } = await waitappCall(
+  const { status, data } = await sellerCall(
     svc,
     userId,
+    { saleId: g.id, orgId: g.org_id, circleId: g.circle_id },
     '/api/partner/chabuka/events',
     {
       method: 'POST',

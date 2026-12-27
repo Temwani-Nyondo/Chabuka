@@ -7,6 +7,7 @@ import { API_BASE } from '../lib/api';
 import { Badge, ButtonLink, Button, Card, Crest, EmptyState, Section, Segmented, Wordmark, PageSkeleton } from '../components/ui';
 import { FundraisingProgress } from '../components/Fundraising';
 import { SponsorThisEvent } from '../components/Sponsorship';
+import { sportLabel } from '../components/GameCard';
 import type { FundraisingSummary } from '../components/Fundraising';
 import { myZone } from '../lib/place';
 
@@ -36,6 +37,8 @@ interface PublicEvent {
   fixtures: Fx[];
   tables: { label: string | null; rows: Row[] }[];
   knockout: { name: string; fixtures: Fx[] }[] | null;
+  /** A race only. */
+  distances?: { name: string; km: number; startsAt: string | null; price: number; currency: string }[];
 }
 
 const STATUS: Record<string, { label: string; tone: 'brand' | 'live' | 'muted' | 'neutral' }> = {
@@ -106,8 +109,11 @@ export default function PublicEventPage() {
   const profile = standingsProfile(event.sport);
   const status = STATUS[event.status] ?? STATUS['registration']!;
   const url = `${window.location.origin}/e/${event.id}`;
+  const race = event.kind === 'race';
+  const inApp = race ? `/races/${event.id}` : `/competitions/${event.id}`;
+  const lead = race ? 'Distances and entry' : 'Fixtures and live results';
   const share = async () => {
-    const text = `${event.name}${cause?.name ? `, playing for ${cause.name}` : ''}. Fixtures and live results:`;
+    const text = `${event.name}${cause?.name ? `, ${race ? 'running' : 'playing'} for ${cause.name}` : ''}. ${lead}:`;
     try {
       if (navigator.share) {
         await navigator.share({ title: event.name, text, url });
@@ -120,7 +126,7 @@ export default function PublicEventPage() {
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
   };
-  const whatsapp = `https://wa.me/?text=${encodeURIComponent(`${event.name}: fixtures and live results ${url}`)}`;
+  const whatsapp = `https://wa.me/?text=${encodeURIComponent(`${event.name}: ${lead.toLowerCase()} ${url}`)}`;
 
   const byDay = new Map<string, Fx[]>();
   for (const f of [...fixtures].sort((a, b) => (a.startsAt ?? '9').localeCompare(b.startsAt ?? '9') || (a.round ?? 0) - (b.round ?? 0))) {
@@ -139,7 +145,7 @@ export default function PublicEventPage() {
     <div className="mx-auto flex max-w-2xl flex-col gap-4 px-4 pb-20 pt-4">
       <header className="flex items-center justify-between">
         <Link to="/" aria-label="Chabuka home"><Wordmark size={24} /></Link>
-        <ButtonLink to={`/competitions/${event.id}`} size="sm" variant="ghost">Open in the app</ButtonLink>
+        <ButtonLink to={inApp} size="sm" variant="ghost">Open in the app</ButtonLink>
       </header>
 
       {event.bannerUrl ? <img src={event.bannerUrl} alt="" className="aspect-[2/1] w-full rounded-2xl object-cover" /> : null}
@@ -147,8 +153,8 @@ export default function PublicEventPage() {
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={status.tone}>{status.label}</Badge>
-          {event.sport ? <Badge>{event.sport}</Badge> : null}
-          <Badge tone="muted">{formatLabel(event.format)}</Badge>
+          {event.sport ? <Badge>{sportLabel(event.sport)}</Badge> : null}
+          {race ? null : <Badge tone="muted">{formatLabel(event.format)}</Badge>}
         </div>
         <h1 className="text-[26px] font-extrabold leading-tight">{event.name}</h1>
         {host.name ? (
@@ -173,7 +179,7 @@ export default function PublicEventPage() {
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" icon={<Share2 size={16} />} onClick={() => void share()}>{copied ? 'Link copied' : 'Share'}</Button>
         <ButtonLink href={whatsapp} variant="secondary">WhatsApp</ButtonLink>
-        {event.status === 'registration' ? <ButtonLink to={`/competitions/${event.id}/register`} variant="secondary" icon={<Trophy size={16} />}>Enter a team</ButtonLink> : null}
+        {event.status === 'registration' && !race ? <ButtonLink to={`/competitions/${event.id}/register`} variant="secondary" icon={<Trophy size={16} />}>Enter a team</ButtonLink> : null}
       </div>
 
       {cause ? (
@@ -213,9 +219,30 @@ export default function PublicEventPage() {
       {event.description ? <p className="whitespace-pre-line text-[14px]">{event.description}</p> : null}
       {event.entryFeeNote && event.status === 'registration' ? <p className="text-[13px] text-muted">Entry: {event.entryFeeNote}</p> : null}
 
-      {tabs.length > 1 ? <Segmented label="Event sections" options={tabs} value={tab} onChange={setTab} /> : null}
+      {tabs.length > 1 && !race ? <Segmented label="Event sections" options={tabs} value={tab} onChange={setTab} /> : null}
 
-      {tab === 'fixtures' ? (
+      {race ? (
+        <Section title="Distances">
+          <div className="flex flex-col divide-y divide-line">
+            {(data.distances ?? []).map((d) => (
+              <div key={d.name} className="flex items-center justify-between gap-3 py-2.5 text-[14px]">
+                <span>
+                  <strong className="block">{d.name}</strong>
+                  <span className="text-muted">{[`${d.km} km`, d.startsAt ? `${day(d.startsAt)}, ${time(d.startsAt)}` : null].filter(Boolean).join(' · ')}</span>
+                </span>
+                <strong>{d.price > 0 ? `${d.currency} ${d.price.toLocaleString('en-GB')}` : 'Free'}</strong>
+              </div>
+            ))}
+          </div>
+          {event.status === 'registration' ? (
+            <ButtonLink to={`/races/${event.id}/enter`} variant="primary" icon={<Trophy size={16} />}>
+              Enter the race
+            </ButtonLink>
+          ) : null}
+        </Section>
+      ) : null}
+
+      {tab === 'fixtures' && !race ? (
         fixtures.length === 0 ? (
           <EmptyState title="No fixtures yet" body={event.status === 'registration' ? 'Fixtures appear here once entries close and the draw is made.' : 'Check back soon.'} />
         ) : (
@@ -264,7 +291,7 @@ export default function PublicEventPage() {
           ))
         : null}
 
-      {tab === 'news'
+      {tab === 'news' || race
         ? updates.map((u, i) => (
             <Card key={i} className="p-4">
               <p className="text-[12px] text-muted">{day(u.at)}</p>

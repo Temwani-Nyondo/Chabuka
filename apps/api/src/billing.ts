@@ -5,7 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError, notifyUsers } from './actions.js';
 import { requireStaff } from './orgs.js';
-import { waitappCall } from './waitapp.js';
+import { sellerCall } from './sellers.js';
 
 // Billing for organisers (phase 5): a season's registration fee (paid by each school or club) and a competition's team
 // entry fee, both sold on WaitApp like race, golf and pool entries. The organiser opens payments once (a WaitApp event
@@ -58,14 +58,17 @@ export async function putOnSale(
     listed?: boolean;
     category?: string;
     subcategory?: string;
+    /** Whose account: the club's or circle's when it has one (sellers.ts). */
+    seller?: { orgId?: string | null; circleId?: string | null; alreadyOnSale?: boolean };
   },
   deps: Deps,
 ): Promise<{ eventId: string; checkoutUrl: string; currency: string | null; status: string | null; tiers?: { id: string; name: string }[] }> {
   await requireOnlinePayments(svc, userId);
   const tiers = body.tiers ?? [{ name: body.tier ?? 'Ticket', price: body.price ?? 0, capacity: 2000 }];
-  const { status, data } = await waitappCall(
+  const { status, data } = await sellerCall(
     svc,
     userId,
+    { saleId: body.id, ...body.seller },
     '/api/partner/chabuka/events',
     {
       method: 'POST',
@@ -107,7 +110,7 @@ export async function openSeasonPayments(svc: SupabaseClient, userId: string, ra
   const fee = Number(s.registration_fee);
   if (fee <= 0) throw new ActionError(409, 'This season is free to take part in. Set a registration fee first.');
   if (!s.waitapp_event_id) {
-    const sale = await putOnSale(svc, userId, { id: s.id, kind: 'season', title: `${s.name}: season registration`, date: saleDate(s.starts_on, deps.now ?? new Date(), (await placeOf(svc, 'organisations', s.org_id)).zone), tier: 'Season registration', price: fee }, deps);
+    const sale = await putOnSale(svc, userId, { id: s.id, kind: 'season', title: `${s.name}: season registration`, date: saleDate(s.starts_on, deps.now ?? new Date(), (await placeOf(svc, 'organisations', s.org_id)).zone), tier: 'Season registration', price: fee, seller: { orgId: s.org_id } }, deps);
     await svc.from('seasons').update({ waitapp_event_id: sale.eventId, waitapp_checkout_url: sale.checkoutUrl, fee_currency: sale.currency }).eq('id', s.id);
   }
   // Everyone already registered now owes the fee.
@@ -133,10 +136,10 @@ export async function seasonPayLink(svc: SupabaseClient, userId: string, raw: un
 
 // --- team entry fees ----------------------------------------------------------------------------------------------
 async function competitionForFee(svc: SupabaseClient, competitionId: string) {
-  const { data } = await svc.from('competitions').select('id,name,kind,organiser_id,season_id,org_id,league_id,starts_on,area,team_entry_fee,waitapp_event_id,waitapp_checkout_url').eq('id', competitionId).maybeSingle();
+  const { data } = await svc.from('competitions').select('id,name,kind,organiser_id,season_id,org_id,circle_id,league_id,starts_on,area,team_entry_fee,waitapp_event_id,waitapp_checkout_url').eq('id', competitionId).maybeSingle();
   const c = data as {
     id: string; name: string; kind: string; organiser_id: string; season_id: string | null; starts_on: string; area: string | null;
-    team_entry_fee: number | string; waitapp_event_id: string | null; waitapp_checkout_url: string | null;
+    team_entry_fee: number | string; circle_id: string | null; org_id: string | null; waitapp_event_id: string | null; waitapp_checkout_url: string | null;
   } | null;
   if (!c) throw new ActionError(404, 'Competition not found.');
   if (c.kind !== 'tournament' && c.kind !== 'league') throw new ActionError(409, 'Team entry fees are for team tournaments and leagues.');
@@ -175,7 +178,7 @@ export async function openTeamEntryPayments(svc: SupabaseClient, userId: string,
   const fee = Number(c.team_entry_fee);
   if (fee <= 0) throw new ActionError(409, 'Set a team entry fee first.');
   if (!c.waitapp_event_id) {
-    const sale = await putOnSale(svc, userId, { id: c.id, kind: 'team_entry', title: `${c.name}: team entry`, date: saleDate(c.starts_on, deps.now ?? new Date(), (await placeOf(svc, 'competitions', c.id)).zone), tier: 'Team entry', price: fee, city: c.area }, deps);
+    const sale = await putOnSale(svc, userId, { id: c.id, kind: 'team_entry', title: `${c.name}: team entry`, date: saleDate(c.starts_on, deps.now ?? new Date(), (await placeOf(svc, 'competitions', c.id)).zone), tier: 'Team entry', price: fee, city: c.area, seller: { orgId: c.org_id, circleId: c.circle_id } }, deps);
     await svc.from('competitions').update({ waitapp_event_id: sale.eventId, waitapp_checkout_url: sale.checkoutUrl, fee_currency: sale.currency }).eq('id', c.id);
   }
   await svc.from('competition_entries').update({ fee_status: 'due' }).eq('competition_id', c.id).eq('fee_status', 'none').in('status', ['pending', 'approved']);

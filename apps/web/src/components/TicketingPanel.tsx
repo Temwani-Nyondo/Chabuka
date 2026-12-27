@@ -1,19 +1,29 @@
 import { useEffect, useState } from 'react';
+import { activityNoun, outingType } from '@chabuka/shared';
+import OutingFields, { emptyOuting, outingInput } from './OutingFields';
 import { useAuth } from '../auth/AuthContext';
 import {
   createTicketing,
+  getActivityRules,
+  getTicketAccount,
   getWaitAppLink,
   priceLabel,
   refreshTicketing,
   rememberTicketingReturn,
   startWaitAppLink,
 } from '../lib/waitapp';
-import type { MatchTicketing, TierInput, WaitAppLink } from '../lib/waitapp';
+import type { ActivityRules, MatchTicketing, OutingInput, TierInput, WaitAppLink } from '../lib/waitapp';
 
 interface Props {
   matchId: string;
   ticketing: MatchTicketing | null;
   onChanged: () => void;
+  /** The sport's name: a run, ride, walk or hike asks more of the people who book it. */
+  sport: string | null | undefined;
+  /** The circle the game belongs to: its own WaitApp account is used when it has one. */
+  circleId?: string | null;
+  /** Where the game is, as the starting meeting point. */
+  place?: { name?: string | null; lat?: number | null; lng?: number | null };
 }
 
 const STATUS_TEXT: Record<MatchTicketing['status'], string> = {
@@ -32,7 +42,9 @@ interface TierRow {
 // Organiser-only: turn a game into a ticketed event on WaitApp, or check how
 // sales are going. WaitApp sells, issues and scans the tickets and pays the
 // organiser out; this panel never handles money.
-export default function TicketingPanel({ matchId, ticketing, onChanged }: Props) {
+export default function TicketingPanel({ matchId, ticketing, onChanged, sport, place, circleId }: Props) {
+  const startsAs = outingType(sport);
+  const noun = activityNoun(sport);
   const { session } = useAuth();
   const token = session?.access_token ?? '';
   const [open, setOpen] = useState(false);
@@ -40,16 +52,29 @@ export default function TicketingPanel({ matchId, ticketing, onChanged }: Props)
   const [tiers, setTiers] = useState<TierRow[]>([{ name: 'General', price: '', capacity: '' }]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [listed, setListed] = useState(true);
+  const [rules, setRules] = useState<ActivityRules | null>(null);
+  const [outing, setOuting] = useState(() => emptyOuting(startsAs ?? 'wellness', place?.name ?? ''));
+
+  useEffect(() => {
+    if (!open || !token || !startsAs || rules) return;
+    getActivityRules(token)
+      .then(setRules)
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the form.'));
+  }, [open, token, startsAs, rules]);
 
   useEffect(() => {
     if (!open || !token || link !== undefined) return;
-    getWaitAppLink(token)
+    // Only the circle's admins can read its account; anyone else sells into their own.
+    const circles = circleId ? getTicketAccount(token, 'circle', circleId).catch(() => null) : Promise.resolve(null);
+    circles
+      .then((own) => (own ? { restaurantId: '', organiserName: own.organiserName, currency: null } : getWaitAppLink(token)))
       .then(setLink)
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : 'Could not check your WaitApp link.');
         setLink(null);
       });
-  }, [open, token, link]);
+  }, [open, token, link, circleId]);
 
   const connect = async () => {
     setBusy(true);
@@ -83,9 +108,22 @@ export default function TicketingPanel({ matchId, ticketing, onChanged }: Props)
       }
       parsed.push({ name: t.name.trim(), price, ...(capacity ? { capacity } : {}) });
     }
+    let activity: OutingInput | undefined;
+    if (startsAs) {
+      if (!rules) {
+        setError('The form is still loading. Try again in a moment.');
+        return;
+      }
+      const checked = outingInput(rules, outing, { lat: place?.lat, lng: place?.lng });
+      if (!checked.ok) {
+        setError(checked.error);
+        return;
+      }
+      activity = checked.input;
+    }
     setBusy(true);
     try {
-      await createTicketing(token, matchId, parsed);
+      await createTicketing(token, matchId, parsed, activity, listed);
       setOpen(false);
       onChanged();
     } catch (err) {
@@ -108,7 +146,8 @@ export default function TicketingPanel({ matchId, ticketing, onChanged }: Props)
     }
   };
 
-  if (ticketing) {
+  // Saved while the account was waiting for approval: it can be sent again.
+  if (ticketing && !(open && ticketing.status === 'draft')) {
     return (
       <div className="ticketing-panel">
         <p className="muted">
@@ -116,6 +155,11 @@ export default function TicketingPanel({ matchId, ticketing, onChanged }: Props)
           {ticketing.checked_in_count} checked in &middot; {ticketing.refunded_count} refunded
         </p>
         <p className="hint">{STATUS_TEXT[ticketing.status]}</p>
+        {ticketing.status === 'draft' && !open ? (
+          <button className="btn" type="button" onClick={() => setOpen(true)}>
+            Send it to WaitApp again
+          </button>
+        ) : null}
         {error ? <p className="error">{error}</p> : null}
         <div className="actions-row">
           <button className="btn" type="button" disabled={busy} onClick={() => void refresh()}>
@@ -152,7 +196,7 @@ export default function TicketingPanel({ matchId, ticketing, onChanged }: Props)
       {link ? (
         <>
           <p className="hint">
-            Linked to {link.organiserName || 'your WaitApp account'}. Prices are in {link.currency ?? 'your account currency'}.
+            Linked to {link.organiserName || 'your WaitApp account'}. Prices are in {link.currency ?? 'the account currency'}.
           </p>
           {tiers.map((t, i) => (
             <div className="tier-row" key={i}>
@@ -193,7 +237,23 @@ export default function TicketingPanel({ matchId, ticketing, onChanged }: Props)
               </button>
             ) : null}
           </div>
-          <p className="hint">WaitApp reviews paid events before they go on sale. Joining the game becomes ticket-only.</p>
+          {startsAs ? (
+            rules ? (
+              <>
+                <p className="hint">What people should know before they book.</p>
+                <OutingFields rules={rules} value={outing} onChange={setOuting} />
+              </>
+            ) : (
+              <p className="loading">Loading the form...</p>
+            )
+          ) : null}
+          <label className="field field-check">
+            <input type="checkbox" checked={listed} onChange={(e) => setListed(e.target.checked)} />
+            Also show on WaitApp, where people look for things to do
+          </label>
+          <p className="hint">
+            WaitApp reviews paid events before they go on sale. Joining the {noun} becomes ticket-only.
+          </p>
         </>
       ) : null}
       {error ? <p className="error">{error}</p> : null}

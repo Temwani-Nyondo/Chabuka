@@ -57,10 +57,19 @@ describe('public event page', () => {
     expect(r.fixtures[0]).not.toHaveProperty('reportedBy');
   });
 
+  it('shows a published race with its distances and no runners, and hides an unpublished one', async () => {
+    const w = world();
+    w.t['race_distances'] = new Map([[id(71), { id: id(71), competition_id: RACE, name: '10K', distance_km: '10.000', starts_at: '2027-03-14T06:00:00Z', price: '150.00', currency: 'ZMW', sort: 0 }]]);
+    const r = await getPublicEvent(w.svc, RACE);
+    expect(r.distances).toEqual([{ name: '10K', km: 10, startsAt: '2027-03-14T06:00:00Z', price: 150, currency: 'ZMW' }]);
+    expect(r.tables).toEqual([]);
+    w.t['competitions']!.get(RACE)!['visibility'] = 'private';
+    await expect(getPublicEvent(w.svc, RACE)).rejects.toThrow(/not public/);
+  });
+
   it('refuses private events and kinds that have their own pages', async () => {
     const w = world();
     await expect(getPublicEvent(w.svc, PRIVATE)).rejects.toThrow(/not public/);
-    await expect(getPublicEvent(w.svc, RACE)).rejects.toThrow(/not public/);
     await expect(getPublicEvent(w.svc, id(99))).rejects.toThrow(/not public/);
   });
 });

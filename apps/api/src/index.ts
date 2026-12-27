@@ -52,7 +52,8 @@ import {
 } from './venues.js';
 import { adminAddVenueSchema, reviewClaimSchema, reviewVenueSchema } from '@chabuka/shared';
 import {
-  buildConnectUrl,
+  activityRules,
+  waitappCalendar,
   claimTickets,
   completeLink,
   createTicketing,
@@ -63,6 +64,7 @@ import {
   ticketingInputSchema,
   verifyWebhookSignature,
 } from './waitapp.js';
+import { completeOrganiserConnect, entityAccount, isOrganiserState, organiserStartSchema, removeEntityAccount, startOrganiserConnect } from './sellers.js';
 import { buildIcs, formatEventLocation, googleCalendarUrl, matchSchema } from '@chabuka/shared';
 import { loadServerEnv } from './env.js';
 import { readLanding } from './landing.js';
@@ -384,6 +386,17 @@ guestRoute('/api/public/guest-bookings', 'guest booking', (m, req) => m.startGue
 guestRoute('/api/public/guest-bookings/:token', 'guest booking view', (m, req) => m.guestView(createServiceClient(), String(req.params['token'])), 'get');
 guestRoute('/api/public/guest-bookings/:token/send', 'guest booking send', (m, req) => m.sendGuestBooking(createServiceClient(), String(req.params['token'])));
 guestRoute('/api/public/guest-bookings/:token/cancel', 'guest booking cancel', (m, req) => m.cancelGuestBooking(createServiceClient(), String(req.params['token'])));
+
+// WaitApp's coming sport events, shown beside Chabuka's games. Public on WaitApp already.
+app.get('/api/public/waitapp-calendar', async (_req, res) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=60');
+    res.json({ events: await waitappCalendar() });
+  } catch (err) {
+    console.error('waitapp calendar failed:', err);
+    res.json({ events: [] });
+  }
+});
 
 // Public, read-only: upcoming open games and approved venues for the landing page.
 app.get('/api/public/landing', async (_req, res) => {
@@ -2150,7 +2163,11 @@ app.post('/api/waitapp/connect-url', async (req, res) => {
   const userId = await authedUserId(req, res);
   if (!userId) return;
   try {
-    res.json({ url: buildConnectUrl(userId) });
+    // Sets up or connects the person's own organiser account, named as the one who is paid.
+    const svc = createServiceClient();
+    const { data } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
+    const name = ((data as { name?: string | null } | null)?.name ?? '').trim();
+    res.json(await startOrganiserConnect(svc, userId, { kind: 'person', payeeName: name.length >= 2 ? name.slice(0, 80) : 'Account holder' }));
   } catch (err) {
     sendError(res, err, 'waitapp connect-url');
   }
@@ -2165,7 +2182,9 @@ app.post('/api/waitapp/link', async (req, res) => {
     return;
   }
   try {
-    res.json({ link: await completeLink(createServiceClient(), userId, parsed.data.code, parsed.data.state) });
+    const { code, state } = parsed.data;
+    const svc = createServiceClient();
+    res.json({ link: await (isOrganiserState(state) ? completeOrganiserConnect(svc, userId, code, state) : completeLink(svc, userId, code, state)) });
   } catch (err) {
     sendError(res, err, 'waitapp link');
   }
@@ -2179,6 +2198,64 @@ app.delete('/api/waitapp/link', async (req, res) => {
     res.json({ ok: true });
   } catch (err) {
     sendError(res, err, 'waitapp unlink');
+  }
+});
+
+const entityParams = z.object({ kind: z.enum(['org', 'circle']), id: z.string().uuid() });
+
+app.post('/api/waitapp/organiser', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  const parsed = organiserStartSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Name the adult who is paid.' });
+    return;
+  }
+  try {
+    res.json(await startOrganiserConnect(createServiceClient(), userId, parsed.data));
+  } catch (err) {
+    sendError(res, err, 'waitapp organiser start');
+  }
+});
+
+app.get('/api/waitapp/organiser/:kind/:id', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  const parsed = entityParams.safeParse(req.params);
+  if (!parsed.success) {
+    res.status(404).json({ error: 'Not found.' });
+    return;
+  }
+  try {
+    res.json({ account: await entityAccount(createServiceClient(), userId, parsed.data.kind, parsed.data.id) });
+  } catch (err) {
+    sendError(res, err, 'waitapp organiser read');
+  }
+});
+
+app.delete('/api/waitapp/organiser/:kind/:id', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  const parsed = entityParams.safeParse(req.params);
+  if (!parsed.success) {
+    res.status(404).json({ error: 'Not found.' });
+    return;
+  }
+  try {
+    await removeEntityAccount(createServiceClient(), userId, parsed.data.kind, parsed.data.id);
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'waitapp organiser unlink');
+  }
+});
+
+app.get('/api/waitapp/activity-rules', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.json(await activityRules());
+  } catch (err) {
+    sendError(res, err, 'waitapp activity rules');
   }
 });
 

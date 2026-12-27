@@ -12,7 +12,7 @@ import { putOnSale, requireCompetitionAdmin, saleDate } from './billing.js';
 // against an invoice). Once paid, the sponsor's logo goes up in the tier bought. Contacts stay with the organiser.
 
 type Deps = { now?: Date; fetch?: typeof fetch };
-type Comp = { id: string; name: string; kind: string; status: string; organiser_id: string; season_id: string | null; org_id: string | null; starts_on: string | null; area: string | null; location: string | null; banner_url: string | null; visibility: string | null; sponsor_sale_id: string | null; sponsor_checkout_url: string | null; sponsor_event_id: string | null };
+type Comp = { id: string; name: string; kind: string; status: string; organiser_id: string; season_id: string | null; org_id: string | null; circle_id?: string | null; starts_on: string | null; area: string | null; location: string | null; banner_url: string | null; visibility: string | null; sponsor_sale_id: string | null; sponsor_checkout_url: string | null; sponsor_event_id: string | null };
 type Pkg = { id: string; competition_id: string; tier: string; name: string; price: number | string; benefits: string | null; slots: number; waitapp_tier_id: string | null; sort: number; active: boolean };
 
 export const sponsorRef = (orderId: string) => `sponsor:${orderId}`;
@@ -20,7 +20,7 @@ export const sponsorRef = (orderId: string) => `sponsor:${orderId}`;
 async function loadComp(svc: SupabaseClient, id: string): Promise<Comp> {
   const { data } = await svc
     .from('competitions')
-    .select('id,name,kind,status,organiser_id,season_id,org_id,league_id,starts_on,area,location,banner_url,visibility,sponsor_sale_id,sponsor_checkout_url,sponsor_event_id')
+    .select('id,name,kind,status,organiser_id,season_id,org_id,circle_id,league_id,starts_on,area,location,banner_url,visibility,sponsor_sale_id,sponsor_checkout_url,sponsor_event_id')
     .eq('id', id)
     .maybeSingle();
   if (!data) throw new ActionError(404, 'Competition not found.');
@@ -89,6 +89,7 @@ export async function openSponsorSales(svc: SupabaseClient, userId: string, raw:
     {
       id: saleId,
       kind: 'sponsor',
+      seller: { orgId: c.org_id, circleId: c.circle_id, alreadyOnSale: !!c.sponsor_sale_id },
       title: `${c.name}: sponsorship`,
       date: saleDate(c.starts_on, deps.now ?? new Date()),
       tiers: pkgs.map((p) => ({ name: p.name.slice(0, 60), price: Number(p.price), capacity: p.slots })),

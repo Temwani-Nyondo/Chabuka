@@ -26,6 +26,7 @@ import type { CircleListing } from '../lib/circles';
 import { useMatchActions } from '../lib/useMatchActions';
 import { fetchForYouProfile, pickForYou } from '../lib/forYou';
 import { fetchGamesForYou } from '../lib/records';
+import WaitAppEvents from '../components/WaitAppEvents';
 import type { ForYouProfile } from '../lib/forYou';
 
 type Tab = 'games' | 'teams' | 'competitions' | 'venues' | 'circles';
@@ -306,6 +307,10 @@ export default function ExplorePage() {
               ))}
             </div>
           )}
+          {/* WaitApp's events have no Chabuka sport, so they show when no one sport is picked. */}
+          {view === 'list' && sport === 'all' ? (
+            <WaitAppEvents show={(e) => inWindow(e.startsAt, when) && matches([e.title, e.city, e.place, e.organiser], q)} />
+          ) : null}
         </>
       ) : null}
 

@@ -7,17 +7,18 @@ import { publicPackages } from './sponsorship.js';
 
 // Public event pages (Chabuka for Organisations, phase 0). Anyone with the link can follow a public tournament or league
 // without signing in: the event, its cause and sponsors, fixtures, results, tables and the bracket. Only team names are
-// shown, never players, contacts, entry answers or anything about children. Private events, and kinds that have their own
-// pages (races, golf days, pool), are not served here.
+// shown, never players, contacts, entry answers or anything about children. A published race has a page too (its
+// distances and sponsor packages, never its runners). Private events, golf days and pool are not served here.
 
 type Row = Record<string, unknown>;
-const PUBLIC_KINDS = new Set(['tournament', 'league']);
+const PUBLIC_KINDS = new Set(['tournament', 'league', 'race']);
 const s = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
 const n = (v: unknown): number | null => (typeof v === 'number' ? v : v == null ? null : Number(v));
 
 async function loadPublic(svc: SupabaseClient, id: string): Promise<Row> {
   const { data } = await svc.from('competitions').select('*').eq('id', id).maybeSingle();
   const c = data as Row | null;
+  // A race is private until its organiser publishes it.
   if (!c || c['visibility'] === 'private' || !PUBLIC_KINDS.has(String(c['kind']))) throw new ActionError(404, 'This event is not public.');
   return c;
 }
@@ -77,6 +78,9 @@ export async function getPublicEvent(svc: SupabaseClient, id: string) {
       }))
     : null;
   const venue = venueRes.data as { name: string; area: string | null } | null;
+  const isRace = c['kind'] === 'race';
+  const distanceRows = isRace ? ((await svc.from('race_distances').select('name,distance_km,starts_at,price,currency,sort').eq('competition_id', id).order('sort')).data ?? []) : [];
+  const distances = (distanceRows as Row[]).map((d) => ({ name: String(d['name']), km: Number(d['distance_km']), startsAt: s(d['starts_at']), price: Number(d['price'] ?? 0), currency: String(d['currency'] ?? 'ZMW') }));
   // Hosted by an approved organisation: link to its public page.
   let hostOrgId: string | null = null;
   if (typeof c['org_id'] === 'string') {
@@ -122,8 +126,9 @@ export async function getPublicEvent(svc: SupabaseClient, id: string) {
     updates: ((annRes.data ?? []) as { type: string; text: string; created_at: string }[]).map((a) => ({ type: a.type, text: a.text, at: a.created_at })),
     teams,
     fixtures: scored.filter((f) => f.stage !== 'knockout'),
-    tables,
+    tables: isRace ? [] : tables,
     knockout,
+    distances,
   };
 }
 
@@ -168,7 +173,7 @@ export async function eventPageHtml(svc: SupabaseClient, id: string, fetcher: ty
     const where = s(c['location']) ?? s(c['area']) ?? '';
     const cause = s(c['cause_name']);
     const lead = [when, where].filter(Boolean).join(' · ');
-    const description = [cause ? `Playing for ${cause}.` : null, lead ? `${lead}.` : null, 'Fixtures, live results and standings on Chabuka.'].filter(Boolean).join(' ');
+    const description = [cause ? `Playing for ${cause}.` : null, lead ? `${lead}.` : null, c['kind'] === 'race' ? 'Distances and entry on Chabuka.' : 'Fixtures, live results and standings on Chabuka.'].filter(Boolean).join(' ');
     return withEventMeta(html, { title: `${String(c['name'])} | Chabuka`, description, image: s(c['banner_url']), url: `${APP_URL()}/e/${id}` });
   } catch {
     return html;

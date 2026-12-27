@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import TicketAccountCard from '../components/TicketAccountCard';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Bell, BellOff, BellRing, CalendarDays, ChevronLeft, ImagePlus, Megaphone, MessageCircle, Pin, Settings2, Trash2, Trophy, UserPlus, Users, Vote, X } from 'lucide-react';
@@ -576,6 +577,7 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
         </Card>
         {error ? <ErrorNote>{error}</ErrorNote> : null}
         <BannedMembers circleId={c.id} token={token} refreshKey={bannedKey} />
+        {isAdmin && token ? <TicketAccountCard token={token} kind="circle" id={c.id} name={c.name} /> : null}
         {isAdmin ? <CircleAdminExtras circleId={c.id} circleName={c.name} owner={owner} archived={!!view.archived} whatsappUrl={view.whatsappUrl ?? null} token={token} onChanged={onChanged} /> : null}
       </div>
     </Sheet>

@@ -1,5 +1,6 @@
 import { useDataChanged } from '../lib/dataChanged';
 import OrgHome from '../components/org/OrgHome';
+import TicketAccountCard from '../components/TicketAccountCard';
 import OrgGroups from '../components/org/OrgGroups';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -311,6 +312,7 @@ export default function OrgPage() {
       {tab === 'players' || tab === 'groups' || tab === 'staff' ? (
         <Button variant="ghost" size="sm" className="self-start" onClick={() => setTab('more')}>Back to More</Button>
       ) : null}
+      {tab === 'more' && token && (view.role === 'director' || view.role === 'admin') ? <TicketAccountCard token={token} kind="org" id={view.org.id} name={view.org.name} /> : null}
       {tab === 'more' ? (
         <Card>
           {isClub || groups?.childrenAllowed || view.players.length ? <ListRow onClick={() => setTab('players')} title={isClub ? 'Players' : 'Pupils'} sub={`${view.players.length} on the roster`} chevron /> : null}
