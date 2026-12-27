@@ -12,7 +12,7 @@ import { requireApproved, requireStaff, staffRole } from './orgs.js';
 
 type Deps = { now?: Date };
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const ORG_KINDS = ['school', 'club', 'academy', 'association'] as const;
+const ORG_KINDS = ['school', 'club', 'academy', 'association', 'college', 'university'] as const;
 
 // --- the organiser's rules ----------------------------------------------------------------------------------------
 export const competitionRulesSchema = z
@@ -25,7 +25,7 @@ export const competitionRulesSchema = z
     seasonMembersOnly: z.boolean().optional(),
     /** Only teams from organisations in this competition's zone (or a zone inside it). */
     sameZone: z.boolean().optional(),
-    orgKinds: z.array(z.enum(ORG_KINDS)).max(4).optional(),
+    orgKinds: z.array(z.enum(ORG_KINDS)).max(6).optional(),
     /** Grades or classes as the schools write them. */
     grades: z.array(z.string().trim().min(1).max(30)).max(30).optional(),
     /** How many teams in this competition one player may be in. Unset = no limit. */
@@ -56,7 +56,7 @@ export const createSeasonSchema = z.object({
   endsOn: dateStr.optional(),
   requiresApproval: z.boolean().default(true),
   registrationFee: z.number().min(0).max(1_000_000).default(0),
-  memberKinds: z.array(z.enum(ORG_KINDS)).max(4).default([]),
+  memberKinds: z.array(z.enum(ORG_KINDS)).max(6).default([]),
   transfers: transfersSchema.optional(),
   periods: z.array(z.object({ name: z.string().trim().min(1).max(60), startsOn: dateStr.optional(), endsOn: dateStr.optional() })).max(12).default([]),
   zones: z.array(z.object({ name: z.string().trim().min(1).max(80), parent: z.string().trim().max(80).optional(), levelLabel: z.string().trim().max(40).optional() })).max(100).default([]),
@@ -133,7 +133,7 @@ export async function updateSeason(svc: SupabaseClient, userId: string, raw: unk
       status: z.enum(['draft', 'open', 'closed']).optional(),
       requiresApproval: z.boolean().optional(),
       registrationFee: z.number().min(0).max(1_000_000).optional(),
-      memberKinds: z.array(z.enum(ORG_KINDS)).max(4).optional(),
+      memberKinds: z.array(z.enum(ORG_KINDS)).max(6).optional(),
       transfers: transfersSchema.optional(),
       addPeriods: z.array(z.object({ name: z.string().trim().min(1).max(60), startsOn: dateStr.optional(), endsOn: dateStr.optional() })).max(12).optional(),
       removePeriodIds: z.array(z.string().uuid()).max(12).optional(),

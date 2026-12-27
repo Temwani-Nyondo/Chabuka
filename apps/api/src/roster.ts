@@ -4,7 +4,7 @@ import { isMinorProfile } from './guardians.js';
 // Who is in a youth side at a school, club or academy is not for strangers. The database rule (can_see_roster) covers what the app reads
 // directly; this is the same rule for what the API returns with the service key.
 
-const YOUTH_KINDS = ['school', 'club', 'academy'];
+const YOUTH_KINDS = ['school', 'club', 'academy', 'college', 'university'];
 
 /** True when this account must not be shown who is in the team. */
 export async function rosterHidden(svc: SupabaseClient, teamId: string, userId: string, now = new Date()): Promise<boolean> {

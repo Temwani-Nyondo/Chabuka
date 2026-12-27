@@ -1,4 +1,5 @@
 import { useDataChanged } from '../lib/dataChanged';
+import PlacePin, { type Pinned } from '../components/PlacePin';
 import { useCallback, useEffect, useState } from 'react';
 import SportHeader from '../components/ui/SportHeader';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -245,7 +246,7 @@ export function PoolCreatePage() {
   const navigate = useNavigate();
   const [name, setName] = useState('');
   const [area, setArea] = useState('');
-  const [location, setLocation] = useState('');
+  const [place, setPlace] = useState<Pinned>({ location: '', lat: null, lng: null });
   const [date, setDate] = useState('');
   const [time, setTime] = useState('18:00');
   const [game, setGame] = useState<(typeof POOL_GAMES)[number]>('8-ball');
@@ -268,7 +269,8 @@ export function PoolCreatePage() {
       const { competitionId } = await api.createPoolEvent(token, {
         name,
         area,
-        ...(location ? { location } : {}),
+        ...(place.location.trim() ? { location: place.location.trim() } : {}),
+        ...(place.lat != null ? { locationLat: place.lat, locationLng: place.lng } : {}),
         settings: {
           game,
           play,
@@ -297,8 +299,7 @@ export function PoolCreatePage() {
       <SportHeader sport={game === 'snooker' ? 'snooker' : 'pool'} title="Pool tournament" sub="Your rules: game, format, race and prizes." />
       {error ? <ErrorNote>{error}</ErrorNote> : null}
       <Field label="Name"><input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Friday night 8-ball" /></Field>
-      <Field label="Area"><input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Avondale" /></Field>
-      <Field label="Where (bar or club)"><input className={fieldCls} value={location} onChange={(e) => setLocation(e.target.value)} /></Field>
+      <PlacePin label="Where (bar or club)" value={place} onChange={(p, near) => { setPlace(p); setArea(near ?? (p.lat == null ? p.location.slice(0, 80) : area || p.location.slice(0, 80))); }} />
       <div className="grid grid-cols-2 gap-3">
         <Field label="Date"><input className={fieldCls} type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
         <Field label="Start"><input className={fieldCls} type="time" value={time} onChange={(e) => setTime(e.target.value)} /></Field>

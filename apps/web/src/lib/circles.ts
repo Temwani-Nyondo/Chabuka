@@ -1,3 +1,4 @@
+import { circleSports } from './circleSports';
 import { circleSchema, matchSchema } from '@chabuka/shared';
 import type { Circle, Match } from '@chabuka/shared';
 import { supabase } from './supabase';
@@ -72,7 +73,7 @@ export async function fetchCircleFeed(
     const open = await fetchOpenMatches(userId).catch(() => []);
     for (const listing of open) {
       if (seen.has(listing.match.id)) continue;
-      if (listing.match.sport_id !== circle.sport_id) continue;
+      if (!circleSports(circle).includes(listing.match.sport_id)) continue;
       seen.add(listing.match.id);
       feed.push({ match: listing.match, tagged: false });
     }

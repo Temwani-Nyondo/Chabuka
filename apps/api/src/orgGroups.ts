@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { ActionError, notifyUsers } from './actions.js';
 import { childProfilesAllowed, isMinor } from './guardians.js';
 import { requireStaff, staffRole } from './orgs.js';
+import { leadSports } from './sportLeads.js';
 
 // Running a school or club day to day (plan Part B, phase 3): the sports it offers, its houses, grades and classes,
 // who is in which, its home screen, and someone asking to help run it. Pupil names appear only where the organisation
@@ -13,7 +14,7 @@ import { requireStaff, staffRole } from './orgs.js';
 type Deps = { now?: Date };
 const uuid = z.string().uuid();
 const MANAGE = ['director', 'admin'] as const;
-const ANY = ['director', 'admin', 'coach'] as const;
+const ANY = ['director', 'admin', 'coach', 'lead'] as const;
 
 interface SetRow { id: string; org_id: string; name: string; kind: string; created_at: string }
 interface GroupRow { id: string; set_id: string; org_id: string; name: string; colour: string | null; head_count: number | null; sort: number }
@@ -195,6 +196,12 @@ export async function orgHome(svc: SupabaseClient, userId: string, orgId: string
   const now = deps.now ?? new Date();
   const { data: t } = await svc.from('teams').select('id,name').eq('org_id', orgId);
   let teams = (t ?? []) as { id: string; name: string }[];
+  if (role === 'lead') {
+    const sports = await leadSports(svc, orgId, userId);
+    const { data: led } = await svc.from('teams').select('id,sport_id').eq('org_id', orgId);
+    const mine = new Set(((led ?? []) as { id: string; sport_id: string }[]).filter((x) => sports.has(x.sport_id)).map((x) => x.id));
+    teams = teams.filter((x) => mine.has(x.id));
+  }
   if (role === 'coach') {
     const { data: m } = await svc.from('team_members').select('team_id,role').eq('user_id', userId);
     const mine = new Set(((m ?? []) as { team_id: string; role: string }[]).filter((x) => x.role !== 'player').map((x) => x.team_id));
@@ -213,7 +220,7 @@ export async function orgHome(svc: SupabaseClient, userId: string, orgId: string
   const { zone } = await placeOf(svc, 'organisations', orgId);
   const today = dayIn(now, zone);
   const on = (f: F) => (f.starts_at ? dayIn(f.starts_at, zone) : null);
-  const manage = role !== 'coach';
+  const manage = role === 'director' || role === 'admin';
   const [{ data: joins }, { data: asks }] = manage
     ? await Promise.all([svc.from('org_join_requests').select('user_id').eq('org_id', orgId), svc.from('org_staff_requests').select('user_id,message').eq('org_id', orgId)])
     : [{ data: [] }, { data: [] }];

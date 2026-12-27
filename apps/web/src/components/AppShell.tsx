@@ -172,7 +172,8 @@ export default function AppShell() {
   const menu = here ? workspaceMenu(here) : null;
   // A place opens on its first tab. A school's inner screens live under More.
   const opensOn = menu?.tabs[0]?.tab;
-  const current = here?.type === 'org' && (asked === 'players' || asked === 'groups' || asked === 'staff') ? 'more' : (asked ?? opensOn);
+  const underMore = asked !== null && !menu?.tabs.some((t) => t.tab === asked);
+  const current = here?.type === 'org' && underMore ? 'more' : (asked ?? opensOn);
   const onPage = !!here && pathname === here.path;
   const inMore = onPage && !!menu?.more?.some((m) => m.tab === current);
   const bar: BarItem[] = menu
@@ -306,7 +307,8 @@ export default function AppShell() {
       {!detail ? (
         <nav
           aria-label="Primary"
-          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 items-center gap-1 border-t-2 border-ink bg-surface px-1 pb-[max(10px,env(safe-area-inset-bottom))] pt-1.5 lg:hidden"
+          style={{ gridTemplateColumns: `repeat(${bar.length + 1}, minmax(0, 1fr))` }}
+          className="fixed inset-x-0 bottom-0 z-30 grid items-center gap-1 border-t-2 border-ink bg-surface px-1 pb-[max(10px,env(safe-area-inset-bottom))] pt-1.5 lg:hidden"
         >
           {bar.slice(0, 2).map((t) => (
             <TabLink key={t.key} item={t} />

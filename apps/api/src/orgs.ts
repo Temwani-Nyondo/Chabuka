@@ -9,6 +9,7 @@ import { checkSquadChange } from './seasons.js';
 import { DEFAULT_COUNTRY } from '@chabuka/shared';
 import { placeOf } from './place.js';
 import { requireActiveTeam } from './fees.js';
+import { leadSports, runsTeamForOrg } from './sportLeads.js';
 
 // Organisations (youth plan, phase 2): schools, clubs, academies (and associations, used in phase 4).
 // Staff: director (everything, including staff), admin (roster and details), coach (teams and squads).
@@ -17,8 +18,8 @@ import { requireActiveTeam } from './fees.js';
 // organisation and carry its own category label. Nothing here limits how many teams or organisations a player is in.
 
 type Deps = { now?: Date };
-export type StaffRole = 'director' | 'coach' | 'admin';
-export const ORG_KINDS = ['school', 'club', 'academy', 'association', 'ngo', 'corporate', 'faith', 'community'] as const;
+export type StaffRole = 'director' | 'coach' | 'admin' | 'lead';
+export const ORG_KINDS = ['school', 'club', 'academy', 'association', 'ngo', 'corporate', 'faith', 'community', 'college', 'university'] as const;
 const CLAIM_DAYS = 60;
 const STAFF_INVITE_DAYS = 14;
 const MAX_ROSTER_ROWS = 500;
@@ -158,7 +159,9 @@ export async function updateOrg(svc: SupabaseClient, userId: string, raw: unknow
 
 /** Everything staff need on one screen: staff, the roster (with claim status), and the teams with their squads. */
 export async function orgView(svc: SupabaseClient, userId: string, orgId: string, deps: Deps = {}) {
-  const role = await requireStaff(svc, orgId, userId, ['director', 'admin', 'coach']);
+  const role = await requireStaff(svc, orgId, userId, ['director', 'admin', 'coach', 'lead']);
+  // A sport lead works with the teams of their own sports only.
+  const mySports = role === 'lead' ? await leadSports(svc, orgId, userId) : null;
   // Birth dates and parent links are for whoever keeps the roster. Together they claim a child, so a coach gets neither.
   const keepsRoster = role === 'director' || role === 'admin';
   const now = deps.now ?? new Date();
@@ -166,13 +169,13 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
   const [{ data: staff }, { data: members }, { data: teams }, { data: circleRows }, { data: reqRows }] = await Promise.all([
     svc.from('org_staff').select('user_id,role,title').eq('org_id', orgId),
     svc.from('org_members').select('player_id,grade,external_ref,status,joined_at').eq('org_id', orgId),
-    svc.from('teams').select('id,name,sport_id,category_label').eq('org_id', orgId),
+    svc.from('teams').select('id,name,sport_id,category_label,patron_id').eq('org_id', orgId),
     svc.from('circles').select('id,name,sport_id,archived_at').eq('org_id', orgId),
     svc.from('org_join_requests').select('user_id,created_at').eq('org_id', orgId).order('created_at'),
   ]);
   const requests = (reqRows ?? []) as { user_id: string; created_at: string }[];
   const memberRows = (members ?? []) as { player_id: string; grade: string | null; external_ref: string | null; status: string }[];
-  const teamRows = (teams ?? []) as { id: string; name: string; sport_id: string; category_label: string | null }[];
+  const teamRows = ((teams ?? []) as { id: string; name: string; sport_id: string; category_label: string | null; patron_id?: string | null }[]).filter((t) => !mySports || mySports.has(t.sport_id));
   const staffRows = (staff ?? []) as { user_id: string; role: StaffRole; title: string | null }[];
   const peopleIds = [...new Set([...memberRows.map((m) => m.player_id), ...staffRows.map((s) => s.user_id), ...requests.map((r) => r.user_id)])];
   const teamIds = teamRows.map((t) => t.id);
@@ -189,6 +192,11 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
   const claimOf = new Map(((claims ?? []) as { code: string; player_id: string; claimed_at: string | null; expires_at: string }[]).map((c) => [c.player_id, c]));
   const squadRows = (squads ?? []) as { team_id: string; user_id: string; role: string }[];
   const sportName = new Map(((sports ?? []) as { id: string; name: string }[]).map((s) => [s.id, s.name]));
+  const staffIds = new Set(staffRows.map((s) => s.user_id));
+  // A student captain is one of the players; a member of staff marked captain is a coach.
+  const studentCaptain = (s: { user_id: string; role: string }) => s.role === 'captain' && !staffIds.has(s.user_id);
+  const { data: ledRows } = await svc.from('org_staff_sports').select('user_id,sport_id').eq('org_id', orgId);
+  const led = (ledRows ?? []) as { user_id: string; sport_id: string }[];
   const { data: evs } = await svc.from('competitions').select('id,name,kind,status,starts_on,visibility,category').eq('org_id', orgId);
   const events = ((evs ?? []) as { id: string; name: string; kind: string; status: string; starts_on: string | null; visibility: string | null; category: string | null }[])
     .sort((a, b) => String(b.starts_on ?? '').localeCompare(String(a.starts_on ?? '')))
@@ -204,7 +212,7 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
     /** Adults asking to join (clubs and academies). */
     joinRequests: requests.map((r) => ({ userId: r.user_id, name: person.get(r.user_id)?.name ?? 'Player', photo: person.get(r.user_id)?.photo_url ?? null, at: r.created_at })),
     canTakeMembers: ADULT_JOIN_KINDS.includes(org.kind as (typeof ADULT_JOIN_KINDS)[number]),
-    staff: staffRows.map((s) => ({ userId: s.user_id, name: person.get(s.user_id)?.name ?? 'Staff', role: s.role, title: s.title })),
+    staff: staffRows.map((s) => ({ userId: s.user_id, name: person.get(s.user_id)?.name ?? 'Staff', role: s.role, title: s.title, sportIds: led.filter((l) => l.user_id === s.user_id).map((l) => l.sport_id) })),
     players: memberRows.map((m) => {
       const p = person.get(m.player_id);
       const claim = claimOf.get(m.player_id);
@@ -229,8 +237,10 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
       sport: sportName.get(t.sport_id) ?? '',
       sportId: t.sport_id,
       category: t.category_label,
-      squad: squadRows.filter((s) => s.team_id === t.id && s.role === 'player').map((s) => s.user_id),
-      coaches: squadRows.filter((s) => s.team_id === t.id && s.role !== 'player').map((s) => s.user_id),
+      squad: squadRows.filter((s) => s.team_id === t.id && (s.role === 'player' || studentCaptain(s))).map((s) => s.user_id),
+      coaches: squadRows.filter((s) => s.team_id === t.id && s.role !== 'player' && !studentCaptain(s)).map((s) => s.user_id),
+      captainId: squadRows.find((s) => s.team_id === t.id && studentCaptain(s))?.user_id ?? null,
+      patronId: t.patron_id ?? null,
     })),
   };
 }
@@ -492,7 +502,7 @@ export const createOrgTeamSchema = z.object({
 
 export async function createOrgTeam(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = createOrgTeamSchema.parse(raw);
-  await requireStaff(svc, input.orgId, userId, ['director', 'coach']);
+  await requireTeamStaff(svc, input.orgId, userId, input.sportId);
   const { pending } = await requireApprovedOrAdultStart(svc, input.orgId);
   if (pending && input.categoryLabel && YOUTH_LABEL.test(input.categoryLabel)) {
     throw new ActionError(403, 'Under-18 teams open once Chabuka has checked your club. You can add adult teams now.');
@@ -535,6 +545,34 @@ async function orgOfTeam(svc: SupabaseClient, teamId: string): Promise<string> {
   return orgId;
 }
 
+async function sportOfTeam(svc: SupabaseClient, teamId: string): Promise<string> {
+  const { data } = await svc.from('teams').select('sport_id').eq('id', teamId).maybeSingle();
+  return (data as { sport_id?: string } | null)?.sport_id ?? '';
+}
+
+/** Directors and coaches run teams; a sport lead runs teams of their own sports. */
+async function requireTeamStaff(svc: SupabaseClient, orgId: string, userId: string, sportId: string): Promise<void> {
+  const role = await requireStaff(svc, orgId, userId, ['director', 'coach', 'lead']);
+  if (role === 'lead' && !(await leadSports(svc, orgId, userId)).has(sportId)) throw new ActionError(403, 'That sport is not one you lead.');
+}
+
+/** The director gives a member of staff their sports, making them a sport lead; no sports makes them a coach again. */
+export async function setSportLead(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = z.object({ orgId: z.string().uuid(), staffUserId: z.string().uuid(), sportIds: z.array(z.string().uuid()).max(30) }).parse(raw);
+  await requireStaff(svc, input.orgId, userId, ['director']);
+  const target = await staffRole(svc, input.orgId, input.staffUserId);
+  if (target !== 'coach' && target !== 'lead') throw new ActionError(409, 'Only a coach can be made a sport lead.');
+  const ids = [...new Set(input.sportIds)];
+  await svc.from('org_staff_sports').delete().eq('org_id', input.orgId).eq('user_id', input.staffUserId);
+  const { error } = await svc.from('org_staff').update({ role: ids.length ? 'lead' : 'coach' }).eq('org_id', input.orgId).eq('user_id', input.staffUserId);
+  if (error) throw new ActionError(500, 'Could not save.');
+  if (ids.length) {
+    const saved = await svc.from('org_staff_sports').insert(ids.map((sport_id) => ({ org_id: input.orgId, user_id: input.staffUserId, sport_id })));
+    if (saved.error) throw new ActionError(500, 'Could not save their sports.');
+  }
+  return { role: ids.length ? ('lead' as const) : ('coach' as const) };
+}
+
 /**
  * Picks the squad from the roster. Players must be active on this organisation's roster. In an organisation's team
  * only staff lead (owner or captain); players are always players.
@@ -544,7 +582,7 @@ export async function setSquad(svc: SupabaseClient, userId: string, raw: unknown
     .object({ teamId: z.string().uuid(), add: z.array(z.string().uuid()).max(100).optional(), remove: z.array(z.string().uuid()).max(100).optional() })
     .parse(raw);
   const orgId = await orgOfTeam(svc, input.teamId);
-  await requireStaff(svc, orgId, userId, ['director', 'coach']);
+  await requireTeamStaff(svc, orgId, userId, await sportOfTeam(svc, input.teamId));
   const add = input.add ?? [];
   // Entered in competitions: an organiser's squad lock, and each competition's rules for the players added.
   await checkSquadChange(svc, input.teamId, add, input.remove ?? []);
@@ -568,9 +606,31 @@ export async function setSquad(svc: SupabaseClient, userId: string, raw: unknown
 export async function addTeamCoach(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = z.object({ teamId: z.string().uuid(), staffUserId: z.string().uuid() }).parse(raw);
   const orgId = await orgOfTeam(svc, input.teamId);
-  await requireStaff(svc, orgId, userId, ['director', 'coach']);
+  await requireTeamStaff(svc, orgId, userId, await sportOfTeam(svc, input.teamId));
   if (!(await staffRole(svc, orgId, input.staffUserId))) throw new ActionError(400, 'Add them to the staff first.');
   await svc.from('team_members').upsert({ team_id: input.teamId, user_id: input.staffUserId, role: 'captain' }, { onConflict: 'team_id,user_id' });
+  return { updated: true };
+}
+
+/** A college or university club is captained by one of its own students, beside its staff patron. */
+export async function setClubCaptain(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = z.object({ teamId: z.string().uuid(), playerId: z.string().uuid().nullable() }).parse(raw);
+  const orgId = await orgOfTeam(svc, input.teamId);
+  if (!(await runsTeamForOrg(svc, input.teamId, userId))) await requireStaff(svc, orgId, userId, ['director', 'admin']);
+  const org = await loadOrg(svc, orgId);
+  // Pupils never lead a team: under-18s have no say over anyone else's details.
+  if (org.kind !== 'college' && org.kind !== 'university') throw new ActionError(409, 'Only college and university clubs have a student captain.');
+  const { data } = await svc.from('team_members').select('user_id,role').eq('team_id', input.teamId);
+  const squad = (data ?? []) as { user_id: string; role: string }[];
+  const staff = new Set((((await svc.from('org_staff').select('user_id').eq('org_id', orgId)).data ?? []) as { user_id: string }[]).map((s) => s.user_id));
+  if (input.playerId) {
+    if (!squad.some((s) => s.user_id === input.playerId)) throw new ActionError(409, 'Pick someone in the squad.');
+    if (await isMinor(svc, input.playerId)) throw new ActionError(409, 'A captain has to be 18 or older.');
+  }
+  for (const s of squad.filter((x) => x.role === 'captain' && !staff.has(x.user_id) && x.user_id !== input.playerId)) {
+    await svc.from('team_members').update({ role: 'player' }).eq('team_id', input.teamId).eq('user_id', s.user_id);
+  }
+  if (input.playerId) await svc.from('team_members').update({ role: 'captain' }).eq('team_id', input.teamId).eq('user_id', input.playerId);
   return { updated: true };
 }
 
@@ -646,7 +706,7 @@ async function joinQuietly(svc: SupabaseClient, userId: string, circleId: string
 
 // --- adults joining a club ----------------------------------------------------------------------------------------
 /** Clubs and academies take adult members who ask. Schools' rosters stay with their staff. */
-export const ADULT_JOIN_KINDS = ['club', 'academy'] as const;
+export const ADULT_JOIN_KINDS = ['club', 'academy', 'college', 'university'] as const;
 
 export async function requestToJoinOrg(svc: SupabaseClient, userId: string, raw: unknown) {
   const { orgId } = z.object({ orgId: z.string().uuid() }).parse(raw);

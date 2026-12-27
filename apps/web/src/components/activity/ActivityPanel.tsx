@@ -8,10 +8,11 @@ import { Field, fieldCls } from '../CompetitionForms';
 import { sportLabel } from '../GameCard';
 import { Badge, Button, Card, Chip, ErrorNote, ListRow, Section, Segmented, Sheet } from '../ui';
 import Board, { eventDetail, ordinal, Table } from './Board';
+import RunSheet from './RunSheet';
 
 // Running a school activity: record who came where, pair houses between schools, and set the points.
 
-type Tab = 'table' | 'events' | 'shared' | 'points';
+type Tab = 'table' | 'events' | 'run' | 'shared' | 'points';
 type Act = (name: string, body: Record<string, unknown>) => Promise<boolean>;
 
 export default function ActivityPanel({ token, seasonId, version }: { token: string; seasonId: string; version?: unknown }) {
@@ -57,6 +58,7 @@ export default function ActivityPanel({ token, seasonId, version }: { token: str
         options={[
           { value: 'table', label: 'Table' },
           { value: 'events', label: 'Events' },
+          { value: 'run', label: 'Run sheet' },
           ...(view.between === 'shared' ? [{ value: 'shared' as const, label: 'Shared houses' }] : []),
           ...(view.canManage ? [{ value: 'points' as const, label: 'Points' }] : []),
         ]}
@@ -64,6 +66,7 @@ export default function ActivityPanel({ token, seasonId, version }: { token: str
       <ErrorNote>{error}</ErrorNote>
       {tab === 'table' ? <Board view={view} /> : null}
       {tab === 'events' ? <Events view={view} busy={busy} act={act} error={error} /> : null}
+      {tab === 'run' ? <RunSheet token={token} seasonId={seasonId} /> : null}
       {tab === 'shared' ? <Shared view={view} busy={busy} act={act} /> : null}
       {tab === 'points' ? <Points key={view.id} view={view} busy={busy} act={act} /> : null}
     </div>

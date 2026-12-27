@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { onlyThoseWhoFit } from './guardians.js';
 import { venueTime, venueYmd, zoneOr } from '@chabuka/shared';
 import { notifyUsers } from './actions.js';
 import { change, commit, follows } from './lifecycle.js';
@@ -19,6 +20,7 @@ export interface BookingPlan {
   capacity?: number;
   level?: string;
   circleId?: string;
+  crowd?: 'adults' | 'women' | 'men';
   title?: string;
 }
 
@@ -105,6 +107,7 @@ export async function makeBookingGames(svc: SupabaseClient, table: BookingTable,
             level: plan.level ?? null,
             kind: 'players',
             visibility: plan.kind === 'open' ? 'public' : 'private',
+            crowd: plan.kind === 'open' ? (plan.crowd ?? 'adults') : 'adults',
             status: 'open',
             circle_id: plan.circleId ?? null,
             team_id: plan.teamId ?? null,
@@ -147,7 +150,7 @@ export async function makeBookingGames(svc: SupabaseClient, table: BookingTable,
       told.push({ to: leaders, type: 'team_challenged', payload: { ...about, teamId: plan.opponentTeamId, teamName: team.name } });
     }
     if (plan.kind === 'open') {
-      const followers = await social.followersOf(svc, 'venue', rows[0]!.venue_id).catch(() => [] as string[]);
+      const followers = await onlyThoseWhoFit(svc, plan.crowd, await social.followersOf(svc, 'venue', rows[0]!.venue_id).catch(() => [] as string[]));
       // One message for a whole block of weeks.
       told.push({ to: followers, type: 'venue_new_game', payload: { matchId: made[0]!.id, venueId: rows[0]!.venue_id, title: venue.name, game: title, startsAt: dates[0]!, weeks: dates.length } });
     }

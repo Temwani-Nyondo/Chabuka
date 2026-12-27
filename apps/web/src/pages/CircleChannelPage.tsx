@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import TicketAccountCard from '../components/TicketAccountCard';
+import WaitAppShare from '../components/WaitAppShare';
+import { WaitAppHere } from '../components/WaitAppEvents';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Bell, BellOff, BellRing, CalendarDays, ChevronLeft, ImagePlus, Megaphone, MessageCircle, Pin, Settings2, Trash2, Trophy, UserPlus, Users, Vote, X } from 'lucide-react';
@@ -11,6 +13,8 @@ import { joinCircleAction, leaveCircleAction, runAction, updateCircleAction } fr
 import { uploadImage } from '../lib/upload';
 import { fetchCirclePosts, fetchCircleView, timeAgo } from '../lib/social';
 import { fetchSports } from '../lib/matches';
+import SportChips from '../components/ui/SportChips';
+import { circleSports } from '../lib/circleSports';
 import type { Sport } from '@chabuka/shared';
 import type { CirclePost, CircleView } from '../lib/social';
 import { ArticleView, PhotoGrid, PollCard, ReactionBar } from '../components/Social';
@@ -184,6 +188,11 @@ export default function CircleChannelPage() {
             {view.myTeamsToAdd?.length && !view.archived ? (
               <Button size="sm" icon={<Users size={15} />} onClick={() => setTeamOpen(true)}>Join as a team</Button>
             ) : null}
+            {view.isMember || view.role ? (
+              <Link to={`/money/circle/${id}`} className="inline-flex h-9 items-center rounded-[10px] border border-line px-3 text-[13px] font-bold text-ink no-underline hover:bg-surface-2">
+                Money
+              </Link>
+            ) : null}
             {view.isMember ? <NotifyMenu value={view.notify} onChange={(n) => void act(() => runAction('set_circle_notify', { circleId: id, notify: n }, token))} /> : null}
           </div>
         </div>
@@ -193,6 +202,8 @@ export default function CircleChannelPage() {
       {view.invited && !view.isMember ? <p className="m-0 rounded-xl bg-brand-soft p-3 text-[14px]">You&apos;re invited to {c.name}. Accept to join, or decline.</p> : null}
       {view.requested && !view.isMember ? <p className="m-0 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">Request sent. The circle&apos;s admins will let you in.</p> : null}
       {view.archived ? <p className="m-0 rounded-xl bg-surface-2 p-3 text-[14px] text-muted">This circle is archived: you can read it, but there are no new posts or members.{view.role === 'owner' ? ' Bring it back from Manage.' : ''}</p> : null}
+
+      <WaitAppHere kind="circle" id={c.id} />
 
       <Segmented<Tab>
         label="Circle sections"
@@ -472,7 +483,8 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
   const c = view.circle;
   const [name, setName] = useState(c.name);
   const [area, setArea] = useState(c.area ?? '');
-  const [sportId, setSportId] = useState(c.sport_id ?? '');
+  const [sportIds, setSportIds] = useState<string[]>(circleSports(c));
+  const sportId = sportIds[0] ?? '';
   const [sports, setSports] = useState<Sport[]>([]);
   useEffect(() => {
     if (open) fetchSports().then(setSports).catch(() => setSports([]));
@@ -503,19 +515,10 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
         <Field label="Name">
           <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Area">
-            <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} />
-          </Field>
-          <Field label="Sport" hint="A circle is the community for one sport">
-            <select className={fieldCls} value={sportId} onChange={(e) => setSportId(e.target.value)}>
-              <option value="" disabled>Pick the sport</option>
-              {sports.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
-          </Field>
-        </div>
+        <Field label="Area">
+          <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} />
+        </Field>
+        <SportChips sports={sports} value={sportIds} onChange={setSportIds} />
         <Field label="About">
           <textarea className={`${fieldCls} h-24 py-2`} value={about} maxLength={1000} onChange={(e) => setAbout(e.target.value)} />
         </Field>
@@ -523,7 +526,7 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
           <ImageField label="Photo" value={photo} folder="circle-photos" onChange={setPhoto} />
           <ImageField label="Cover" value={cover} folder="circle-covers" wide onChange={setCover} />
         </div>
-        <Button variant="primary" onClick={() => run(() => updateCircleAction({ circleId: c.id, name: name.trim(), area: area.trim(), ...(sportId ? { sportId } : {}), description: about.trim() || null, photoUrl: photo, coverUrl: cover } as never, token))}>
+        <Button variant="primary" onClick={() => run(() => updateCircleAction({ circleId: c.id, name: name.trim(), area: area.trim(), ...(sportId ? { sportId, alsoSportIds: sportIds.slice(1) } : {}), description: about.trim() || null, photoUrl: photo, coverUrl: cover } as never, token))}>
           Save details
         </Button>
         <strong className="text-[15px]">Joining and rules</strong>
@@ -578,6 +581,7 @@ function AdminSheet({ open, view, token, onClose, onChanged }: { open: boolean; 
         {error ? <ErrorNote>{error}</ErrorNote> : null}
         <BannedMembers circleId={c.id} token={token} refreshKey={bannedKey} />
         {isAdmin && token ? <TicketAccountCard token={token} kind="circle" id={c.id} name={c.name} /> : null}
+        {isAdmin && token ? <WaitAppShare token={token} circleId={c.id} /> : null}
         {isAdmin ? <CircleAdminExtras circleId={c.id} circleName={c.name} owner={owner} archived={!!view.archived} whatsappUrl={view.whatsappUrl ?? null} token={token} onChanged={onChanged} /> : null}
       </div>
     </Sheet>

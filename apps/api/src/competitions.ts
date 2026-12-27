@@ -1,4 +1,5 @@
 import { BOARD_EARLY_MS } from '@chabuka/shared';
+import { isMinor, onlyThoseWhoFit, refuseUnlessCrowd } from './guardians.js';
 import { dayIn } from '@chabuka/shared';
 import { placeOf } from './place.js';
 import crypto from 'node:crypto';
@@ -175,6 +176,8 @@ export function detailColumns(input: Partial<UpdateCompetitionInput>): Record<st
     ['description', 'description'],
     ['bannerUrl', 'banner_url'],
     ['location', 'location'],
+    ['locationLat', 'location_lat'],
+    ['locationLng', 'location_lng'],
     ['venueId', 'venue_id'],
     ['hostName', 'host_name'],
     ['hostLogoUrl', 'host_logo_url'],
@@ -838,6 +841,7 @@ follows('competitions:cancel', [
 // --- Recurring weekly games ---------------------------------------------------------------------
 
 interface SeriesRow {
+  crowd?: 'adults' | 'women' | 'men';
   id: string;
   organiser_id: string;
   sport_id: string;
@@ -887,7 +891,11 @@ export async function topUpSeries(service: SupabaseClient, seriesId: string, now
   const missing = dates.filter((at) => !used.has(seriesDay(at)));
   if (!missing.length) return created;
   const { data: regs } = await service.from('series_regulars').select('user_id').eq('series_id', s.id);
-  const regulars = ((regs ?? []) as { user_id: string }[]).map((r) => r.user_id).filter((u) => u !== s.organiser_id);
+  // A regular who no longer fits who the game is for is left out, rather than stopping the whole series.
+  const others = ((regs ?? []) as { user_id: string }[]).map((r) => r.user_id).filter((u) => u !== s.organiser_id);
+  const adults: string[] = [];
+  for (const u of others) if (!(await isMinor(service, u))) adults.push(u);
+  const regulars = await onlyThoseWhoFit(service, s.crowd, adults);
   for (const at of missing) {
     const id = crypto.randomUUID();
     const joiners = [s.organiser_id, ...regulars].slice(0, s.capacity ?? undefined);
@@ -902,7 +910,7 @@ export async function topUpSeries(service: SupabaseClient, seriesId: string, now
             row: {
               id, organiser_id: s.organiser_id, sport_id: s.sport_id, title: s.title, starts_at: at, series_date: seriesDay(at), venue_id: s.venue_id, venue_name: s.venue_name, place_id: s.place_id,
               lat: s.lat, lng: s.lng, area: s.area, format: s.format, capacity: s.capacity, level: s.level, kind: 'players', visibility: s.visibility,
-              status: s.capacity != null && joiners.length >= s.capacity ? 'full' : 'open', notes: s.notes, circle_id: s.circle_id, series_id: s.id,
+              crowd: s.crowd ?? 'adults', status: s.capacity != null && joiners.length >= s.capacity ? 'full' : 'open', notes: s.notes, circle_id: s.circle_id, series_id: s.id,
             },
           },
           { op: 'insert', table: 'match_participants', rows: joiners.map((u) => ({ match_id: id, user_id: u, status: 'joined' })) },
@@ -960,8 +968,10 @@ export function cronAllowed(header: string | undefined): boolean {
 }
 
 export async function createSeries(service: SupabaseClient, userId: string, input: CreateSeriesInput): Promise<{ seriesId: string; matchIds: string[] }> {
+  await refuseUnlessCrowd(service, userId, input.crowd, "Under-18s don't host open games on Chabuka.");
   const id = crypto.randomUUID();
   const { error } = await service.from('match_series').insert({
+    crowd: input.crowd ?? 'adults',
     id,
     organiser_id: userId,
     sport_id: input.sportId,
@@ -1031,6 +1041,7 @@ export async function skipOccurrence(service: SupabaseClient, userId: string, in
 export async function joinSeries(service: SupabaseClient, userId: string, seriesId: string): Promise<{ joined: number }> {
   const s = await loadSeries(service, seriesId);
   if (s.status !== 'active') throw new ActionError(409, 'This series has ended.');
+  await refuseUnlessCrowd(service, userId, s.crowd, "Under-18s don't join open pickup games on Chabuka. They play through their team, school or club.");
   await service.from('series_regulars').upsert({ series_id: s.id, user_id: userId, created_at: new Date().toISOString() }, { onConflict: 'series_id,user_id' });
   const { data } = await service.from('matches').select('id,starts_at,status').eq('series_id', s.id).gt('starts_at', new Date().toISOString());
   let joined = 0;

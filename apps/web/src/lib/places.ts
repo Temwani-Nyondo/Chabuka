@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
-import { fetchMyOrgs, ORG_KIND_LABEL, ROLE_LABEL } from './orgs';
+import { fetchMyOrgs, ORG_KIND_LABEL, ROLE_LABEL, isEducation } from './orgs';
 import { fetchMyLeagues } from './leagues';
 import { fetchMyVenues } from './venueBooking';
 import { fetchMyTeams, isCaptainRole } from './teams';
@@ -22,9 +22,11 @@ export interface Place {
   /** Teams: you are the owner or a captain. */
   leader?: boolean;
   /** Schools and clubs: your role, and what Chabuka's check of the place allows so far. */
-  role?: 'director' | 'admin' | 'coach';
+  role?: 'director' | 'admin' | 'coach' | 'lead';
   approved?: boolean;
   canStart?: boolean;
+  /** A school, college or university: its menu is the sport year. */
+  education?: boolean;
   /** Leagues: you organise it (a scorer only records results). */
   organiser?: boolean;
 }
@@ -75,6 +77,7 @@ async function orgs(token: string): Promise<Place[]> {
     approved: o.review_status === 'approved',
     // Clubs and academies start with adults while Chabuka checks them; schools wait.
     canStart: o.review_status === 'approved' || ((o.kind === 'club' || o.kind === 'academy') && o.review_status === 'pending'),
+    education: isEducation(o.kind),
   }));
 }
 

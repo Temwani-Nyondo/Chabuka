@@ -1,4 +1,6 @@
 import { useDataChanged } from '../lib/dataChanged';
+import { isYouthLabel } from '@chabuka/shared';
+import { circleSports } from '../lib/circleSports';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Building, List, Map as MapIcon, Radio, Search, Swords, Trophy, Volleyball } from 'lucide-react';
@@ -81,16 +83,18 @@ export default function ExplorePage() {
   const [error, setError] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
-  const [sport, setSport] = useState<string>('all');
+  const [picked, setPicked] = useState<string[]>([]);
+  const toggleSport = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const inSport = (id: string | null | undefined) => !picked.length || (!!id && picked.includes(id));
   const [when, setWhen] = useState<When>('any');
   const [forYou, setForYou] = useState(false);
   const [ranking, setRanking] = useState<Map<string, { score: number; reasons: string[] }> | null>(null);
   useEffect(() => {
-    if (!forYou || ranking || !session) return;
+    if (ranking || !session) return;
     fetchGamesForYou(session.access_token)
       .then((list) => setRanking(new Map(list.map((r) => [r.matchId, { score: r.score, reasons: r.reasons }]))))
       .catch(() => setRanking(new Map()));
-  }, [forYou, ranking, session]);
+  }, [ranking, session]);
   const [view, setView] = useState<'list' | 'map'>('list');
   const [selected, setSelected] = useState<MatchListing | null>(null);
 
@@ -123,16 +127,17 @@ export default function ExplorePage() {
 
   const { busyId, actionError, onJoin, celebration, dismissCelebration } = useMatchActions(reload);
   const q = query.trim().toLowerCase();
-  const sportName = sport === 'all' ? null : (sports.find((s) => s.id === sport)?.name ?? null);
+  const sportNames = sports.filter((s) => picked.includes(s.id)).map((s) => s.name.toLowerCase());
 
   const visibleGames = useMemo(() => {
     const base = games.filter(
       (l) =>
-        (sport === 'all' || l.match.sport_id === sport) &&
+        (!picked.length || picked.includes(l.match.sport_id)) &&
         inWindow(l.match.starts_at, when) &&
         matches([l.match.title, l.match.area, l.sport?.name, l.venue?.name, l.match.venue_name], q),
     );
-    if (!forYou) return base;
+    // My sports and my times come first, soonest within the same fit.
+    if (!forYou) return [...base].sort((a, b) => (ranking?.get(b.match.id)?.score ?? -1) - (ranking?.get(a.match.id)?.score ?? -1));
     // Ranked on the server (sport, level, distance, your free times, spots left); the local ranking is the fallback.
     if (ranking && ranking.size > 0) {
       return [...base].filter((l) => !l.isParticipant).sort((a, b) => (ranking.get(b.match.id)?.score ?? -1) - (ranking.get(a.match.id)?.score ?? -1));
@@ -140,7 +145,7 @@ export default function ExplorePage() {
     if (!tuned) return base;
     const joined = new Set(base.filter((l) => l.isParticipant).map((l) => l.match.id));
     return pickForYou(base, tuned, (profile?.area ?? '').toLowerCase(), joined, 100);
-  }, [games, sport, when, q, forYou, tuned, profile?.area, ranking]);
+  }, [games, picked, when, q, forYou, tuned, profile?.area, ranking]);
   // A weekly series lists once, at its soonest game, with the later dates on one line.
   const gameRows = useMemo(() => collapseSeries(visibleGames, (l) => ({ seriesId: l.match.series_id, startsAt: l.match.starts_at })), [visibleGames]);
 
@@ -153,18 +158,25 @@ export default function ExplorePage() {
   const legacyHighlight = params.get('highlight');
   if (legacyHighlight) return <Navigate to={`/games/${legacyHighlight}`} replace />;
 
-  const visibleChallenges = challenges.filter(
-    (c) => (sport === 'all' || c.challenge.sport_id === sport) && matches([c.team?.name, c.challenge.area, c.sport?.name], q),
-  );
-  const visibleComps = competitions.filter(
-    (c) => (sport === 'all' || c.competition.sport_id === sport) && matches([c.competition.name, c.competition.area], q),
-  );
-  const visibleVenues = venues.filter(
-    (v) => (!sportName || v.sports.some((s) => s.toLowerCase() === sportName.toLowerCase())) && matches([v.name, v.area, ...v.sports], q),
-  );
-  const visibleCircles = circles.filter(
-    (c) => (sport === 'all' || !c.circle.sport_id || c.circle.sport_id === sport) && matches([c.circle.name, c.circle.area, c.circle.description], q),
-  );
+  // What I play goes to the top of every list; the order within is kept.
+  const mine = (names: (string | null | undefined)[]) => (names.some((n) => !!n && !!tuned?.sports.has(n)) ? 0 : 1);
+  const nameOfSport = (id: string | null | undefined) => sports.find((s) => s.id === id)?.name;
+  const mineFirst = <T,>(list: T[], names: (x: T) => (string | null | undefined)[]) => [...list].sort((a, b) => mine(names(a)) - mine(names(b)));
+  // Under-18s are shown under-18 events and no circles; adults do not browse under-18 events (a search finds them).
+  const young = (profile as { account_kind?: string } | null)?.account_kind === 'child' || (!!profile?.birth_year && new Date().getFullYear() - profile.birth_year < 18);
+
+  const visibleChallenges = mineFirst(challenges.filter(
+    (c) => inSport(c.challenge.sport_id) && matches([c.team?.name, c.challenge.area, c.sport?.name], q),
+  ), (c) => [nameOfSport(c.challenge.sport_id)]);
+  const visibleComps = mineFirst(competitions.filter(
+    (c) => inSport(c.competition.sport_id) && matches([c.competition.name, c.competition.area], q),
+  ).filter((c) => { const youth = isYouthLabel(c.competition.name, c.competition.division_name); return young ? youth : !youth || !!q || c.competition.organiser_id === user?.id; }), (c) => [nameOfSport(c.competition.sport_id)]);
+  const visibleVenues = mineFirst(venues.filter(
+    (v) => (!sportNames.length || v.sports.some((s) => sportNames.includes(s.toLowerCase()))) && matches([v.name, v.area, ...v.sports], q),
+  ), (v) => v.sports.map((x) => sports.find((s) => s.name.toLowerCase() === x.toLowerCase())?.name));
+  const visibleCircles = mineFirst(circles.filter(
+    (c) => (!c.circle.sport_id || circleSports(c.circle).some(inSport)) && matches([c.circle.name, c.circle.area, c.circle.description], q),
+  ).filter(() => !young), (c) => circleSports(c.circle).map(nameOfSport));
 
   const counts: Record<Tab, number> = {
     games: gameRows.length,
@@ -209,11 +221,11 @@ export default function ExplorePage() {
       </div>
 
       <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4" role="group" aria-label="Filter by sport">
-        <Chip on={sport === 'all'} onClick={() => setSport('all')}>
+        <Chip on={!picked.length} onClick={() => setPicked([])}>
           All sports
         </Chip>
         {(tab === 'games' ? gameSports : sports).map((s) => (
-          <Chip key={s.id} on={sport === s.id} onClick={() => setSport(sport === s.id ? 'all' : s.id)}>
+          <Chip key={s.id} on={picked.includes(s.id)} onClick={() => toggleSport(s.id)}>
             {sportLabel(s.name)}
           </Chip>
         ))}
@@ -308,7 +320,7 @@ export default function ExplorePage() {
             </div>
           )}
           {/* WaitApp's events have no Chabuka sport, so they show when no one sport is picked. */}
-          {view === 'list' && sport === 'all' ? (
+          {view === 'list' && !picked.length ? (
             <WaitAppEvents show={(e) => inWindow(e.startsAt, when) && matches([e.title, e.city, e.place, e.organiser], q)} />
           ) : null}
         </>

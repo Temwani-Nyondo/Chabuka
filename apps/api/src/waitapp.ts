@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isMinor } from './guardians.js';
 import { recordSpectatorTickets, spectatorEventFor, spectatorTicketsStatus } from './spectators.js';
 import { donationEventFor, donationsRefunded, recordDonation } from './donations.js';
 import { confirmSponsorFromTicket, sponsorEventFor, sponsorTicketsRefunded } from './sponsorship.js';
@@ -287,6 +288,7 @@ function mapStatus(waitappStatus: string | undefined): TicketStatus {
 }
 
 interface MatchRow {
+  crowd?: string;
   id: string;
   organiser_id: string;
   title: string;
@@ -402,6 +404,8 @@ export async function createTicketing(
 ) {
   const match = await loadOwnMatch(service, userId, input.matchId);
   if (match.kind !== 'players') throw new ActionError(409, 'Only open player games can sell tickets.');
+  // A ticket is bought on WaitApp, which cannot check who the buyer is.
+  if (match.crowd === 'women' || match.crowd === 'men') throw new ActionError(409, `Tickets are not sold for ${match.crowd}-only games yet.`);
   if (match.status !== 'open' && match.status !== 'full') throw new ActionError(409, 'This game is not open.');
   if (new Date(match.starts_at) <= (deps.now ?? new Date())) throw new ActionError(409, 'The game has already started.');
 
@@ -517,7 +521,8 @@ export async function applyTicketsIssued(service: SupabaseClient, t: IssuedTicke
   const { error } = await service.from('ticket_orders').upsert(rows, { onConflict: 'ticket_id', ignoreDuplicates: true });
   if (error) throw new ActionError(500, 'Could not record the tickets.');
   // Paid for, so there is a place for them even if the game filled up in the meantime.
-  if (userId) await takePlace(service, userId, t.matchId, { paid: true });
+  // A ticket is not a way into an adults' game: it is recorded, and no place is taken for an under-18.
+  if (userId && !(await isMinor(service, userId))) await takePlace(service, userId, t.matchId, { paid: true });
   await recount(service, t.matchId);
   return { userId };
 }
@@ -651,6 +656,16 @@ export async function handleWebhook(
       return (await import('./fees.js')).applyFeeRefunded(service, envelope.data);
     case 'ticket.issued': {
       const data = issuedSchema.parse(envelope.data);
+      // A membership fee or a gift to a team's, club's or circle's fundraiser (money.ts).
+      const money = await import('./money.js');
+      const moneyItem = await money.moneyItemForEvent(service, data.eventId);
+      if (moneyItem) return money.recordMoney(service, moneyItem, { paymentId: data.paymentId, ticketIds: data.ticketIds, amount: data.amount ?? null, ref: data.ref ?? null });
+      // Hours on a school's grounds (grounds.ts): ref "grounds:<requestId>".
+      if (data.ref?.startsWith('grounds:')) {
+        const grounds = await import('./grounds.js');
+        await grounds.recordGroundsPayment(service, { eventId: data.eventId, paymentId: data.paymentId, ticketIds: data.ticketIds, amount: data.amount ?? null, ref: data.ref });
+        return { handled: true };
+      }
       // A race entry paid on WaitApp: the checkout carried ref "race:<entryId>".
       // A golf day entry paid on WaitApp: ref "golf:<entryId>".
       if (data.ref?.startsWith('golf:')) {
@@ -695,6 +710,14 @@ export async function handleWebhook(
     case 'ticket.used':
     case 'ticket.refunded': {
       const data = ticketsSchema.parse(envelope.data);
+      const money = await import('./money.js');
+      const moneyItem = await money.moneyItemForEvent(service, data.eventId);
+      if (moneyItem) return envelope.type === 'ticket.refunded' ? money.moneyRefunded(service, moneyItem.id, data.ticketIds) : { handled: true };
+      const grounds = await import('./grounds.js');
+      if (await grounds.isGroundsSale(service, data.eventId)) {
+        if (envelope.type === 'ticket.refunded') await grounds.groundsRefunded(service, data.eventId, data.ticketIds);
+        return { handled: true };
+      }
       const race = await raceForEvent(service, data.eventId);
       if (race) return envelope.type === 'ticket.refunded' ? raceTicketsRefunded(service, race, data.ticketIds) : { handled: true };
       const golfDay = await golfDayForEvent(service, data.eventId);
@@ -923,8 +946,9 @@ export async function claimTickets(service: SupabaseClient, userId: string): Pro
     .in('ticket_id', rows.map((r) => r.ticket_id))
     .is('user_id', null);
   if (error) throw new ActionError(500, 'Could not attach your tickets.');
+  const young = await isMinor(service, userId);
   for (const matchId of new Set(rows.map((r) => r.match_id))) {
-    await takePlace(service, userId, matchId, { paid: true });
+    if (!young) await takePlace(service, userId, matchId, { paid: true });
   }
   return { claimed: rows.length };
 }

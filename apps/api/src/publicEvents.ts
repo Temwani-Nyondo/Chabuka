@@ -101,6 +101,8 @@ export async function getPublicEvent(svc: SupabaseClient, id: string) {
       endsOn: s(c['ends_on']),
       area: s(c['area']),
       location: s(c['location']),
+      lat: (c['location_lat'] as number | null) ?? null,
+      lng: (c['location_lng'] as number | null) ?? null,
       venue: venue?.name ?? null,
       description: s(c['description']),
       bannerUrl: s(c['banner_url']),

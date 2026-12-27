@@ -1,4 +1,5 @@
 import { isEventAdmin } from './competitions.js';
+import { runsTeamForOrg } from './sportLeads.js';
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { formationsFor, ruleTemplateFor, validateLineup } from '@chabuka/shared';
@@ -467,8 +468,10 @@ export async function saveLineup(service: SupabaseClient, userId: string, input:
 
 async function requireLeader(service: SupabaseClient, teamId: string, userId: string): Promise<Role> {
   const role = await roleIn(service, teamId, userId);
-  if (!isLeader(role)) throw new ActionError(403, 'Only a team captain or owner can do that.');
-  return role as Role;
+  if (isLeader(role)) return role as Role;
+  // A school's or club's director, and the lead of the team's sport, run it without being on it.
+  if (await runsTeamForOrg(service, teamId, userId)) return 'captain';
+  throw new ActionError(403, 'Only a team captain or owner can do that.');
 }
 
 async function teamRow(service: SupabaseClient, teamId: string): Promise<{ id: string; name: string; join_policy: JoinPolicy; kit_colour: string | null; sport_id: string }> {

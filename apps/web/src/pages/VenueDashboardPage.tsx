@@ -10,6 +10,9 @@ import { googleMapsKey } from '../lib/googleMaps';
 import { createVenueAction, runAction } from '../lib/api';
 import { fetchMyVenues } from '../lib/venueBooking';
 import { findVenues } from '../lib/venues';
+import { fetchSports } from '../lib/matches';
+import SportChips from '../components/ui/SportChips';
+import { sportLabel } from '../components/GameCard';
 import type { MyVenue } from '../lib/venueBooking';
 import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Sheet, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
@@ -111,7 +114,11 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
   const [lat, setLat] = useState<number | null>(null);
   const [lng, setLng] = useState<number | null>(null);
   const [placeId, setPlaceId] = useState<string | null>(null);
-  const [sports, setSports] = useState('Football');
+  const [sports, setSports] = useState<string[]>([]);
+  const [sportList, setSportList] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    fetchSports().then(setSportList).catch(() => setSportList([]));
+  }, []);
   const [facilities, setFacilities] = useState('');
   const [contact, setContact] = useState('');
   // Asked up front, with nothing filled in: a venue without hours would be offered at any time of day.
@@ -151,7 +158,7 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
           lat: lat ?? undefined,
           lng: lng ?? undefined,
           googlePlaceId: placeId ?? undefined,
-          sports: sports.split(',').map((s) => s.trim()).filter(Boolean),
+          sports: sports.map((id) => sportLabel(sportList.find((s) => s.id === id)?.name)).filter(Boolean),
           facilityTypes: facilities.split(',').map((s) => s.trim()).filter(Boolean),
           contact: contact.trim() || undefined,
         },
@@ -226,9 +233,7 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
             {badHours ? 'Closing time must be after opening time.' : 'Different times on some days? Change them later in Setup.'}
           </span>
         </div>
-        <Field label="Sports" hint="Separate with commas">
-          <input className={fieldCls} value={sports} onChange={(e) => setSports(e.target.value)} />
-        </Field>
+        <SportChips sports={sportList} value={sports} onChange={setSports} />
         <Field label="Facilities" hint="e.g. floodlights, changing rooms, parking">
           <input className={fieldCls} value={facilities} onChange={(e) => setFacilities(e.target.value)} />
         </Field>
@@ -236,7 +241,7 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
           <input className={fieldCls} value={contact} onChange={(e) => setContact(e.target.value)} maxLength={120} />
         </Field>
         <p className="m-0 text-[13px] text-muted">Want players to pay online when they book? Once your venue is approved, you can turn it on in one step from its Setup.</p>
-        <Button type="submit" variant="primary" block disabled={busy || !name.trim() || !area.trim() || !opens || !closes || badHours || days.length === 0}>
+        <Button type="submit" variant="primary" block disabled={busy || !name.trim() || !area.trim() || !sports.length || !opens || !closes || badHours || days.length === 0}>
           {busy ? 'Sending…' : 'Send for approval'}
         </Button>
       </form>

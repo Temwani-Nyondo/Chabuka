@@ -117,6 +117,7 @@ export const matchSchema = z.object({
   level: levelSchema.nullable().optional(),
   kind: matchKindSchema,
   visibility: visibilitySchema,
+  crowd: z.enum(['adults', 'women', 'men']).optional(),
   status: matchStatusSchema,
   notes: z.string().nullable().optional(),
   circle_id: z.string().uuid().nullable().optional(),
@@ -142,6 +143,10 @@ export type Participant = z.infer<typeof participantSchema>;
 
 // Action inputs. The same schema validates in the web form, the API and
 // the MCP tools, so each rule is written once.
+export const CROWDS = ['adults', 'women', 'men'] as const;
+export type Crowd = (typeof CROWDS)[number];
+export const CROWD_LABELS: Record<Crowd, string> = { adults: 'Any adult', women: 'Women only', men: 'Men only' };
+
 export const createMatchSchema = z.object({
   sportId: z.string().uuid(),
   title: z.string().trim().min(1, 'Title is required').max(80),
@@ -156,6 +161,8 @@ export const createMatchSchema = z.object({
   capacity: z.number().int().min(2).max(1000).nullable().optional(),
   level: levelSchema,
   visibility: visibilitySchema.default('public'),
+  /** Who it is for. Every open game is for adults; it may be for women or men only. */
+  crowd: z.enum(CROWDS).optional(),
   notes: z.string().trim().max(500).optional(),
   circleId: z.string().uuid().optional(),
   // Book this venue slot for the game: the venue sees the request tied to the game.
@@ -606,6 +613,8 @@ export const competitionSchema = z.object({
   description: z.string().nullable().optional(),
   banner_url: z.string().nullable().optional(),
   location: z.string().nullable().optional(),
+  location_lat: z.number().nullable().optional(),
+  location_lng: z.number().nullable().optional(),
   venue_id: z.string().uuid().nullable().optional(),
   // The circle the event is published in (Phase 5), if any.
   circle_id: z.string().uuid().nullable().optional(),
@@ -826,6 +835,7 @@ export const circleSchema = z.object({
   id: z.string().uuid(),
   name: z.string().min(1).max(80),
   sport_id: z.string().uuid().nullable().optional(),
+  also_sport_ids: z.array(z.string()).optional(),
   area: z.string().nullable().optional(),
   description: z.string().nullable().optional(),
   age_bands: z.array(z.string()).default([]),
@@ -872,8 +882,10 @@ const circleCategorySchema = z.enum(CIRCLE_CATEGORIES);
 
 export const createCircleSchema = z.object({
   name: z.string().trim().min(1, 'Circle name is required').max(80),
-  /** Every circle is the community around one sport: that is how people find the circles they can join. */
+  /** The main sport: how people find the circles they can join. */
   sportId: z.string({ message: 'Pick the sport' }).uuid('Pick the sport'),
+  /** Other sports the circle also does. */
+  alsoSportIds: z.array(z.string().uuid()).max(10).optional(),
   area: z.string().trim().min(1, 'Area is required').max(80),
   description: z.string().trim().max(500).optional(),
   ageBands: z.array(z.string().trim().min(1).max(20)).max(5).default([]),
@@ -892,6 +904,7 @@ export const updateCircleSchema = z.object({
   circleId: z.string().uuid(),
   name: z.string().trim().min(1).max(80).optional(),
   sportId: z.string().uuid().optional(),
+  alsoSportIds: z.array(z.string().uuid()).max(10).optional(),
   description: z.string().trim().max(1000).nullable().optional(),
   area: z.string().trim().max(80).optional(),
   photoUrl: z.string().url().max(2000).nullable().optional(),

@@ -16,6 +16,8 @@ import { supabase } from '../lib/supabase';
 import { fetchCircleList, fetchFollowing, timeAgo } from '../lib/social';
 import type { CircleSummary, FeedItem } from '../lib/social';
 import { sportLabel } from '../components/GameCard';
+import SportChips from '../components/ui/SportChips';
+import { circleSports } from '../lib/circleSports';
 import { ArticleView, PhotoGrid, ReactionBar } from '../components/Social';
 import { Avatar, Badge, Button, Card, Chip, Crest, EmptyState, ErrorNote, PageHeader, Segmented, Sheet, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
@@ -52,7 +54,8 @@ export default function CirclesPage() {
   const tab = (params.get('tab') as Tab) || 'yours';
   const [data, setData] = useState<{ yours: CircleSummary[]; discover: CircleSummary[]; trending?: CircleSummary[]; mySportIds?: string[] } | null>(null);
   // Discover is browsed by sport: a circle is the community for one sport.
-  const [sportFilter, setSportFilter] = useState('');
+  const [sportFilter, setSportFilter] = useState<string[]>([]);
+  const toggleSport = (id: string) => setSportFilter((f) => (f.includes(id) ? f.filter((x) => x !== id) : [...f, id]));
   const [sports, setSports] = useState<Sport[]>([]);
   const [levels, setLevels] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -158,7 +161,7 @@ export default function CirclesPage() {
           <EmptyState icon={<Radio size={22} />} title="Nothing new to join" body="Start a circle for your sport and area." />
         ) : (
           <>
-            {data.trending?.length && !sportFilter ? (
+            {data.trending?.length && !sportFilter.length ? (
               <div className="flex flex-col gap-2">
                 <strong className="text-[15px]">Trending this month</strong>
                 <div className="flex gap-3 overflow-x-auto pb-1">
@@ -173,17 +176,17 @@ export default function CirclesPage() {
               </div>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              <Chip on={!sportFilter} onClick={() => setSportFilter('')}>All sports</Chip>
-              {[...new Set(data.discover.map((c) => c.circle.sport_id).filter((x): x is string => !!x))]
+              <Chip on={!sportFilter.length} onClick={() => setSportFilter([])}>All sports</Chip>
+              {[...new Set(data.discover.flatMap((c) => circleSports(c.circle)))]
                 .sort((a, b) => Number((data.mySportIds ?? []).includes(b)) - Number((data.mySportIds ?? []).includes(a)) || (sportName(a) ?? '').localeCompare(sportName(b) ?? ''))
                 .map((id) => (
-                  <Chip key={id} on={sportFilter === id} onClick={() => setSportFilter(sportFilter === id ? '' : id)}>
+                  <Chip key={id} on={sportFilter.includes(id)} onClick={() => toggleSport(id)}>
                     {sportName(id)}
                   </Chip>
                 ))}
             </div>
             <Card className="overflow-hidden">
-              {data.discover.filter((c) => !sportFilter || c.circle.sport_id === sportFilter).map((c) => {
+              {data.discover.filter((c) => !sportFilter.length || circleSports(c.circle).some((id) => sportFilter.includes(id))).map((c) => {
                 const reason = blockReason(c.circle, profile, levels);
                 const privacy = c.circle.privacy ?? 'public';
                 // Circles with rules, a welcome, or approval open the circle page so the person reads them first.
@@ -194,7 +197,7 @@ export default function CirclesPage() {
                       <CircleAvatar circle={c.circle} sport={sportName(c.circle.sport_id)} size={44} />
                       <span className="min-w-0">
                         <strong className="block truncate">{c.circle.name}</strong>
-                        <span className="block text-[13px] text-muted">{[sportName(c.circle.sport_id), c.circle.area, c.circle.category, `${c.memberCount} member${c.memberCount === 1 ? '' : 's'}`, privacy === 'private' ? 'Private' : null].filter(Boolean).join(' · ')}</span>
+                        <span className="block text-[13px] text-muted">{[circleSports(c.circle).map(sportName).join(', '), c.circle.area, c.circle.category, `${c.memberCount} member${c.memberCount === 1 ? '' : 's'}`, privacy === 'private' ? 'Private' : null].filter(Boolean).join(' · ')}</span>
                         {c.org ? <span className="block text-[12px] font-semibold text-brand-text">Official circle of {c.org.name}</span> : null}
                         {reason ? <span className="block text-[12px] text-muted">{reason}</span> : null}
                       </span>
@@ -322,9 +325,11 @@ export function FeedCard({ item }: { item: FeedItem }) {
 function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { open: boolean; sports: Sport[]; token: string; userId: string; onClose: () => void; onCreated: (id: string) => void }) {
   const [name, setName] = useState('');
   const [area, setArea] = useState('');
-  const [sportId, setSportId] = useState('');
+  const [sportIds, setSportIds] = useState<string[]>([]);
+  const sportId = sportIds[0] ?? '';
   const [description, setDescription] = useState('');
   const [ageBand, setAgeBand] = useState('');
+  const [only, setOnly] = useState<'' | 'Women' | 'Men'>('');
   const [level, setLevel] = useState('');
   const [photo, setPhoto] = useState<File | null>(null);
   const [joining, setJoining] = useState<CircleRulesValue>({ privacy: 'public', category: '', rules: [], welcome: '' });
@@ -337,7 +342,7 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
     try {
       const photoUrl = photo ? await uploadImage(`circle-photos/${userId}`, photo) : undefined;
       const out = (await createCircleAction(
-        { name: name.trim(), area: area.trim(), sportId, description: description.trim() || undefined, ageBands: ageBand ? [ageBand] : [], levels: level ? [level] : [], photoUrl, privacy: joining.privacy, rules: joining.rules, welcome: joining.welcome.trim() || undefined, category: joining.category || undefined },
+        { name: name.trim(), area: area.trim(), sportId, alsoSportIds: sportIds.slice(1), description: description.trim() || undefined, ageBands: ageBand ? [ageBand] : [], genders: only ? [only] : [], levels: level ? [level] : [], photoUrl, privacy: joining.privacy, rules: joining.rules, welcome: joining.welcome.trim() || undefined, category: joining.category || undefined },
         token,
       )) as { circle?: { id: string } };
       if (out.circle?.id) onCreated(out.circle.id);
@@ -355,28 +360,22 @@ function NewCircleSheet({ open, sports, token, userId, onClose, onCreated }: { o
         <Field label="Name">
           <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder="Lusaka Sunday Runners" />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Area">
-            <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} />
-          </Field>
-          <Field label="Sport">
-            <select className={fieldCls} value={sportId} onChange={(e) => setSportId(e.target.value)}>
-              <option value="" disabled>Pick the sport</option>
-              {sports.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {sportLabel(s.name)}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
+        <Field label="Area">
+          <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} />
+        </Field>
+        <SportChips sports={sports} value={sportIds} onChange={setSportIds} />
         <Field label="About (optional)">
           <textarea className={`${fieldCls} h-20 py-2`} value={description} maxLength={1000} onChange={(e) => setDescription(e.target.value)} />
         </Field>
         <div className="flex flex-col gap-1.5 text-[13px] font-semibold">
           Who can join (optional)
           <div className="flex flex-wrap gap-2">
-            {AGE_BANDS.map((b) => (
+            {(['Women', 'Men'] as const).map((g) => (
+              <Chip key={g} on={only === g} onClick={() => setOnly(only === g ? '' : g)}>
+                {g} only
+              </Chip>
+            ))}
+            {AGE_BANDS.filter((b) => b !== 'Under 18').map((b) => (
               <Chip key={b} on={ageBand === b} onClick={() => setAgeBand(ageBand === b ? '' : b)}>
                 {b}
               </Chip>

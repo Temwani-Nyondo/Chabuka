@@ -21,6 +21,8 @@ export interface ActivityBoardView {
     bornFrom: number | null;
     bornTo: number | null;
     sex: string | null;
+    startsAt?: string | null;
+    place?: string | null;
     places: { place: number; unitId: string; name: string; bib: string | null; points: number }[];
   }[];
   games: { id: string; home: string; away: string; homeScore: number; awayScore: number; startsAt: string | null }[];

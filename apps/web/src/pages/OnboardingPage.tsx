@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { GENDER_OPTIONS } from '../lib/gender';
 import { clearPendingInvite, peekPendingInvite, peekPendingNext } from '../lib/pendingInvite';
 import { afterClaimPath, claimInviteLinkAction, fetchInvitePreview } from '../lib/api';
 import type { InvitePreview } from '@chabuka/shared';
@@ -535,13 +536,13 @@ export default function OnboardingPage() {
             <p className="muted">Optional — helps place you in the right games.</p>
             <label className="field">
               Gender (optional)
-              <input
-                className="input"
-                value={gender}
-                onChange={(e) => setGender(e.target.value)}
-                placeholder="How you describe yourself"
-                maxLength={40}
-              />
+              <select className="input" value={gender} onChange={(e) => setGender(e.target.value)}>
+                {GENDER_OPTIONS.map((g) => (
+                  <option key={g.value} value={g.value}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
             </label>
           </>
         ) : null}

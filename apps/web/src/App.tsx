@@ -21,6 +21,8 @@ import CircleChannelPage from './pages/CircleChannelPage';
 // Screens most people open rarely (venue tools, races, golf, scoreboard, studio, admin...) load when first opened,
 // so the first visit downloads only the everyday app. They used to be one 1.4 MB file loaded before anything showed.
 const WaitAppConnectPage = lazy(() => import('./pages/WaitAppConnectPage'));
+const WaitAppPersonPage = lazy(() => import('./pages/WaitAppPersonPage'));
+const MoneyPage = lazy(() => import('./pages/MoneyPage'));
 const VenueWaitAppReturnPage = lazy(() => import('./pages/VenueWaitAppReturnPage'));
 const GolfDayCreatePage = lazy(() => import('./pages/GolfDayCreatePage'));
 const GolfDayPage = lazy(() => import('./pages/GolfDayPage'));
@@ -138,6 +140,7 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/connect/waitapp" element={<WaitAppConnectPage />} />
+        <Route path="/connect/waitapp-person" element={<WaitAppPersonPage />} />
         <Route path="/venues/waitapp/return" element={<VenueWaitAppReturnPage />} />
         <Route path="/scoreboard/:id/control" element={<ScoreboardControlPage />} />
         <Route element={<AppShell />}>
@@ -160,6 +163,7 @@ export default function App() {
           <Route path="competitions/new" element={<CompetitionCreatePage />} />
           <Route path="races/new" element={<RaceCreatePage />} />
           <Route path="circles/:id" element={<CircleChannelPage />} />
+          <Route path="money/:kind/:id" element={<MoneyPage />} />
           <Route path="creator/:handle" element={<CreatorPage />} />
           <Route path="creator/:handle/:postId" element={<CreatorPostPage />} />
           <Route path="c/:handle/:postId" element={<CreatorPostPage />} />

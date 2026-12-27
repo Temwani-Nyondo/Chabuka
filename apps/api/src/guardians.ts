@@ -93,6 +93,29 @@ async function guardianship(svc: SupabaseClient, guardianId: string, childId: st
   return data as Guardianship;
 }
 
+const crowdOf = (gender: string | null | undefined) => {
+  const g = (gender ?? '').trim().toLowerCase();
+  return g.startsWith('f') || g.startsWith('w') ? 'women' : g.startsWith('m') ? 'men' : null;
+};
+
+/** Of these people, who may be told about a game for this crowd. */
+export async function onlyThoseWhoFit(svc: SupabaseClient, crowd: string | null | undefined, ids: string[]): Promise<string[]> {
+  if (!ids.length || (crowd !== 'women' && crowd !== 'men')) return ids;
+  const { data } = await svc.from('profiles').select('id,gender').in('id', ids);
+  const fits = new Set(((data ?? []) as { id: string; gender: string | null }[]).filter((p) => crowdOf(p.gender) === crowd).map((p) => p.id));
+  return ids.filter((id) => fits.has(id));
+}
+
+/** Said before the database says it, in words. The rule itself is the database's (20270104000005). */
+export async function refuseUnlessCrowd(svc: SupabaseClient, userId: string, crowd: string | null | undefined, minorMessage: string): Promise<void> {
+  await refuseIfMinor(svc, userId, minorMessage);
+  if (crowd !== 'women' && crowd !== 'men') return;
+  const { data } = await svc.from('profiles').select('gender').eq('id', userId).maybeSingle();
+  const mine = crowdOf((data as { gender?: string | null } | null)?.gender);
+  if (mine === crowd) return;
+  throw new ActionError(403, mine ? `This is for ${crowd} only.` : `This is for ${crowd} only. Say which you are under You, then Settings.`);
+}
+
 /** For notifications: the guardians who should hear about each of these accounts that are children. */
 export async function guardiansFor(svc: SupabaseClient, ids: string[]): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();

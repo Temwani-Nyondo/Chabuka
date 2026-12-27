@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { GENDER_OPTIONS, genderValue } from '../lib/gender';
 import type { FormEvent, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ChevronDown, Copy, LogOut, Monitor, Moon, Sun } from 'lucide-react';
@@ -22,6 +23,7 @@ import type { AgentTokenRow } from '../lib/api';
 import { useIsAdmin } from '../lib/admin';
 import { CreatorSettings, PrivacySettings } from '../components/SettingsSocial';
 import MySportsEditor from '../components/MySportsEditor';
+import WaitAppPersonCard from '../components/WaitAppPersonCard';
 import PhoneNotifications from '../components/PhoneNotifications';
 import { isNativeApp } from '../native/platform';
 import { Avatar, Button, Card, Chip, ErrorNote, PageHeader, Segmented, cx } from '../components/ui';
@@ -98,10 +100,12 @@ export default function SettingsPage() {
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
   const [imgBusy, setImgBusy] = useState(false);
+  const [gender, setGender] = useState<'' | 'female' | 'male'>('');
   useEffect(() => {
     setName(profile?.name ?? '');
     setArea(profile?.area ?? '');
-  }, [profile?.name, profile?.area]);
+    setGender(genderValue(profile?.gender));
+  }, [profile?.name, profile?.area, profile?.gender]);
 
   const saveProfile = async (e: FormEvent) => {
     e.preventDefault();
@@ -109,7 +113,7 @@ export default function SettingsPage() {
     setProfileBusy(true);
     setProfileMsg(null);
     try {
-      await runAction('update_profile', { name: name.trim(), area: area.trim(), countryCode: place.country, timeZone: place.zone }, token);
+      await runAction('update_profile', { name: name.trim(), area: area.trim(), countryCode: place.country, timeZone: place.zone, gender: gender || null }, token);
       await refreshProfile();
       setProfileMsg('Saved');
     } catch (err) {
@@ -265,6 +269,13 @@ export default function SettingsPage() {
             Area
             <input className={fieldCls} value={area} maxLength={80} required onChange={(e) => setArea(e.target.value)} placeholder="Woodlands" />
           </label>
+          <label className="flex flex-col gap-1.5 text-[13px] font-semibold">
+            Gender
+            <select className={fieldCls} value={gender} onChange={(e) => setGender(e.target.value as '' | 'female' | 'male')}>
+              {GENDER_OPTIONS.map((g) => <option key={g.value} value={g.value}>{g.label}</option>)}
+            </select>
+            <span className="font-normal text-muted">Used for women's and men's games and circles. Not shown to other players.</span>
+          </label>
           <PlaceFields className="flex flex-col gap-1.5 text-[13px] font-semibold" country={place.country} zone={place.zone} onChange={(country, zone) => setPlace({ country, zone })} />
           <div className="flex items-center gap-3">
             <Button type="submit" variant="primary" disabled={profileBusy}>
@@ -288,6 +299,12 @@ export default function SettingsPage() {
       {token ? (
         <Block id="creator" title="Become a creator" sub="Publish match reports and news people can follow." collapsible>
           <CreatorSettings token={token} />
+        </Block>
+      ) : null}
+
+      {token ? (
+        <Block id="waitapp" title="WaitApp">
+          <WaitAppPersonCard token={token} />
         </Block>
       ) : null}
 

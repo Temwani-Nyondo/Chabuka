@@ -17,7 +17,7 @@ interface Activity { id: string; org_id: string; name: string; status: string; s
 interface GroupRow { id: string; set_id: string; org_id: string; name: string; colour: string | null; head_count: number | null }
 interface SharedRow { id: string; season_id: string; name: string; colour: string | null }
 interface MemberRow { season_id: string; shared_group_id: string; org_id: string; group_id: string; confirmed_at: string | null }
-interface EventRow { id: string; season_id: string; name: string; relay: boolean; born_from: number | null; born_to: number | null; sex: string | null; sort: number }
+interface EventRow { id: string; season_id: string; name: string; relay: boolean; born_from: number | null; born_to: number | null; sex: string | null; sort: number; starts_at?: string | null; place?: string | null }
 interface PlaceRow { id: string; event_id: string; place: number; unit_id: string; bib: string | null }
 
 const rowsOf = <T>(r: { data: unknown }): T[] => (r.data ?? []) as T[];
@@ -174,6 +174,8 @@ async function board(svc: SupabaseClient, a: Activity) {
       bornFrom: e.born_from,
       bornTo: e.born_to,
       sex: e.sex,
+      startsAt: e.starts_at?.slice(0, 5) ?? null,
+      place: e.place ?? null,
       places: e.places.filter((p) => unit.has(p.unit_id)).map((p) => ({ place: p.place, unitId: p.unit_id, name: unit.get(p.unit_id)!.name, bib: p.bib, points: placePoints(rules, p.place, e.relay) })),
     })),
     games,
@@ -228,7 +230,7 @@ export async function activityView(svc: SupabaseClient, userId: string, seasonId
 
 /** Activities an organisation hosts, and the ones it takes part in. */
 export async function orgActivities(svc: SupabaseClient, userId: string, orgId: string) {
-  await requireStaff(svc, orgId, userId, ['director', 'admin', 'coach']);
+  await requireStaff(svc, orgId, userId, ['director', 'admin', 'coach', 'lead']);
   const hosted = rowsOf<Activity>(await svc.from('seasons').select('*').eq('org_id', orgId)).filter((s) => s.kind);
   const joined = rowsOf<{ season_id: string }>(await svc.from('season_members').select('season_id').eq('org_id', orgId).eq('status', 'approved')).map((m) => m.season_id);
   const others = joined.length ? rowsOf<Activity>(await svc.from('seasons').select('*').in('id', joined)).filter((s) => s.kind && s.org_id !== orgId) : [];
@@ -321,7 +323,7 @@ export async function recordPlaces(svc: SupabaseClient, userId: string, raw: unk
   const input = z.object({ eventId: uuid, places: z.array(z.object({ place: z.number().int().min(1).max(50), unitId: uuid, bib: z.string().regex(/^\d{1,6}$/, 'Bib and lane numbers are digits only.').optional() })).max(60) }).parse(raw);
   const e = await eventRow(svc, input.eventId);
   const a = await load(svc, e.season_id);
-  await requireStaff(svc, a.org_id, userId, ['director', 'admin', 'coach']);
+  await requireStaff(svc, a.org_id, userId, ['director', 'admin', 'coach', 'lead']);
   const known = new Set((await unitsOf(svc, a)).map((u) => u.id));
   if (input.places.some((p) => !known.has(p.unitId))) throw new ActionError(409, 'One of those is not taking part.');
   await svc.from('activity_event_places').delete().eq('event_id', e.id);

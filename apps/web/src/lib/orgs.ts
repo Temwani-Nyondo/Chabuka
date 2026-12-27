@@ -2,9 +2,12 @@ import { API_BASE } from './api';
 
 // Organisations: schools, clubs and academies (orgs.ts on the API).
 
-export type OrgKind = 'school' | 'club' | 'academy' | 'association' | 'ngo' | 'corporate' | 'faith' | 'community';
+export type OrgKind = 'school' | 'club' | 'academy' | 'association' | 'ngo' | 'corporate' | 'faith' | 'community' | 'college' | 'university';
+
+/** Schools, colleges and universities get the sport-year screens: our sports, calendar, grounds. */
+export const isEducation = (kind: string) => kind === 'school' || kind === 'college' || kind === 'university';
 export type CharityStatus = 'none' | 'submitted' | 'verified' | 'rejected';
-export type StaffRole = 'director' | 'coach' | 'admin';
+export type StaffRole = 'director' | 'coach' | 'admin' | 'lead';
 
 export interface MyOrg {
   id: string;
@@ -39,6 +42,8 @@ export interface OrgTeam {
   category: string | null;
   squad: string[];
   coaches: string[];
+  captainId?: string | null;
+  patronId?: string | null;
 }
 
 export interface OrgView {
@@ -47,7 +52,7 @@ export interface OrgView {
   };
   role: StaffRole;
   events: { id: string; name: string; kind: string; status: string; startsOn: string | null; visibility: string; category: string | null }[];
-  staff: { userId: string; name: string; role: StaffRole; title: string | null }[];
+  staff: { userId: string; name: string; role: StaffRole; title: string | null; sportIds?: string[] }[];
   players: OrgPlayer[];
   teams: OrgTeam[];
   /** Official circles, one per sport. */
@@ -65,7 +70,7 @@ export interface RosterRow {
   ref?: string;
 }
 
-async function call<T>(path: string, token: string | null, init: { method?: string; body?: unknown } = {}, fallback = 'Something went wrong.'): Promise<T> {
+export async function call<T>(path: string, token: string | null, init: { method?: string; body?: unknown } = {}, fallback = 'Something went wrong.'): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
@@ -119,9 +124,20 @@ export const ORG_KIND_LABEL: Record<OrgKind, string> = {
   corporate: 'Company',
   faith: 'Church or faith group',
   community: 'Community group',
+  college: 'College',
+  university: 'University',
 };
-export const ORG_KINDS: OrgKind[] = ['school', 'club', 'academy', 'association', 'ngo', 'corporate', 'faith', 'community'];
-export const ROLE_LABEL: Record<StaffRole, string> = { director: 'Director', coach: 'Coach', admin: 'Admin' };
+export const ORG_KINDS: OrgKind[] = ['school', 'college', 'university', 'club', 'academy', 'association', 'ngo', 'corporate', 'faith', 'community'];
+export const ROLE_LABEL: Record<StaffRole, string> = { director: 'Director', coach: 'Coach', admin: 'Admin', lead: 'Sport lead' };
+
+export const setSportLead = (token: string, orgId: string, staffUserId: string, sportIds: string[]) => post<{ role: StaffRole }>('/api/orgs/staff/sports', token, { orgId, staffUserId, sportIds }, 'Could not save their sports.');
+
+export const setClubCaptain = (token: string, teamId: string, playerId: string | null) => post('/api/orgs/teams/captain', token, { teamId, playerId }, 'Could not set the captain.');
+export const setPatron = (token: string, orgId: string, teamId: string, staffUserId: string | null) => post('/api/orgs/patron', token, { orgId, teamId, staffUserId }, 'Could not set the patron.');
+
+export async function fetchRunsTeam(token: string, teamId: string): Promise<boolean> {
+  return (await call<{ runs: boolean }>(`/api/teams/${teamId}/runs`, token, {}, 'Could not load.')).runs;
+}
 
 // --- roster spreadsheet (CSV; Excel and Google Sheets save as CSV) -------------------------------------------------
 export const ROSTER_TEMPLATE = 'Name,Date of birth,Sex,Grade,Ref\nChipo Banda,2014-05-01,F,Grade 6,KP-0142\n';

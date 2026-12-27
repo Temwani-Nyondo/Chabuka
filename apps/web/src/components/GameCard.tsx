@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { CROWD_LABELS } from '@chabuka/shared';
 import { Link } from 'react-router-dom';
 import { MapPin, Repeat } from 'lucide-react';
 import { LEVEL_LABELS, dayIn, turnout } from '@chabuka/shared';
@@ -107,6 +108,7 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy, later
             </span>
           </Badge>
           {match.kind === 'team-vs-team' ? <Badge tone="muted">Team game</Badge> : null}
+          {match.crowd && match.crowd !== 'adults' ? <Badge tone="muted">{CROWD_LABELS[match.crowd]}</Badge> : null}
         </span>
         {status ? (
           <Badge tone={status.tone}>{status.label}</Badge>

@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { createTeamSchema, NEW_TEAM_CATEGORIES, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
 import type { Sport, TeamCategory } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import FeeNote from './FeeNote';
 import { createTeamAction } from '../lib/api';
 import { fetchSports } from '../lib/matches';
 
@@ -153,6 +154,7 @@ export default function CreateTeamForm({ onDone }: { onDone: () => void }) {
               maxLength={80}
             />
           </label>
+          {session?.access_token ? <FeeNote token={session.access_token} kind="team" /> : null}
         </>
       ) : null}
       {error ? <p className="error">{error}</p> : null}

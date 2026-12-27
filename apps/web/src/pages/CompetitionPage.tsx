@@ -1,4 +1,5 @@
 import { useDataChanged } from '../lib/dataChanged';
+import { directionsTo } from '../lib/directions';
 import SquadSheet from '../components/league/SquadSheet';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -242,6 +243,7 @@ export default function CompetitionPage() {
             </span>
             <span className="inline-flex items-center gap-1.5">
               <MapPin size={15} /> {view.venueName ?? c.location ?? c.area}
+              {directionsTo(c.location_lat, c.location_lng) ? <a className="font-semibold text-brand-text" href={directionsTo(c.location_lat, c.location_lng)!} target="_blank" rel="noreferrer">Directions</a> : null}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <Users size={15} /> {approved.length}/{c.max_entries} teams
@@ -1392,6 +1394,8 @@ function EditForm({ view, busy, onSave }: { view: CompetitionView; busy: boolean
     description: c.description ?? '',
     bannerUrl: c.banner_url ?? null,
     location: c.location ?? '',
+    locationLat: c.location_lat ?? null,
+    locationLng: c.location_lng ?? null,
     hostName: c.host_name ?? '',
     hostLogoUrl: c.host_logo_url ?? null,
     hostContact: c.host_contact ?? '',

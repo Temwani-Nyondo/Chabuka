@@ -31,7 +31,9 @@ export default function MyWeekCard({ sports }: { sports?: Sport[] }) {
   const [all, setAll] = useState<Sport[]>(sports ?? []);
   const [week, setWeek] = useState<MyWeek | null>(null);
   const [open, setOpen] = useState(false);
-  const [sportId, setSportId] = useState('');
+  // Several sports can be given the same times at once.
+  const [sportIds, setSportIds] = useState<string[]>([]);
+  const sportId = sportIds[0] ?? '';
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [invite, setInvite] = useState(true);
   const [radius, setRadius] = useState(10);
@@ -51,9 +53,14 @@ export default function MyWeekCard({ sports }: { sports?: Sport[] }) {
   // A sport not set yet starts from the times already given for playing in general.
   const slotsFor = (id: string) => new Set((week.sports.find((s) => s.sportId === id)?.slots ?? (week.sports.length ? [] : week.general)).map(key));
   const choose = (id: string) => {
-    setSportId(id);
+    setSportIds(id ? [id] : []);
     setPicked(slotsFor(id));
     setError(null);
+  };
+  // The first sport picked brings its times; adding another keeps what is on screen.
+  const toggle = (id: string) => {
+    if (!sportIds.length) return choose(id);
+    setSportIds((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
   };
   const edit = (id?: string) => {
     setInvite(week.invite);
@@ -69,7 +76,7 @@ export default function MyWeekCard({ sports }: { sports?: Sport[] }) {
         const [day, timeBand] = k.split('-');
         return { day: Number(day), timeBand };
       });
-      await runAction('set_my_week', { sportId, slots, invite, radiusKm: radius }, token);
+      for (const id of sportIds) await runAction('set_my_week', { sportId: id, slots, invite, radiusKm: radius }, token);
       setWeek(await fetchMyWeek(token));
       setOpen(false);
     } catch (e) {
@@ -109,7 +116,7 @@ export default function MyWeekCard({ sports }: { sports?: Sport[] }) {
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap gap-2" role="group" aria-label="Sport">
             {all.map((s) => (
-              <Chip key={s.id} on={sportId === s.id} onClick={() => choose(s.id)}>
+              <Chip key={s.id} on={sportIds.includes(s.id)} onClick={() => toggle(s.id)}>
                 {sportLabel(s.name)}
               </Chip>
             ))}
@@ -160,7 +167,7 @@ export default function MyWeekCard({ sports }: { sports?: Sport[] }) {
           <p className="m-0 text-[13px] text-muted">Organisers see how many players usually play then, never who.</p>
           {error ? <ErrorNote>{error}</ErrorNote> : null}
           <Button variant="primary" disabled={busy || !sportId} onClick={() => void save()}>
-            {busy ? 'Saving…' : `Save ${nameOf(sportId)}`}
+            {busy ? 'Saving…' : sportIds.length > 1 ? `Save for ${sportIds.length} sports` : `Save ${nameOf(sportId)}`}
           </Button>
         </div>
       </Sheet>

@@ -9,6 +9,17 @@ export interface GooglePlacePick {
   lat?: number;
   lng?: number;
   areaText?: string;
+  /** The neighbourhood or town, for finding things nearby. */
+  neighbourhood?: string;
+}
+
+const NEAR = ['sublocality', 'sublocality_level_1', 'neighborhood', 'locality', 'administrative_area_level_2'];
+function neighbourhoodOf(parts: { types: string[]; name: string }[]): string | undefined {
+  for (const type of NEAR) {
+    const hit = parts.find((p) => p.types.includes(type));
+    if (hit?.name) return hit.name.slice(0, 80);
+  }
+  return undefined;
 }
 
 interface Props {
@@ -69,7 +80,7 @@ export default function GooglePlacePicker({ onPick }: Props) {
           const text = first?.formatted_address ?? `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
           if (inputRef.current) inputRef.current.value = text;
           setHint(`Pin: ${text}`);
-          onPick({ lat, lng, placeId: first?.place_id, venueName: text, areaText: text });
+          onPick({ lat, lng, placeId: first?.place_id, venueName: text, areaText: text, neighbourhood: neighbourhoodOf((first?.address_components ?? []).map((c) => ({ types: c.types, name: c.long_name }))) });
         });
       };
 
@@ -138,7 +149,7 @@ export default function GooglePlacePicker({ onPick }: Props) {
         const g = window.google;
         if (!g || !mapObjRef.current || !markerRef.current) return;
         const place = new g.maps.places.Place({ id: suggestion.placeId });
-        await place.fetchFields({ fields: ['displayName', 'formattedAddress', 'location'] });
+        await place.fetchFields({ fields: ['displayName', 'formattedAddress', 'location', 'addressComponents'] });
         sessionRef.current = new g.maps.places.AutocompleteSessionToken();
         const loc = place.location;
         if (!loc) return;
@@ -158,6 +169,7 @@ export default function GooglePlacePicker({ onPick }: Props) {
           placeId: suggestion.placeId,
           venueName: label,
           areaText: place.formattedAddress ?? label,
+          neighbourhood: neighbourhoodOf((place.addressComponents ?? []).map((c) => ({ types: c.types, name: c.longText ?? '' }))),
         });
       } catch {
         setHint('Could not load that place — try another, or drop a pin.');

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { z } from 'zod';
 import { actionNameSchema } from '@chabuka/shared';
@@ -31,6 +32,9 @@ import * as prompts from './prompts.js';
 import * as pool from './pool.js';
 import * as seasons from './seasons.js';
 import * as activities from './activities.js';
+import * as schoolLife from './schoolLife.js';
+import * as grounds from './grounds.js';
+import * as alumni from './alumni.js';
 import * as billing from './billing.js';
 import * as stakes from './stakes.js';
 import * as races from './races.js';
@@ -384,10 +388,41 @@ const guestRoute = (path: string, label: string, run: (m: typeof import('./guest
   });
 guestRoute('/api/public/guest-bookings', 'guest booking', (m, req) => m.startGuestBooking(createServiceClient(), req.body, String(req.headers['x-forwarded-for'] ?? req.ip ?? '').split(',')[0]!.trim() || null));
 guestRoute('/api/public/guest-bookings/:token', 'guest booking view', (m, req) => m.guestView(createServiceClient(), String(req.params['token'])), 'get');
-guestRoute('/api/public/guest-bookings/:token/send', 'guest booking send', (m, req) => m.sendGuestBooking(createServiceClient(), String(req.params['token'])));
 guestRoute('/api/public/guest-bookings/:token/cancel', 'guest booking cancel', (m, req) => m.cancelGuestBooking(createServiceClient(), String(req.params['token'])));
 
 // WaitApp's coming sport events, shown beside Chabuka's games. Public on WaitApp already.
+// WaitApp -> Chabuka: what a connected business shows here. Server to server only: it names connected WaitApp accounts.
+app.get('/api/public/waitapp-page/:restaurantId', async (req, res) => {
+  try {
+    const { partnerSecret } = await import('./waitapp.js');
+    const sent = Buffer.from(String(req.header('x-partner-secret') ?? ''));
+    const secret = Buffer.from(partnerSecret());
+    if (sent.length !== secret.length || !timingSafeEqual(sent, secret)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const { businessPage } = await import('./waitappPages.js');
+    res.json({ page: await businessPage(createServiceClient(), String(req.params['restaurantId']).slice(0, 128)) });
+  } catch (err) {
+    sendError(res, err, 'waitapp page');
+  }
+});
+
+// The WaitApp side of a circle or a club: coming dates there and the one follower number.
+app.get('/api/public/waitapp-side/:kind/:id', async (req, res) => {
+  const parsed = z.object({ kind: z.enum(['org', 'circle']), id: z.string().uuid() }).safeParse(req.params);
+  if (!parsed.success) {
+    res.status(404).json({ error: 'Not found.' });
+    return;
+  }
+  try {
+    const { waitappSide } = await import('./waitappPages.js');
+    res.json({ side: await waitappSide(createServiceClient(), parsed.data.kind, parsed.data.id) });
+  } catch (err) {
+    sendError(res, err, 'waitapp side');
+  }
+});
+
 app.get('/api/public/waitapp-calendar', async (_req, res) => {
   try {
     res.set('Cache-Control', 'public, max-age=60');
@@ -989,6 +1024,14 @@ socialGet('/api/circles/:id/requests', 'circle join requests', (u, p) => circleT
 socialGet('/api/circles/:id/invitable', 'people to invite', (u, p) => circleTools.peopleToInvite(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/my/circles-for-sharing', 'circles for sharing', (u) => circleTools.myCirclesForSharing(createServiceClient(), u));
 
+app.get('/api/public/orgs/:id/spaces', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await grounds.openSpaces(createServiceClient(), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'open spaces');
+  }
+});
 app.get('/api/public/orgs/:id', async (req, res) => {
   try {
     res.set('Cache-Control', 'public, max-age=60');
@@ -1662,6 +1705,17 @@ socialGet('/api/orgs/:id/groups', 'organisation groups', (u, p) => orgGroups.gro
 socialGet('/api/orgs/:id/activities', 'organisation activities', (u, p) => activities.orgActivities(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/activities/:id', 'activity', (u, p) => activities.activityView(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/orgs/mine', 'my organisations', (u) => orgs.myOrgs(createServiceClient(), u));
+socialGet('/api/orgs/:id/calendar', 'calendar', (u, p) => schoolLife.orgCalendar(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/timetable', 'P.E. timetable', (u, p) => schoolLife.timetable(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/duties', 'duty rota', (u, p) => schoolLife.duties(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/awards', 'awards', (u, p) => schoolLife.awards(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/grounds', 'grounds', (u, p) => grounds.groundsView(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/my-space-requests', 'my space requests', (u, p) => grounds.mySpaceRequests(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/teams/:id/pitches', 'team pitches', (u, p) => grounds.teamPitches(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/former-students', 'former students', (u, p) => alumni.alumniList(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/orgs/:id/former-students/me', 'your former-student status', (u, p) => alumni.myAlumni(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/activities/:id/run-sheet', 'run sheet', (u, p) => schoolLife.runSheet(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/my-entries', 'your sports day entries', (u) => schoolLife.myEntries(createServiceClient(), u));
 socialGet('/api/orgs/:id/standing', 'your place in this organisation', (u, p) => orgs.myOrgStanding(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/orgs/:id', 'organisation', (u, p) => orgs.orgView(createServiceClient(), u, uuidOr404(p['id'])));
 const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
@@ -1679,6 +1733,26 @@ const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string
   ['/api/activities/shared/copy', activities.copyShared],
   ['/api/activities/shared/team', activities.createSharedTeam],
   ['/api/orgs/sports', orgGroups.setOrgSports],
+  ['/api/orgs/timetable', schoolLife.addLesson],
+  ['/api/orgs/timetable/remove', schoolLife.removeLesson],
+  ['/api/orgs/duties', schoolLife.addDuty],
+  ['/api/orgs/duties/remove', schoolLife.removeDuty],
+  ['/api/orgs/awards', schoolLife.giveAward],
+  ['/api/orgs/awards/remove', schoolLife.removeAward],
+  ['/api/orgs/patron', schoolLife.setPatron],
+  ['/api/orgs/teams/captain', orgs.setClubCaptain],
+  ['/api/activities/events/time', schoolLife.setEventTime],
+  ['/api/activities/entries', schoolLife.setEntries],
+  ['/api/orgs/level', grounds.setLevel],
+  ['/api/orgs/place', grounds.setPlace],
+  ['/api/orgs/spaces', grounds.saveSpace],
+  ['/api/orgs/spaces/remove', grounds.removeSpace],
+  ['/api/spaces/request', grounds.requestSpace],
+  ['/api/spaces/decide', grounds.decideSpaceRequest],
+  ['/api/spaces/book', grounds.bookOwn],
+  ['/api/spaces/cancel', grounds.cancelOwn],
+  ['/api/orgs/former-students', alumni.applyAlumni],
+  ['/api/orgs/former-students/decide', alumni.decideAlumni],
   ['/api/orgs/my-title', orgGroups.setMyTitle],
   ['/api/orgs/group-sets', orgGroups.createGroupSet],
   ['/api/orgs/group-sets/remove', orgGroups.removeGroupSet],
@@ -1693,6 +1767,7 @@ const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string
   ['/api/orgs/staff/invite', orgs.inviteStaff],
   ['/api/orgs/staff/claim', orgs.claimStaffInvite],
   ['/api/orgs/staff/remove', orgs.removeStaff],
+  ['/api/orgs/staff/sports', orgs.setSportLead],
   ['/api/orgs/roster/import', orgs.importRoster],
   ['/api/orgs/roster/update', orgs.updateMember],
   ['/api/orgs/roster/renew-claim', orgs.renewClaim],
@@ -1768,6 +1843,7 @@ socialGet('/api/leagues/:id/next-season', 'next season', (u, p, q) => leagues.ne
 socialGet('/api/teams/:id/claim', 'team claim', (u, p) => teamClaims.teamClaimState(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/teams-find', 'find teams', (u, _p, q) => teamClaims.findTeams(createServiceClient(), u, String(q['search'] ?? '')));
 // The yearly fee: where each of these stands, for the people who can pay it.
+socialGet('/api/fees/quote', 'yearly fee price', (u, _p, q) => import('./fees.js').then((f) => f.feeQuote(createServiceClient(), u, q['kind'] === 'school' ? 'school' : 'team')));
 socialGet('/api/fees', 'yearly fee', (u, _p, q) => import('./fees.js').then((f) => f.feeStatus(createServiceClient(), u, { teamIds: String(q['teamIds'] ?? '').split(',').filter(Boolean), orgId: q['orgId'] || undefined })));
 socialGet('/api/admin/fees', 'fee report', (u) => import('./fees.js').then((f) => f.feeReport(createServiceClient(), u)));
 socialGet('/api/team-merges', 'team merges', (u) => teamClaims.pendingMerges(createServiceClient(), u));
@@ -2201,7 +2277,7 @@ app.delete('/api/waitapp/link', async (req, res) => {
   }
 });
 
-const entityParams = z.object({ kind: z.enum(['org', 'circle']), id: z.string().uuid() });
+const entityParams = z.object({ kind: z.enum(['team', 'org', 'circle']), id: z.string().uuid() });
 
 app.post('/api/waitapp/organiser', async (req, res) => {
   const userId = await authedUserId(req, res);
@@ -2246,6 +2322,69 @@ app.delete('/api/waitapp/organiser/:kind/:id', async (req, res) => {
     res.json({ ok: true });
   } catch (err) {
     sendError(res, err, 'waitapp organiser unlink');
+  }
+});
+
+// Connecting your own two accounts, and a circle choosing what WaitApp may show.
+function personRoute(method: 'get' | 'post' | 'put' | 'delete', path: string, label: string, run: (m: typeof import('./waitappPages.js'), userId: string, req: express.Request) => Promise<unknown>) {
+  app[method](path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.json(await run(await import('./waitappPages.js'), userId, req));
+    } catch (err) {
+      sendError(res, err, label);
+    }
+  });
+}
+const circleId = (req: express.Request) => z.string().uuid().parse(req.params['id']);
+personRoute('get', '/api/waitapp/person', 'waitapp person read', async (m, u) => ({ account: await m.personAccount(createServiceClient(), u) }));
+personRoute('post', '/api/waitapp/person/start', 'waitapp person start', (m, u) => m.startPersonConnect(createServiceClient(), u));
+personRoute('post', '/api/waitapp/person', 'waitapp person connect', async (m, u, req) => ({ account: await m.completePersonConnect(createServiceClient(), u, req.body) }));
+personRoute('delete', '/api/waitapp/person', 'waitapp person disconnect', async (m, u) => (await m.removePersonConnect(createServiceClient(), u), { ok: true }));
+personRoute('get', '/api/circles/:id/waitapp-sharing', 'circle sharing read', (m, u, req) => m.circleSharing(createServiceClient(), circleId(req), u));
+personRoute('put', '/api/circles/:id/waitapp-sharing', 'circle sharing', (m, u, req) => m.setCircleSharing(createServiceClient(), circleId(req), u, req.body));
+
+// The money page of a team, club or circle: membership fees, who has paid, fundraisers (money.ts).
+function moneyRoute(method: 'get' | 'post', path: string, label: string, run: (m: typeof import('./money.js'), userId: string, req: express.Request) => Promise<unknown>) {
+  app[method](path, async (req, res) => {
+    const userId = await authedUserId(req, res);
+    if (!userId) return;
+    try {
+      res.json(await run(await import('./money.js'), userId, req));
+    } catch (err) {
+      sendError(res, err, label);
+    }
+  });
+}
+const itemId = (req: express.Request) => z.string().uuid().parse(req.params['id']);
+moneyRoute('get', '/api/money-due', 'money due', (m, u) => m.myDues(createServiceClient(), u));
+moneyRoute('get', '/api/money/:kind/:id', 'money read', (m, u, req) => {
+  const p = entityParams.parse(req.params);
+  return m.moneyPage(createServiceClient(), u, p.kind, p.id);
+});
+moneyRoute('post', '/api/money/:kind/:id', 'money create', (m, u, req) => {
+  const p = entityParams.parse(req.params);
+  return m.createMoneyItem(createServiceClient(), u, p.kind, p.id, req.body);
+});
+moneyRoute('post', '/api/money-items/:id/close', 'money close', (m, u, req) => m.closeMoneyItem(createServiceClient(), u, itemId(req)));
+moneyRoute('post', '/api/money-items/:id/mark', 'money mark', (m, u, req) => m.markPaid(createServiceClient(), u, itemId(req), req.body));
+moneyRoute('post', '/api/money-items/:id/pay', 'money pay', (m, u, req) => m.membershipPayLink(createServiceClient(), u, itemId(req), req.body));
+
+// Whether the person runs this team for its school or club (director, or the sport's lead).
+app.get('/api/teams/:id/runs', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  const id = z.string().uuid().safeParse(req.params['id']);
+  if (!id.success) {
+    res.status(404).json({ error: 'Not found.' });
+    return;
+  }
+  try {
+    const { runsTeamForOrg } = await import('./sportLeads.js');
+    res.json({ runs: await runsTeamForOrg(createServiceClient(), id.data, userId) });
+  } catch (err) {
+    sendError(res, err, 'team runs');
   }
 });
 

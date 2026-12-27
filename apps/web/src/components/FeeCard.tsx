@@ -27,7 +27,7 @@ export default function FeeCard({ token, teamId, orgId }: { token: string; teamI
   const fee = teamId ? status?.teams[0] : status?.school;
   if (!status?.on || !fee || fee.state === 'free' || fee.state === 'off') return null;
 
-  const who = teamId && status.teams[0]?.schoolId ? 'The school’s yearly fee' : 'Yearly fee';
+  const who = teamId && status.teams[0]?.schoolId ? 'The yearly fee for all its teams' : 'Yearly fee';
   const line = {
     paid: `Paid until ${fee.until ? longDay(fee.until) : ''}`,
     grace: `Ran out. Everything keeps working until ${fee.until ? longDay(fee.until) : ''}`,
@@ -66,6 +66,19 @@ export default function FeeCard({ token, teamId, orgId }: { token: string; teamI
           </Button>
         ) : null}
       </div>
+      {!isNativeApp() && status.receipts?.length ? (
+        <details>
+          <summary className="cursor-pointer text-[13px] font-semibold">Receipts</summary>
+          <ul className="m-0 mt-1 flex list-none flex-col gap-1.5 p-0 text-[13px] text-muted">
+            {status.receipts.map((r) => (
+              <li key={r.reference}>
+                {formatMoney(r.amount, r.currency)} paid on {longDay(r.paidAt.slice(0, 10))} for {r.names}
+                {r.coversTo ? `, covering to ${longDay(r.coversTo)}` : ''}. Reference {r.reference}.
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       <ErrorNote>{error}</ErrorNote>
     </Card>
   );

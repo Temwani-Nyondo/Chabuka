@@ -44,7 +44,7 @@ import type { Write } from './lifecycle.js';
 import { notes } from './notes.js';
 import type { Told } from './notes.js';
 import { venueCall } from './waitapp.js';
-import { isMinor } from './guardians.js';
+import { isMinor, refuseUnlessCrowd } from './guardians.js';
 import { makeBookingGames, venueLost, type BookingPlan } from './bookingGames.js';
 import { changeMatch } from './games.js';
 
@@ -1078,13 +1078,14 @@ async function planFor(svc: SupabaseClient, userId: string, input: ReturnType<ty
   if (!g.sportId) throw new ActionError(400, 'Choose the sport.');
   if (input.purpose === 'open') {
     if (!g.capacity) throw new ActionError(400, 'How many players?');
+    await refuseUnlessCrowd(svc, userId, g.crowd, "Under-18s don't host open games on Chabuka.");
     if (g.circleId) {
       const { data } = await svc.from('circle_members').select('removed_at').eq('circle_id', g.circleId).eq('user_id', userId).maybeSingle();
       if (!data || (data as { removed_at: string | null }).removed_at) throw new ActionError(403, 'You can only share a game to a circle you are in.');
     }
   }
   const kind = input.purpose === 'open' ? 'open' : 'private';
-  return { purpose: input.purpose, plan: { kind, sportId: g.sportId, ...(g.capacity ? { capacity: g.capacity } : {}), ...(kind === 'open' && g.circleId ? { circleId: g.circleId } : {}), ...common } };
+  return { purpose: input.purpose, plan: { kind, sportId: g.sportId, ...(g.capacity ? { capacity: g.capacity } : {}), ...(kind === 'open' && g.circleId ? { circleId: g.circleId } : {}), ...(kind === 'open' && g.crowd ? { crowd: g.crowd } : {}), ...common } };
 }
 
 /**

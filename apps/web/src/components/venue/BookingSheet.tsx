@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
+import CrowdField from '../CrowdField';
+import type { Crowd } from '@chabuka/shared';
 import type { ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Check, Globe, Lock, Repeat, Users } from 'lucide-react';
 import { LEVEL_LABELS, addDaysYmd, formatMoney, priceLine } from '@chabuka/shared';
 import { runAction } from '../../lib/api';
@@ -18,7 +21,7 @@ import { slotLength } from './SlotTypesEditor';
 
 // Book a slot in three short steps: the slot, who is playing, then check and send. The bar at the bottom always shows
 // the time and the price. A fixture or an existing game already says who is playing, so that step is left out.
-// Without an account it is a private booking: name, phone and email, then a link to tap in the email.
+// Without an account it is a private booking: name, phone and email, sent straight to the venue.
 
 export interface BookingFixed {
   fixtureId?: string;
@@ -87,6 +90,7 @@ export default function BookingSheet({
   onSignIn?: () => void;
 }) {
   const guest = !token;
+  const navigate = useNavigate();
   const tee = space.booking_kind === 'tee' ? space.tee : null;
   const typed = !tee && !!space.sessions?.length;
   const asksWho = !guest && !tee && !fixed?.fixtureId && !fixed?.matchId && !fixed?.competitionId;
@@ -103,6 +107,7 @@ export default function BookingSheet({
   const [purpose, setPurpose] = useState<Purpose | null>(null);
   const [teamId, setTeamId] = useState('');
   const [kind, setKind] = useState<'training' | 'match'>('training');
+  const [crowd, setCrowd] = useState<Crowd | ''>('');
   const [opponent, setOpponent] = useState<{ id: string; name: string } | null>(null);
   const [opponentQuery, setOpponentQuery] = useState('');
   const [opponents, setOpponents] = useState<{ id: string; name: string; area: string | null }[]>([]);
@@ -118,7 +123,6 @@ export default function BookingSheet({
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [adult, setAdult] = useState(false);
-  const [emailed, setEmailed] = useState<string | null>(null);
   const [teams, setTeams] = useState<MyTeam[]>([]);
   const [circles, setCircles] = useState<CircleListing[]>([]);
   const [games, setGames] = useState<{ id: string; title: string }[]>([]);
@@ -187,14 +191,14 @@ export default function BookingSheet({
   const lastDate = addDaysYmd(date, (weeks - 1) * 7);
 
   const whoReady =
-    purpose === 'team' ? !!teamId : purpose === 'open' ? !!sportId && capacity >= 2 : purpose === 'private' ? !invite || !!sportId : false;
+    purpose === 'team' ? !!teamId : purpose === 'open' ? !!sportId && capacity >= 2 && !!crowd : purpose === 'private' ? !invite || !!sportId : false;
   const named = name.trim().length >= 2 && phone.trim().length >= 6;
   const contactReady = guest ? named && /^\S+@\S+\.\S+$/.test(email.trim()) && adult : !linked || named;
   const ready = current === "Who's playing?" ? whoReady || !!gameId : current === 'Check and send' ? contactReady : true;
 
   const game = () => {
     if (purpose === 'team') return { kind, ...(kind === 'match' && opponent ? { opponentTeamId: opponent.id } : {}) };
-    if (purpose === 'open') return { sportId, capacity, ...(level ? { level } : {}), ...(circleId ? { circleId } : {}) };
+    if (purpose === 'open') return { sportId, capacity, ...(crowd ? { crowd } : {}), ...(level ? { level } : {}), ...(circleId ? { circleId } : {}) };
     return invite ? { invite: true, sportId } : {};
   };
 
@@ -218,7 +222,7 @@ export default function BookingSheet({
           email: email.trim(),
           ageConfirmed: adult,
         });
-        setEmailed(r.email);
+        navigate(`/booking/${r.token}`);
         return;
       }
       const r = await runAction<Result>(
@@ -265,19 +269,6 @@ export default function BookingSheet({
     if (purpose === 'private') return invite ? 'Only the people you invite are told. It shows nowhere else.' : 'Nobody else is told. Others only see that the time is booked.';
     return 'Only you and the venue are told.';
   };
-
-  if (emailed) {
-    return (
-      <Sheet open onClose={onDone} title="Check your email">
-        <div className="flex flex-col gap-3 text-center">
-          <p className="m-0 text-[16px] font-bold">{space.name}, {longDay(date)}, {time}</p>
-          <p className="m-0 text-[14px]">We sent a link to <strong>{emailed}</strong>. Tap it to send your booking. The venue does not see it until you do.</p>
-          <p className="m-0 text-[13px] text-muted">The link works for 30 minutes. Look in your spam folder if it is not there.</p>
-          <Button variant="primary" block onClick={onDone}>Done</Button>
-        </div>
-      </Sheet>
-    );
-  }
 
   if (result?.state === 'requested') {
     const pay = result.made.filter((m) => m.checkoutUrl);
@@ -407,7 +398,8 @@ export default function BookingSheet({
                 </>
               )}
             </Choice>
-            <Choice on={purpose === 'open' && !gameId} icon={<Globe size={19} />} title="Open to players" body="Anyone can join. People who follow this venue are told." onClick={() => { setPurpose('open'); setGameId(''); }}>
+            <Choice on={purpose === 'open' && !gameId} icon={<Globe size={19} />} title="Open to players" body="Adults it is for can join. People who follow this venue are told." onClick={() => { setPurpose('open'); setGameId(''); }}>
+              <CrowdField value={crowd} onChange={setCrowd} />
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Sport">
                   <select className={fieldCls} value={sportId} onChange={(e) => setSportId(e.target.value)}>
@@ -543,7 +535,7 @@ export default function BookingSheet({
             <Button variant="primary" size="lg" disabled={!ready} onClick={() => setStep(step + 1)}>Next</Button>
           ) : result?.state === 'needs_confirm' ? null : (
             <Button variant="primary" size="lg" disabled={busy || !ready} onClick={() => void send(false)}>
-              {busy ? 'Sending…' : guest ? 'Email me the link' : instant ? (slot.price ? 'Book and pay' : 'Book') : 'Request'}
+              {busy ? 'Sending…' : instant ? (slot.price ? 'Book and pay' : 'Book') : 'Request'}
             </Button>
           )}
         </div>

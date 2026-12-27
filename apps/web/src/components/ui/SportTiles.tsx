@@ -19,7 +19,7 @@ export default function SportTiles({ sports, value, onChange, label }: { sports:
             style={{ backgroundColor: theme.surface, backgroundImage: `url(${sportBackdrop(s.name)})`, backgroundSize: 'cover', backgroundPosition: 'center', outline: on ? '4px solid var(--text)' : 'none', outlineOffset: -1 }}
           >
             <span className="absolute inset-0" style={{ background: `${theme.surface}${on ? '00' : '59'}` }} />
-            <span className="relative w-fit rounded-md px-1.5 py-0.5 text-[14px] font-extrabold leading-tight" style={{ background: theme.surface }}>{label ? label(s.name) : s.name}</span>
+            <span className="relative w-fit rounded-md px-1.5 py-0.5 capitalize text-[14px] font-extrabold leading-tight" style={{ background: theme.surface }}>{label ? label(s.name) : s.name}</span>
           </button>
         );
       })}

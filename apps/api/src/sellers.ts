@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError } from './actions.js';
 import { requireStaff, staffRole } from './orgs.js';
 import { circleRole, requireCircleAdmin } from './social.js';
+import { isMinor } from './guardians.js';
 import {
   baseUrl,
   callWithToken,
@@ -17,10 +18,10 @@ import {
   type WaitAppLink,
 } from './waitapp.js';
 
-// Whose WaitApp account a sale goes into, and setting one up from inside Chabuka. A club, school or circle has its own
+// Whose WaitApp account a sale goes into, and setting one up from inside Chabuka. A team, club, school or circle has its own
 // account (entity_waitapp_links); everything else uses the person's own (waitapp_links).
 
-export type EntityKind = 'org' | 'circle';
+export type EntityKind = 'team' | 'org' | 'circle';
 type Deps = { fetch?: typeof fetch };
 type Call = { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown };
 
@@ -29,18 +30,31 @@ export interface Sale {
   saleId: string;
   orgId?: string | null;
   circleId?: string | null;
+  teamId?: string | null;
   /** Already opened on WaitApp: it stays with the account it was opened under. */
   alreadyOnSale?: boolean;
 }
 
 async function manages(svc: SupabaseClient, kind: EntityKind, id: string, userId: string): Promise<boolean> {
   if (kind === 'circle') return !!(await circleRole(svc, id, userId));
+  if (kind === 'team') return leadsTeam(svc, id, userId);
   const role = await staffRole(svc, id, userId);
   return role === 'director' || role === 'admin';
 }
 
+/** A team's owner or captain, and an adult: the account takes money. */
+async function leadsTeam(svc: SupabaseClient, teamId: string, userId: string): Promise<boolean> {
+  if (await isMinor(svc, userId)) return false;
+  const { data } = await svc.from('team_members').select('role').eq('team_id', teamId).eq('user_id', userId).maybeSingle();
+  const role = (data as { role?: string } | null)?.role;
+  return role === 'owner' || role === 'captain';
+}
+
 async function requireManages(svc: SupabaseClient, kind: EntityKind, id: string, userId: string): Promise<void> {
   if (kind === 'circle') await requireCircleAdmin(svc, id, userId);
+  else if (kind === 'team') {
+    if (!(await leadsTeam(svc, id, userId))) throw new ActionError(403, 'Only an adult captain or owner of the team can do that.');
+  }
   else await requireStaff(svc, id, userId, ['director', 'admin']);
 }
 
@@ -87,6 +101,7 @@ export async function sellerCall(svc: SupabaseClient, userId: string, sale: Sale
     const owners: [EntityKind, string | null | undefined][] = [
       ['org', sale.orgId],
       ['circle', sale.circleId],
+      ['team', sale.teamId],
     ];
     for (const [kind, id] of owners) {
       if (!id) continue;
@@ -106,7 +121,7 @@ export async function sellerCall(svc: SupabaseClient, userId: string, sale: Sale
 // --- Setting an account up -------------------------------------------------------------------------------------------
 
 export const organiserStartSchema = z.object({
-  kind: z.enum(['person', 'org', 'circle']),
+  kind: z.enum(['person', 'team', 'org', 'circle']),
   id: z.string().uuid().optional(),
   /** The adult who is paid. */
   payeeName: z.string().trim().min(2).max(80),
@@ -116,7 +131,7 @@ const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
 
 function subjectParts(state: string): { userId: string; kind: 'person' | EntityKind; id: string; payeeName: string } | null {
   const [userId, kind, id, name] = (state.split('.')[0] ?? '').split(':');
-  if (!userId || !id || !name || (kind !== 'person' && kind !== 'org' && kind !== 'circle')) return null;
+  if (!userId || !id || !name || (kind !== 'person' && kind !== 'team' && kind !== 'org' && kind !== 'circle')) return null;
   return { userId, kind, id, payeeName: Buffer.from(name, 'base64url').toString('utf8') };
 }
 
@@ -127,12 +142,12 @@ export function isOrganiserState(state: string): boolean {
 
 /** Its name, area and country. A circle has no country of its own: it takes the person's. */
 async function describe(svc: SupabaseClient, kind: 'person' | EntityKind, id: string, userId: string): Promise<{ name: string; area: string | null; countryCode: string }> {
-  const table = kind === 'org' ? 'organisations' : kind === 'circle' ? 'circles' : 'profiles';
-  const { data } = await svc.from(table).select(kind === 'circle' ? 'name,area' : 'name,area,country_code').eq('id', id).maybeSingle();
+  const table = kind === 'org' ? 'organisations' : kind === 'circle' ? 'circles' : kind === 'team' ? 'teams' : 'profiles';
+  const { data } = await svc.from(table).select(kind === 'circle' || kind === 'team' ? 'name,area' : 'name,area,country_code').eq('id', id).maybeSingle();
   const row = data as { name?: string | null; area?: string | null; country_code?: string | null } | null;
   if (!row) throw new ActionError(404, 'Not found.');
   let countryCode = row.country_code;
-  if (kind === 'circle') {
+  if (kind === 'circle' || kind === 'team') {
     const { data: me } = await svc.from('profiles').select('country_code').eq('id', userId).maybeSingle();
     countryCode = (me as { country_code?: string | null } | null)?.country_code;
   }
@@ -142,7 +157,7 @@ async function describe(svc: SupabaseClient, kind: 'person' | EntityKind, id: st
 export async function startOrganiserConnect(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}): Promise<{ url: string }> {
   const input = organiserStartSchema.parse(raw);
   const id = input.kind === 'person' ? userId : input.id;
-  if (!id) throw new ActionError(400, 'Say which club or circle this is for.');
+  if (!id) throw new ActionError(400, 'Say which team, club or circle this is for.');
   if (input.kind !== 'person') await requireManages(svc, input.kind, id, userId);
   const appUrl = process.env.APP_URL;
   if (!appUrl) throw new ActionError(503, 'Ticket sales are not set up yet.');

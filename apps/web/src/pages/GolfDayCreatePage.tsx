@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import PlacePin, { type Pinned } from '../components/PlacePin';
 import SportHeader from '../components/ui/SportHeader';
 import { useNavigate } from 'react-router-dom';
 import { COMPETITION_CATEGORIES, venueInstant } from '@chabuka/shared';
@@ -22,6 +23,7 @@ export default function GolfDayCreatePage() {
   const [newCourse, setNewCourse] = useState(false);
   const [name, setName] = useState('');
   const [area, setArea] = useState('');
+  const [place, setPlace] = useState<Pinned>({ location: '', lat: null, lng: null });
   const [category, setCategory] = useState<CompetitionCategory>('community');
   const [courseId, setCourseId] = useState('');
   const [date, setDate] = useState('');
@@ -65,6 +67,8 @@ export default function GolfDayCreatePage() {
         {
           name: name.trim(),
           area: area.trim(),
+          ...(place.location.trim() ? { location: place.location.trim() } : {}),
+          ...(place.lat != null ? { locationLat: place.lat, locationLng: place.lng } : {}),
           category,
           ...(description.trim() ? { description: description.trim() } : {}),
           settings: {
@@ -99,9 +103,9 @@ export default function GolfDayCreatePage() {
             <input className={fieldCls} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder="Charity Golf Day 2026" />
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Area">
-              <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} placeholder="Lusaka" />
-            </Field>
+            <div className="sm:col-span-2">
+              <PlacePin value={place} onChange={(p, near) => { setPlace(p); setArea(near ?? (area || p.location.slice(0, 80))); }} />
+            </div>
             <Field label="Kind of event">
               <select className={fieldCls} value={category} onChange={(e) => setCategory(e.target.value as CompetitionCategory)}>
                 {COMPETITION_CATEGORIES.map((c) => <option key={c} value={c}>{c.charAt(0).toUpperCase() + c.slice(1)}</option>)}

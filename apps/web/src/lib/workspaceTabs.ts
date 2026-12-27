@@ -1,4 +1,4 @@
-import { Building, CalendarDays, House, Inbox, ListOrdered, Lock, Megaphone, Menu, Newspaper, ScrollText, Settings2, Shield, Sun, Swords, TrendingUp, Trophy, UserCog, UserPlus, Users } from 'lucide-react';
+import { Building, CalendarDays, House, Inbox, ListOrdered, Lock, MapPin, Megaphone, Menu, Newspaper, ScrollText, Settings2, Shield, Sun, Swords, TrendingUp, Trophy, UserCog, UserPlus, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Place } from './places';
 
@@ -20,6 +20,8 @@ export function workspaceMenu(p: Place): WorkMenu {
     };
   }
   if (p.type === 'org') {
+    // Schools, colleges and universities open on their sport year; teams and activities are under More.
+    if (p.education) return { tabs: make([['home', 'Home', House], ['sports', 'Our sports', Trophy], ['calendar', 'Calendar', CalendarDays], ['grounds', 'Grounds', MapPin], ['more', 'More', Menu]]), more: null };
     return { tabs: make([['home', 'Home', House], ['teams', 'Teams', Shield], ['events', 'Events', CalendarDays], ['more', 'More', Menu]]), more: null };
   }
   if (p.type === 'league') {
@@ -52,7 +54,7 @@ export function workspaceActions(p: Place): WorkAction[] {
   }
   if (p.type === 'org') {
     const manages = p.role === 'director' || p.role === 'admin';
-    const teams = p.role === 'director' || p.role === 'coach';
+    const teams = p.role === 'director' || p.role === 'coach' || p.role === 'lead';
     return [
       ...(teams && p.canStart ? [{ title: 'New team', icon: Shield, to: `${p.path}?tab=teams&do=new-team` }] : []),
       ...(manages && p.approved ? [{ title: 'New event', icon: Trophy, to: `/competitions/new?org=${id}` }] : []),

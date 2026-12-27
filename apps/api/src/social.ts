@@ -456,6 +456,21 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
     svc.from('user_sports').select('sport_id').eq('user_id', userId),
     svc.from('profiles').select('area').eq('id', userId).maybeSingle(),
   ]);
+  // Circles with a game coming up at a time I said I play.
+  const [{ data: freeRows }, { data: soon }] = await Promise.all([
+    svc.from('user_availability').select('day,time_band').eq('user_id', userId),
+    svc.from('matches').select('circle_id,starts_at').in('circle_id', list.map((c) => c.id)).gte('starts_at', new Date().toISOString()).limit(500),
+  ]);
+  const free = new Set(((freeRows ?? []) as { day: number; time_band: string }[]).map((a) => `${a.day}-${a.time_band}`));
+  const atMyTime = new Set(
+    ((soon ?? []) as { circle_id: string; starts_at: string }[])
+      .filter((m) => {
+        const local = new Date(new Date(m.starts_at).getTime() + 2 * 3_600_000);
+        const h = local.getUTCHours();
+        return free.has(`${local.getUTCDay()}-${h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening'}`);
+      })
+      .map((m) => m.circle_id),
+  );
   const mySportIds = ((sportRows ?? []) as { sport_id: string }[]).map((r) => r.sport_id);
   const mySports = new Set(mySportIds);
   const myArea = ((meRow as { area?: string | null } | null)?.area ?? '').trim().toLowerCase();
@@ -487,7 +502,7 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
   const yours = out.filter((c) => c.isMember).sort((a, b) => (b.last?.at ?? b.circle.id).localeCompare(a.last?.at ?? a.circle.id));
   // Invite-only circles stay out of Discover unless you were invited.
   const rank = (c: (typeof out)[number]) =>
-    (c.circle.sport_id && mySports.has(c.circle.sport_id) ? 0 : 2) + (myArea && (c.circle.area ?? '').trim().toLowerCase() === myArea ? 0 : 1);
+    ([c.circle.sport_id, ...((c.circle as { also_sport_ids?: string[] }).also_sport_ids ?? [])].some((s) => !!s && mySports.has(s)) ? 0 : 4) + (atMyTime.has(c.circle.id) ? 0 : 2) + (myArea && (c.circle.area ?? '').trim().toLowerCase() === myArea ? 0 : 1);
   const discover = out
     .filter((c) => !c.isMember && !c.removed && !c.circle.archived_at && ((c.circle as { privacy?: string }).privacy !== 'invite_only' || c.invited))
     .map((c, i) => ({ c, i }))

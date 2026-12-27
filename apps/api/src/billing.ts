@@ -42,7 +42,7 @@ export async function putOnSale(
   userId: string,
   body: {
     id: string;
-    kind: 'season' | 'team_entry' | 'spectator' | 'donation' | 'sponsor';
+    kind: 'season' | 'team_entry' | 'spectator' | 'donation' | 'sponsor' | 'membership' | 'grounds';
     title: string;
     date: string;
     /** One tier (fees) ... */
@@ -54,12 +54,14 @@ export async function putOnSale(
     city?: string | null;
     venue?: string | null;
     imageUrl?: string | null;
+    /** No single day it happens (fees, fundraisers, grounds hire): WaitApp pays it out without waiting for `date`. */
+    standing?: boolean;
     /** Listed in WaitApp's Discover, with its category (lib/eventCategories.ts on WaitApp). */
     listed?: boolean;
     category?: string;
     subcategory?: string;
     /** Whose account: the club's or circle's when it has one (sellers.ts). */
-    seller?: { orgId?: string | null; circleId?: string | null; alreadyOnSale?: boolean };
+    seller?: { orgId?: string | null; circleId?: string | null; teamId?: string | null; alreadyOnSale?: boolean };
   },
   deps: Deps,
 ): Promise<{ eventId: string; checkoutUrl: string; currency: string | null; status: string | null; tiers?: { id: string; name: string }[] }> {
@@ -83,6 +85,7 @@ export async function putOnSale(
         ...(body.venue ? { venue: body.venue.slice(0, 160) } : {}),
         ...(body.imageUrl ? { imageUrl: body.imageUrl } : {}),
         ...(body.listed !== undefined ? { listed: body.listed } : {}),
+        ...(body.standing ? { standing: true } : {}),
         ...(body.category ? { category: body.category } : {}),
         ...(body.subcategory ? { subcategory: body.subcategory } : {}),
         capacity: body.capacity ?? 2000,

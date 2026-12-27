@@ -76,7 +76,7 @@ export const fetchPublicCalendar = (venueId: string, spaceId: string, from: stri
 // --- Booking without an account ------------------------------------------------------
 
 export interface GuestBookingView {
-  status: 'pending' | 'sent' | 'expired';
+  status: 'sending' | 'sent';
   venueId: string;
   venueName: string;
   spaceName: string;
@@ -100,7 +100,6 @@ async function post<T>(path: string, body: unknown, fallback: string): Promise<T
   return data;
 }
 
-export const startGuestBooking = (body: unknown) => post<{ state: 'check_email'; email: string }>('/api/public/guest-bookings', body, 'Could not send your booking.');
+export const startGuestBooking = (body: unknown) => post<{ state: 'sent'; token: string }>('/api/public/guest-bookings', body, 'Could not send your booking.');
 export const fetchGuestBooking = (token: string) => get<GuestBookingView>(`/api/public/guest-bookings/${encodeURIComponent(token)}`, undefined, 'Could not load your booking.');
-export const sendGuestBooking = (token: string) => post<GuestBookingView>(`/api/public/guest-bookings/${encodeURIComponent(token)}/send`, {}, 'Could not send your booking.');
 export const cancelGuestBooking = (token: string) => post<GuestBookingView>(`/api/public/guest-bookings/${encodeURIComponent(token)}/cancel`, {}, 'Could not cancel the booking.');

@@ -4,6 +4,7 @@ import { stashPendingNext } from '../lib/pendingInvite';
 import { BadgeCheck, CalendarDays, Globe, Heart, MapPin, Share2 } from 'lucide-react';
 import { API_BASE } from '../lib/api';
 import { useAuth } from '../auth/AuthContext';
+import { FormerStudentCard, OpenGrounds } from '../components/school/PublicSchool';
 import { ORG_KIND_LABEL, askToJoinOrg, fetchOrgStanding } from '../lib/orgs';
 import type { OrgKind } from '../lib/orgs';
 import { Badge, Button, ButtonLink, Card, EmptyState, Section, StatTile, Wordmark, PageSkeleton } from '../components/ui';
@@ -152,6 +153,8 @@ export default function PublicOrgPage() {
         <Button variant="secondary" icon={<Share2 size={16} />} onClick={() => void share()}>{copied ? 'Link copied' : 'Share'}</Button>
       </div>
       {joinError ? <p className="m-0 text-[13px] text-danger">{joinError}</p> : null}
+      {['school', 'academy', 'college', 'university'].includes(org.kind) && !standing?.staff ? <FormerStudentCard token={token} orgId={org.id} orgName={org.name} /> : null}
+      <OpenGrounds token={token} orgId={org.id} />
       {data.circles?.length ? (
         <Section title="Circles">
           <ul className="flex flex-col gap-1">

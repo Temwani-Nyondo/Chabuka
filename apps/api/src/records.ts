@@ -26,7 +26,7 @@ import {
 } from '@chabuka/shared';
 import { placeOf } from './place.js';
 import { ActionError, notifyUsers } from './actions.js';
-import { refuseIfMinor } from './guardians.js';
+import { refuseIfMinor, isMinor, onlyThoseWhoFit } from './guardians.js';
 import { DbError, StaleError, applyChange, change } from './lifecycle.js';
 import type { Json, Write } from './lifecycle.js';
 import { requireAdmin } from './venues.js';
@@ -520,19 +520,24 @@ export async function suggestOpponents(svc: SupabaseClient, userId: string, team
 export async function gamesForYou(svc: SupabaseClient, userId: string, deps: Deps = {}) {
   const now = deps.now ?? new Date();
   const [{ data: prof }, { data: mySports }, { data: avail }, { data: games }, { data: joined }] = await Promise.all([
-    svc.from('profiles').select('lat,lng,area').eq('id', userId).maybeSingle(),
+    svc.from('profiles').select('lat,lng,area,gender').eq('id', userId).maybeSingle(),
     svc.from('user_sports').select('sport_id,level').eq('user_id', userId),
     svc.from('user_availability').select('day,time_band').eq('user_id', userId),
-    svc.from('matches').select('id,sport_id,starts_at,lat,lng,area,level,capacity,status,visibility').eq('status', 'open').gt('starts_at', now.toISOString()).limit(300),
+    svc.from('matches').select('id,sport_id,starts_at,lat,lng,area,level,capacity,status,visibility,crowd').eq('status', 'open').gt('starts_at', now.toISOString()).limit(300),
     svc.from('match_participants').select('match_id,status').eq('user_id', userId),
   ]);
-  const p = (prof ?? {}) as { lat: number | null; lng: number | null; area: string | null };
+  if (await isMinor(svc, userId, now)) return { ranked: [] };
+  const { data: perSport } = await svc.from('play_times').select('sport_id,day,time_band').eq('user_id', userId);
+  const p = (prof ?? {}) as { lat: number | null; lng: number | null; area: string | null; gender?: string | null };
+  const gender = (p.gender ?? '').trim().toLowerCase();
+  const forMe = (crowd: string | null | undefined) => !crowd || crowd === 'adults' || (crowd === 'women' ? /^(w|f)/.test(gender) : /^m/.test(gender));
   const sports = new Map(((mySports ?? []) as { sport_id: string; level: string }[]).map((s) => [s.sport_id, s.level]));
   const slots = new Set(((avail ?? []) as { day: number; time_band: string }[]).map((a) => `${a.day}-${a.time_band}`));
   const mine = new Set(((joined ?? []) as { match_id: string; status: string }[]).filter((j) => j.status === 'joined').map((j) => j.match_id));
-  const list = ((games ?? []) as { id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; area: string | null; level: string | null; capacity: number | null; visibility: string }[]).filter(
-    (g) => g.visibility !== 'private' && !mine.has(g.id),
+  const list = ((games ?? []) as { id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; area: string | null; level: string | null; capacity: number | null; visibility: string; crowd?: string | null }[]).filter(
+    (g) => g.visibility !== 'private' && !mine.has(g.id) && forMe(g.crowd),
   );
+  const times = (perSport ?? []) as Slot[];
   const ids = list.map((g) => g.id);
   const { data: parts } = ids.length ? await svc.from('match_participants').select('match_id,status').in('match_id', ids) : { data: [] };
   const counts = new Map<string, number>();
@@ -546,7 +551,10 @@ export async function gamesForYou(svc: SupabaseClient, userId: string, deps: Dep
       levelMatch: g.level && sports.has(g.sport_id) ? sports.get(g.sport_id) === g.level : null,
       km: p.lat != null && p.lng != null && g.lat != null && g.lng != null ? distanceKm({ lat: p.lat, lng: p.lng }, { lat: g.lat, lng: g.lng }) : null,
       sameArea: !!p.area && !!g.area && p.area.toLowerCase() === g.area.toLowerCase(),
-      slotMatch: slots.has(`${local.getUTCDay()}-${band}`),
+      // The times given for this sport; for a sport with none, the times given in general.
+      slotMatch: times.some((t) => t.sport_id === g.sport_id)
+        ? times.some((t) => t.sport_id === g.sport_id && t.day === local.getUTCDay() && t.time_band === band)
+        : slots.has(`${local.getUTCDay()}-${band}`),
       spotsLeft: g.capacity == null ? Number.MAX_SAFE_INTEGER : Math.max(0, g.capacity - (counts.get(g.id) ?? 0)),
       hoursAway: (new Date(g.starts_at).getTime() - now.getTime()) / 3_600_000,
     });
@@ -614,8 +622,8 @@ export async function myWeek(svc: SupabaseClient, userId: string) {
 }
 
 async function organiserGame(svc: SupabaseClient, userId: string, matchId: string) {
-  const { data } = await svc.from('matches').select('id,title,organiser_id,sport_id,starts_at,lat,lng,venue_id,status,free_notified_at,time_zone').eq('id', matchId).maybeSingle();
-  const m = data as { id: string; title: string; organiser_id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; venue_id: string | null; status: string; free_notified_at: string | null; time_zone?: string | null } | null;
+  const { data } = await svc.from('matches').select('id,title,organiser_id,sport_id,starts_at,lat,lng,venue_id,status,free_notified_at,time_zone,crowd').eq('id', matchId).maybeSingle();
+  const m = data as { id: string; title: string; organiser_id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; venue_id: string | null; status: string; free_notified_at: string | null; time_zone?: string | null; crowd?: string } | null;
   if (!m) throw new ActionError(404, 'Game not found.');
   if (m.organiser_id !== userId) throw new ActionError(403, 'Only the organiser can see this.');
   let { lat, lng } = m;
@@ -628,7 +636,7 @@ async function organiserGame(svc: SupabaseClient, userId: string, matchId: strin
 }
 
 /** Adults who usually play this sport then, near enough, open to invites and not yet invited today. */
-async function playersFor(svc: SupabaseClient, game: { id: string; organiser_id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; time_zone?: string | null }, now: Date) {
+async function playersFor(svc: SupabaseClient, game: { id: string; organiser_id: string; sport_id: string; starts_at: string; lat: number | null; lng: number | null; time_zone?: string | null; crowd?: string }, now: Date) {
   if (game.lat == null || game.lng == null) return [];
   const zone = zoneOr(game.time_zone);
   const { day, timeBand } = slotOf(game.starts_at, zone);
@@ -636,7 +644,8 @@ async function playersFor(svc: SupabaseClient, game: { id: string; organiser_id:
   const { data: parts } = game.id ? await svc.from('match_participants').select('user_id,status').eq('match_id', game.id) : { data: [] };
   const out = new Set(((parts ?? []) as { user_id: string; status: string }[]).filter((p) => p.status === 'joined').map((p) => p.user_id));
   out.add(game.organiser_id);
-  const ids = ((times ?? []) as { user_id: string }[]).map((t) => t.user_id).filter((id) => !out.has(id));
+  const free = ((times ?? []) as { user_id: string }[]).map((t) => t.user_id).filter((id) => !out.has(id));
+  const ids = await onlyThoseWhoFit(svc, game.crowd, free);
   if (!ids.length) return [];
   const { data } = await svc.from('play_invites').select('user_id,invite,radius_km,lat,lng,last_invited_on').in('user_id', ids);
   const today = dayIn(now, zone);

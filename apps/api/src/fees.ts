@@ -48,7 +48,7 @@ export async function teamFees(svc: SupabaseClient, teamIds: string[], deps: Dep
         svc.from('fee_accounts').select('org_id,paid_until').in('org_id', orgIds),
       ])
     : [{ data: [] }, { data: [] }];
-  const schools = new Map(((orgs ?? []) as { id: string; kind: string; created_at: string }[]).filter((o) => o.kind === 'school').map((o) => [o.id, o]));
+  const schools = new Map(((orgs ?? []) as { id: string; kind: string; created_at: string }[]).filter((o) => paysAsOne(o.kind)).map((o) => [o.id, o]));
   const led = new Set(((leaders ?? []) as { team_id: string; role: string }[]).filter((m) => m.role !== 'player').map((m) => m.team_id));
   const paid = new Map(((accounts ?? []) as { team_id: string; paid_until: string | null }[]).map((a) => [a.team_id, a.paid_until]));
   const orgPaid = new Map(((orgAccounts ?? []) as { org_id: string; paid_until: string | null }[]).map((a) => [a.org_id, a.paid_until]));
@@ -84,6 +84,10 @@ export async function requireCanEnter(svc: SupabaseClient, teamIds: string[], co
 }
 
 // --- paying -----------------------------------------------------------------------------------------------------
+
+/** These pay one yearly fee (the "school" price) that covers all their teams. */
+export const PAYS_AS_ONE = ['school', 'college', 'university'];
+const paysAsOne = (kind: string) => PAYS_AS_ONE.includes(kind);
 
 export interface FeeItem { kind: 'team' | 'school'; id: string; name: string }
 
@@ -161,7 +165,7 @@ export async function feePayLink(svc: SupabaseClient, userId: string, raw: unkno
       svc.from('org_staff').select('role').eq('org_id', orgId).eq('user_id', userId).maybeSingle(),
     ]);
     const o = org as { name: string; kind: string } | null;
-    if (!o || o.kind !== 'school') throw new ActionError(409, 'Only schools pay one fee for all their teams.');
+    if (!o || !paysAsOne(o.kind)) throw new ActionError(409, 'Only schools, colleges and universities pay one fee for all their teams.');
     if (!staff) throw new ActionError(403, `Only the staff of ${o.name} can pay its fee.`);
     items.push({ kind: 'school', id: orgId, name: o.name });
   }
@@ -181,11 +185,29 @@ async function endsAfter(svc: SupabaseClient, teamId: string, until: string): Pr
   return later ? { name: later.name, endsOn: later.ends_on } : null;
 }
 
+/** The yearly price shown before someone sets up a team or school. Nothing while there is no fee. */
+export async function feeQuote(svc: SupabaseClient, userId: string, kind: FeeItem['kind'], deps: Deps = {}) {
+  if (!feesFrom()) return { on: false as const };
+  const { countryCode } = await placeOf(svc, 'profiles', userId);
+  return { on: true as const, trialDays: FEE_TRIAL_DAYS, price: await feePrice(userId, kind, countryCode, deps) };
+}
+
+export interface FeeReceipt { reference: string; names: string; amount: number; currency: string; paidAt: string; coversTo: string | null }
+
+/** What this person has paid in yearly fees for these teams or this school. */
+async function receiptsFor(svc: SupabaseClient, userId: string, ids: Set<string>): Promise<FeeReceipt[]> {
+  const { data } = await svc.from('fee_payments').select('reference,items,amount,currency,status,periods,created_at').eq('payer_user_id', userId).order('created_at', { ascending: false }).limit(50);
+  return ((data ?? []) as { reference: string; items: { id: string; name: string }[]; amount: number | string; currency: string; status: string; periods: { to?: string }[] | null; created_at: string }[])
+    .filter((p) => p.status === 'paid' && p.items.some((i) => ids.has(i.id)))
+    .slice(0, 5)
+    .map((p) => ({ reference: p.reference, names: p.items.map((i) => i.name).join(', '), amount: Number(p.amount), currency: p.currency, paidAt: p.created_at, coversTo: p.periods?.[0]?.to ?? null }));
+}
+
 /** The standing of teams (and a school) the person can pay for. Others are left out. */
 export async function feeStatus(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const input = z.object({ teamIds: z.array(z.string().uuid()).max(100).default([]), orgId: z.string().uuid().optional() }).parse(raw);
   const on = !!feesFrom();
-  if (!on) return { on, teams: [] as ListedFee[], school: null };
+  if (!on) return { on, teams: [] as ListedFee[], school: null, receipts: [] as FeeReceipt[] };
   const teams: ListedFee[] = [];
   const { countryCode } = await placeOf(svc, 'profiles', userId);
   for (const fee of (await teamFees(svc, input.teamIds, deps)).values()) {
@@ -203,9 +225,10 @@ export async function feeStatus(svc: SupabaseClient, userId: string, raw: unknow
     ]);
     const o = org as { name: string; kind: string; created_at: string } | null;
     const paidUntil = (account as { paid_until: string | null } | null)?.paid_until ?? null;
-    if (o?.kind === 'school' && staff) school = { orgId: input.orgId, name: o.name, ...feeStanding({ createdAt: o.created_at, claimed: true, paidUntil }, today(deps), feesFrom()), price: await feePrice(userId, 'school', countryCode, deps) };
+    if (o && paysAsOne(o.kind) && staff) school = { orgId: input.orgId, name: o.name, ...feeStanding({ createdAt: o.created_at, claimed: true, paidUntil }, today(deps), feesFrom()), price: await feePrice(userId, 'school', countryCode, deps) };
   }
-  return { on, teams, school };
+  const receipts = await receiptsFor(svc, userId, new Set([...teams.map((t) => t.teamId), ...teams.flatMap((t) => (t.schoolId ? [t.schoolId] : [])), ...(school ? [school.orgId] : [])]));
+  return { on, teams, school, receipts };
 }
 
 // --- WaitApp's messages -----------------------------------------------------------------------------------------
@@ -323,7 +346,7 @@ async function remindFreePeriods(svc: SupabaseClient, deps: Deps): Promise<numbe
       }
     }
 
-    const base = svc.from('organisations').select('id,name,created_at').eq('kind', 'school').lt('created_at', next);
+    const base = svc.from('organisations').select('id,name,created_at').in('kind', PAYS_AS_ONE).lt('created_at', next);
     const { data: schools } = await (everyone ? base : base.gte('created_at', from));
     for (const o of (schools ?? []) as { id: string; name: string; created_at: string }[]) {
       const { data: account } = await svc.from('fee_accounts').select('paid_until').eq('org_id', o.id).maybeSingle();

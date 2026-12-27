@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import CrowdField from './CrowdField';
+import type { Crowd } from '@chabuka/shared';
 import type { FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { createMatchSchema, LEVEL_LABELS, LEVELS, activityNoun } from '@chabuka/shared';
@@ -28,6 +30,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
   const [limit, setLimit] = useState<string | null>(null);
   const [level, setLevel] = useState<Level>('recreational');
   const [visibility, setVisibility] = useState<'public' | 'private'>('public');
+  const [crowd, setCrowd] = useState<Crowd | ''>('');
   const [notes, setNotes] = useState('');
   const [venuePick, setVenuePick] = useState<VenuePick>({});
   const [circles, setCircles] = useState<CircleListing[]>([]);
@@ -114,7 +117,12 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
       setError('Not signed in.');
       return;
     }
+    if (!crowd) {
+      setError('Say who the game is for.');
+      return;
+    }
     const parsed = createMatchSchema.safeParse({
+      crowd,
       sportId,
       title: title.trim(),
       startsAt: startsAt ? new Date(startsAt).toISOString() : '',
@@ -168,6 +176,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
             notes: parsed.data.notes,
             visibility: parsed.data.visibility,
             circleId: parsed.data.circleId,
+            crowd: parsed.data.crowd,
           },
           token,
         );
@@ -304,6 +313,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
           ))}
         </div>
       </div>
+      <CrowdField value={crowd} onChange={setCrowd} />
       <label className="field">
         Who can see it
         <select
@@ -311,7 +321,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
           value={visibility}
           onChange={(e) => setVisibility(e.target.value as 'public' | 'private')}
         >
-          <option value="public">Public — anyone can join</option>
+          <option value="public">Public: listed for those it is for</option>
           <option value="private">Private — not listed under Find</option>
         </select>
       </label>

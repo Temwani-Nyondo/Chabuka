@@ -70,7 +70,7 @@ export default function OrgHome({ token, orgId }: { token: string; orgId: string
         <EmptyState
           icon={<CalendarDays size={22} />}
           title="No games yet"
-          body={home.teams ? "Enter an activity or a league and your teams' games show here." : home.role === 'coach' ? 'You are not coaching a team yet. Ask your director to add you to one.' : 'Add your teams, then enter an activity or a league.'}
+          body={home.teams ? "Enter an activity or a league and your teams' games show here." : home.role === 'coach' || home.role === 'lead' ? 'You are not coaching a team yet. Ask your director to add you to one.' : 'Add your teams, then enter an activity or a league.'}
         />
       ) : null}
     </div>

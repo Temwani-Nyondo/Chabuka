@@ -3,11 +3,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { guestBookingSchema, venueInstant, venueTime, venueYmd, zoneOr } from '@chabuka/shared';
 import { ActionError } from './actions.js';
 import { sendGuestMail, type SendGuestMail } from './guestEmail.js';
-import { cancelSpaceBooking, getAvailability, listSpaces, loadVenueRow, myBookings, requestSpace } from './venueBooking.js';
+import { cancelSpaceBooking, listSpaces, loadVenueRow, myBookings, requestSpace } from './venueBooking.js';
 
-// Booking without signing up. The guest's email is the only proof of who they are, so nothing reaches the venue until
-// they tap the link we send there. After that it is an ordinary booking under a passwordless account for that email:
-// the venue's approval, WaitApp's payment, tickets and cancelling work as they do for anyone.
+// Booking without signing up. The request reaches the venue as soon as it is placed, as an ordinary booking under a
+// passwordless account for the guest's email: the venue's approval, WaitApp's payment, tickets and cancelling work as
+// they do for anyone. The emailed link leads back to it.
 
 export interface GuestDeps {
   fetch?: typeof fetch;
@@ -16,7 +16,6 @@ export interface GuestDeps {
   createUser?: (email: string) => Promise<string>;
 }
 
-const HOLD_MINUTES = 30;
 const PER_EMAIL_PER_HOUR = 5;
 const PER_ADDRESS_PER_HOUR = 20;
 
@@ -41,10 +40,9 @@ interface Row {
   phone: string;
   venue_id: string;
   input: Record<string, unknown> & { spaceId: string; date: string; startTime: string };
-  status: 'pending' | 'sending' | 'sent';
+  status: 'sending' | 'sent';
   user_id: string | null;
   result: { groupId: string | null; ids: string[]; failed: string[] } | null;
-  expires_at: string;
 }
 
 const longDay = (ymd: string) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
@@ -55,7 +53,7 @@ async function load(svc: SupabaseClient, token: string): Promise<Row> {
   return data as Row;
 }
 
-/** Step one: hold the details and email the link. The venue hears nothing yet. */
+/** The venue gets it straight away. The email is the guest's way back to it: the answer, paying, cancelling. */
 export async function startGuestBooking(svc: SupabaseClient, raw: unknown, address: string | null, deps: GuestDeps = {}) {
   const { email, name, phone, ageConfirmed: _age, ...input } = guestBookingSchema.parse(raw);
   const now = deps.now ?? new Date();
@@ -70,13 +68,6 @@ export async function startGuestBooking(svc: SupabaseClient, raw: unknown, addre
     throw new ActionError(429, 'Too many booking requests. Try again in an hour.');
   }
 
-  // Say now if the time cannot be had, not after they have gone to their email.
-  const av = await getAvailability(svc, venue.id, input.spaceId, input.date, deps);
-  if (input.weeks === 1 && !av.slots.some((s) => s.start === input.startTime && (!av.typed || s.sessionId === input.sessionId))) {
-    throw new ActionError(409, 'That time is no longer free. Choose another.');
-  }
-  const space = (await listSpaces(svc, venue.id, deps)).spaces.find((s) => s.id === input.spaceId);
-
   const id = crypto.randomUUID();
   const { error } = await svc.from('guest_bookings').insert({
     id,
@@ -85,27 +76,46 @@ export async function startGuestBooking(svc: SupabaseClient, raw: unknown, addre
     phone,
     venue_id: venue.id,
     input,
+    status: 'sending',
     ip_hash: ipHash,
     created_at: now.toISOString(),
-    expires_at: new Date(now.getTime() + HOLD_MINUTES * 60_000).toISOString(),
+    expires_at: now.toISOString(),
   });
   if (error) throw new ActionError(500, 'Could not save your booking.');
-  const sent = await (deps.mail ?? sendGuestMail)({
+  try {
+    const userId = await accountFor(svc, email, name, deps);
+    const sent = (await requestSpace(svc, userId, { ...input, purpose: 'private', name, phone, skipTaken: true }, deps)) as {
+      groupId?: string | null;
+      made?: { id: string }[];
+      failed?: string[];
+    };
+    const result = { groupId: sent.groupId ?? null, ids: (sent.made ?? []).map((m) => m.id), failed: sent.failed ?? [] };
+    await svc.from('guest_bookings').update({ status: 'sent', user_id: userId, result }).eq('id', id);
+  } catch (err) {
+    await svc.from('guest_bookings').delete().eq('id', id);
+    throw err;
+  }
+
+  // The booking is made whether or not the email gets through: they are taken to it either way.
+  const view = await guestView(svc, guestToken(id), deps);
+  const pay = view.bookings.find((b) => b.checkoutUrl);
+  const booked = view.bookings.length > 0 && view.bookings.every((b) => b.status === 'confirmed');
+  await (deps.mail ?? sendGuestMail)({
     to: email,
-    subject: `Confirm your booking at ${venue.name}`,
-    heading: 'One tap to send your booking',
-    paragraphs: [`Hello ${name}. Tap the button below to send this to ${venue.name}. The venue has not seen it yet.`],
+    subject: `Your booking ${booked ? '' : 'request '}at ${view.venueName}`,
+    heading: pay ? 'Held for you. Pay to keep it' : booked ? 'Booked' : 'Sent to the venue',
+    paragraphs: [pay ? 'Pay on WaitApp to keep your time.' : booked ? 'It is yours.' : `${view.venueName} will answer. We will email you when they do.`],
     details: [
-      ['Venue', venue.name],
-      ['Space', space?.name ?? 'Space'],
-      ['When', `${longDay(input.date)}, ${input.startTime}`],
+      ['Venue', view.venueName],
+      ['Space', view.spaceName],
+      ['When', `${longDay(view.date)}, ${view.startTime}`],
       ...(input.weeks > 1 ? ([['Every week', `${input.weeks} weeks`]] as [string, string][]) : []),
     ],
-    button: { label: 'Send my booking', url: guestLink(id) },
-    note: `The link works for ${HOLD_MINUTES} minutes. The time is not held until you tap it. If this was not you, ignore this email.`,
-  });
-  if (!sent) throw new ActionError(503, 'We could not email you just now. Try again, or sign in to book.');
-  return { state: 'check_email', email };
+    button: pay ? { label: 'Pay now', url: pay.checkoutUrl! } : { label: 'View my booking', url: guestLink(id) },
+    codes: view.bookings.filter((b) => b.status === 'confirmed' && !b.checkoutUrl && b.code).map((b) => b.code!),
+    note: `Your booking page: ${guestLink(id)}. If you did not make this booking, you can cancel it there.`,
+  }).catch(() => false);
+  return { state: 'sent' as const, token: guestToken(id) };
 }
 
 async function accountFor(svc: SupabaseClient, email: string, name: string, deps: GuestDeps): Promise<string> {
@@ -131,52 +141,14 @@ async function accountFor(svc: SupabaseClient, email: string, name: string, deps
   return userId;
 }
 
-/** Step two, a button on the page the email opens (never the link itself: mail scanners follow links). */
-export async function sendGuestBooking(svc: SupabaseClient, token: string, deps: GuestDeps = {}) {
-  const row = await load(svc, token);
-  const now = deps.now ?? new Date();
-  if (row.status === 'sent') return guestView(svc, token, deps);
-  if (new Date(row.expires_at) <= now) throw new ActionError(410, 'That link has run out. Choose your time again.');
-  // Two taps send it once.
-  const { data: claimed } = await svc.from('guest_bookings').update({ status: 'sending' }).eq('id', row.id).eq('status', 'pending').select('id');
-  if (!(claimed ?? []).length) throw new ActionError(409, 'Your booking is already being sent. Refresh in a moment.');
-  try {
-    const userId = await accountFor(svc, row.email, row.name, deps);
-    const sent = (await requestSpace(svc, userId, { ...row.input, purpose: 'private', name: row.name, phone: row.phone, skipTaken: true }, deps)) as {
-      groupId?: string | null;
-      made?: { id: string }[];
-      failed?: string[];
-    };
-    const result = { groupId: sent.groupId ?? null, ids: (sent.made ?? []).map((m) => m.id), failed: sent.failed ?? [] };
-    await svc.from('guest_bookings').update({ status: 'sent', user_id: userId, result }).eq('id', row.id);
-  } catch (err) {
-    await svc.from('guest_bookings').update({ status: 'pending' }).eq('id', row.id);
-    throw err;
-  }
-  const view = await guestView(svc, token, deps);
-  const pay = view.bookings.find((b) => b.checkoutUrl);
-  // The link to keep: this email is how they find the booking again.
-  await (deps.mail ?? sendGuestMail)({
-    to: row.email,
-    subject: `Your booking request at ${view.venueName}`,
-    heading: pay ? 'Held for you. Pay to keep it' : 'Sent to the venue',
-    paragraphs: [pay ? 'Pay on WaitApp to keep your time.' : `${view.venueName} will answer. We will email you when they do.`],
-    details: [['Venue', view.venueName], ['Space', view.spaceName], ['When', `${longDay(view.date)}, ${view.startTime}`]],
-    button: pay ? { label: 'Pay now', url: pay.checkoutUrl! } : { label: 'View my booking', url: guestLink(row.id) },
-    note: `Your booking page: ${guestLink(row.id)}`,
-  });
-  return view;
-}
-
 export async function guestView(svc: SupabaseClient, token: string, deps: GuestDeps = {}) {
   const row = await load(svc, token);
   const venue = await loadVenueRow(svc, row.venue_id);
   const space = (await listSpaces(svc, venue.id, deps).catch(() => null))?.spaces.find((s) => s.id === row.input.spaceId);
   const ids = new Set(row.result?.ids ?? []);
   const bookings = row.user_id ? (await myBookings(svc, row.user_id)).filter((b) => ids.has(b.id)).sort((a, b) => a.startsAt.localeCompare(b.startsAt)) : [];
-  const status = row.status === 'sent' ? ('sent' as const) : new Date(row.expires_at) <= (deps.now ?? new Date()) ? ('expired' as const) : ('pending' as const);
   return {
-    status,
+    status: row.status,
     venueId: venue.id,
     venueName: venue.name,
     timeZone: zoneOr(venue.time_zone),

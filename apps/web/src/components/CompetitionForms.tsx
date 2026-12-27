@@ -8,6 +8,7 @@ import { runAction } from '../lib/api';
 import { uploadImage } from '../lib/upload';
 import type { Sponsor } from '../lib/competitions';
 import { Button, Card, ErrorNote, Segmented, cx } from './ui';
+import PlacePin from './PlacePin';
 
 export const fieldCls = 'h-11 w-full rounded-xl border border-line bg-surface px-3 text-[15px] text-ink focus-visible:outline-2 focus-visible:outline-brand';
 export const labelCls = 'flex flex-col gap-1.5 text-[13px] font-semibold';
@@ -72,6 +73,8 @@ export interface EventDetails {
   description: string;
   bannerUrl: string | null;
   location: string;
+  locationLat: number | null;
+  locationLng: number | null;
   hostName: string;
   hostLogoUrl: string | null;
   hostContact: string;
@@ -87,6 +90,8 @@ export const emptyDetails: EventDetails = {
   description: '',
   bannerUrl: null,
   location: '',
+  locationLat: null,
+  locationLng: null,
   hostName: '',
   hostLogoUrl: null,
   hostContact: '',
@@ -108,9 +113,7 @@ export function EventDetailsFields({ value, onChange, category, folder, perDista
         <textarea className={cx(fieldCls, 'h-32 py-2')} maxLength={4000} value={value.description} onChange={(e) => set({ description: e.target.value })} />
       </Field>
       <ImageField label="Banner" wide value={value.bannerUrl} folder={`${folder}/banner`} onChange={(bannerUrl) => set({ bannerUrl })} />
-      <Field label="Where" hint="Venue, address or area. You can link a listed venue later.">
-        <input className={fieldCls} maxLength={160} value={value.location} onChange={(e) => set({ location: e.target.value })} placeholder="Olympic Youth Development Centre, Lusaka" />
-      </Field>
+      <PlacePin value={{ location: value.location, lat: value.locationLat, lng: value.locationLng }} onChange={(p) => set({ location: p.location, locationLat: p.lat, locationLng: p.lng })} />
 
       <Card className="flex flex-col gap-3 p-3.5">
         <strong className="text-[14px]">{category === 'corporate' ? 'Hosting company' : 'Host'}</strong>
@@ -342,6 +345,8 @@ export function detailsToInput(d: EventDetails): Record<string, unknown> {
     description: d.description.trim(),
     bannerUrl: d.bannerUrl,
     location: d.location.trim(),
+    locationLat: d.locationLat,
+    locationLng: d.locationLng,
     hostName: d.hostName.trim(),
     hostLogoUrl: d.hostLogoUrl,
     hostContact: d.hostContact.trim(),

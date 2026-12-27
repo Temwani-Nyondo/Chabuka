@@ -7,6 +7,7 @@ import { ChevronLeft, Crown, ScrollText, Settings2, Swords, Shirt as ShirtIcon, 
 import { JOIN_POLICY_LABELS, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
 import type { JoinPolicy, Team, TeamRole } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import { fetchRunsTeam } from '../lib/orgs';
 import { usePlaces } from '../lib/places';
 import { FollowButton } from '../components/Social';
 import { BandBadge, OpponentSuggestions } from '../components/Records';
@@ -54,6 +55,7 @@ import { Bib,
 } from '../components/ui';
 import type { Result } from '../components/ui';
 import FeeCard from '../components/FeeCard';
+import TeamPitches from '../components/school/TeamPitches';
 
 type Tab = 'overview' | 'fixtures' | 'squad' | 'admin';
 
@@ -80,6 +82,19 @@ export default function TeamDetailPage() {
   const hasOwnBar = usePlaces().here?.base === `/teams/${id}`;
   const [detail, setDetail] = useState<TeamDetail | null>(null);
   const [admin, setAdmin] = useState<TeamAdminView | null>(null);
+  // The school's or club's director, or the sport's lead: runs the team without being on it.
+  const [runs, setRuns] = useState(false);
+  useEffect(() => {
+    setRuns(false);
+    if (!token || !id) return;
+    let live = true;
+    fetchRunsTeam(token, id)
+      .then((r) => live && setRuns(r))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [token, id]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -208,7 +223,7 @@ export default function TeamDetailPage() {
   const { team, myRole, members } = detail;
   // A school's youth side lists its players only to its own people, so a visitor gets none back.
   const playersHidden = !myRole && !!detail.org && members.length === 0;
-  const isLeader = myRole !== null && isCaptainRole(myRole);
+  const isLeader = runs || (myRole !== null && isCaptainRole(myRole));
   const isOwner = myRole === 'owner';
   const colour = team.kit_colour ?? admin?.kitColour ?? kitColour(team.id);
   const description = (team as Team & { description?: string | null }).description;
@@ -278,7 +293,7 @@ export default function TeamDetailPage() {
               ))}
             </p>
           ) : null}
-          {!myRole ? (
+          {!myRole && !runs ? (
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <FollowButton subjectType="team" subjectId={team.id} />
               {challenger ? (
@@ -288,7 +303,7 @@ export default function TeamDetailPage() {
               ) : null}
             </div>
           ) : null}
-          {!myRole ? (
+          {!myRole && !runs ? (
             <div className="mt-4 flex flex-wrap items-center gap-2">
               {admin?.myRequest ? (
                 <Badge tone="hl">Request sent</Badge>
@@ -321,8 +336,16 @@ export default function TeamDetailPage() {
         <ErrorNote>{error}</ErrorNote>
 
         {tab === 'overview' && token && myRole ? <FeeCard token={token} teamId={team.id} /> : null}
+        {tab === 'overview' && token && (myRole || isLeader) ? <TeamPitches token={token} teamId={team.id} /> : null}
+        {tab === 'overview' && myRole ? (
+          <Link to={`/money/team/${team.id}`} className="card-link">
+            <Card>
+              <ListRow title="Money" sub="Membership fees and fundraisers" chevron />
+            </Card>
+          </Link>
+        ) : null}
         {/* A visitor may need to claim it, so it leads; a member's comes after the game and the squad. */}
-        {tab === 'overview' && token && !myRole ? <TeamClaim key={team.id} token={token} team={team} member={myRole !== null} onChanged={() => void reload()} /> : null}
+        {tab === 'overview' && token && !myRole && !runs ? <TeamClaim key={team.id} token={token} team={team} member={myRole !== null} onChanged={() => void reload()} /> : null}
 
         {tab === 'overview' ? (
           <>

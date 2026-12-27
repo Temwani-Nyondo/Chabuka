@@ -491,6 +491,22 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: `${text(p.person) || 'Someone'} asks to help run ${text(p.name)}`, body: 'Check who they are, then add or decline.', href: `/orgs/${text(p.orgId)}?tab=home` };
     case 'shared_house_confirm':
       return { title: `Confirm your house for ${text(p.name)}`, body: 'It has been paired into a shared house. Only your school can say yes.', href: `/seasons/${text(p.seasonId)}` };
+    case 'org_duty':
+      return { title: `You are on duty: ${text(p.what)}`, body: text(p.date), href: `/orgs/${text(p.orgId)}?tab=calendar` };
+    case 'org_award':
+      return { title: `Award: ${text(p.award)}`, body: 'Well played.', href: null };
+    case 'space_requested':
+      return { title: `Someone asks to use ${text(p.name)}`, body: text(p.date), href: `/orgs/${text(p.orgId)}?tab=grounds` };
+    case 'space_answered':
+      return p.approved === true
+        ? { title: `${text(p.name)} is yours on ${text(p.date)}`, body: 'The school said yes.', href: `/o/${text(p.orgId)}` }
+        : { title: `${text(p.name)} on ${text(p.date)}: not this time`, body: 'The school said no or cancelled it.', href: `/o/${text(p.orgId)}` };
+    case 'alumni_requested':
+      return { title: `${text(p.person) || 'Someone'} says they went to ${text(p.name)}`, body: 'Check them, then approve or decline.', href: `/orgs/${text(p.orgId)}?tab=former-students` };
+    case 'alumni_answered':
+      return p.approved === true
+        ? { title: `${text(p.name)} added you as a former student`, body: '', href: `/o/${text(p.orgId)}` }
+        : { title: `${text(p.name)} did not add you as a former student`, body: '', href: null };
     case 'org_staff_answered':
       return p.approved === true
         ? { title: `You're now staff at ${text(p.name)}`, body: 'It is in your workspace switcher.', href: `/orgs/${text(p.orgId)}` }

@@ -3,13 +3,12 @@ import { Link, useParams } from 'react-router-dom';
 import QRCode from 'qrcode';
 import { venueTime, venueYmd } from '@chabuka/shared';
 import { longDay } from '../lib/venueBooking';
-import { cancelGuestBooking, fetchGuestBooking, sendGuestBooking } from '../lib/venuePublic';
+import { cancelGuestBooking, fetchGuestBooking } from '../lib/venuePublic';
 import type { GuestBookingView } from '../lib/venuePublic';
 import { Badge, Button, ButtonLink, Card, ErrorNote, LogoMark, Skeleton } from '../components/ui';
 
-// A booking made without an account: the page its emails open. The first visit sends it to the venue (a button, not
-// the link itself, so mail scanners that follow links send nothing). After that it shows where things stand, the
-// ticket once confirmed, and a way to cancel.
+// A booking made without an account: where the guest lands after placing it, and the page its emails open. It shows
+// where things stand, payment, the ticket once confirmed, and a way to cancel.
 
 const STATUS: Record<string, { label: string; tone: 'brand' | 'hl' | 'muted' }> = {
   requested: { label: 'Waiting for the venue', tone: 'hl' },
@@ -73,17 +72,8 @@ export default function GuestBookingPage() {
             <p className="m-0 text-[13px] text-muted">{view.name}</p>
           </Card>
 
-          {view.status === 'pending' ? (
-            <>
-              <p className="m-0 text-[14px]">The venue has not seen this yet. Send it when you are ready.</p>
-              <Button variant="primary" size="lg" block disabled={busy} onClick={() => void run(() => sendGuestBooking(token))}>
-                {busy ? 'Sending…' : 'Send my booking'}
-              </Button>
-            </>
-          ) : view.status === 'expired' ? (
-            <p className="m-0 text-[14px]">This link has run out and nothing was sent. Choose your time again.</p>
-          ) : (
-            view.bookings.map((b) => (
+          {view.status === 'sending' ? <p className="m-0 text-[14px]">Your booking is on its way to the venue. Refresh in a moment.</p> : null}
+          {view.bookings.map((b) => (
               <Card key={b.id} className="flex flex-col gap-3 p-4">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-[14px] font-bold">{longDay(venueYmd(b.startsAt, view.timeZone))}, {venueTime(b.startsAt, view.timeZone)} to {venueTime(b.endsAt, view.timeZone)}</span>
@@ -93,8 +83,8 @@ export default function GuestBookingPage() {
                 {b.checkoutUrl ? <ButtonLink href={b.checkoutUrl} variant="primary">Pay now on WaitApp</ButtonLink> : null}
                 {b.status === 'confirmed' && b.code && !b.checkoutUrl ? <Qr code={b.code} /> : null}
               </Card>
-            ))
-          )}
+          ))}
+          {view.status === 'sent' ? <p className="m-0 text-[13px] text-muted">We emailed you a link to this page.</p> : null}
 
           {view.failed.length ? <ErrorNote>{`These weeks could not be booked: ${view.failed.map(longDay).join(', ')}.`}</ErrorNote> : null}
           {error ? <ErrorNote>{error}</ErrorNote> : null}

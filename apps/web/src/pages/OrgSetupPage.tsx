@@ -12,7 +12,7 @@ import { Button, Card, Chip, ErrorNote, PageHeader, PageSkeleton } from '../comp
 // The first visit to a new school or club: your role, its sports, how it groups people, and who helps run it.
 // Every step can be skipped and done later.
 
-const STEPS = ['You', 'Sports', 'Groups', 'Staff'];
+const ALL_STEPS = ['You', 'Sports', 'Groups', 'Staff'] as const;
 
 export default function OrgSetupPage() {
   const { id = '' } = useParams();
@@ -69,13 +69,16 @@ export default function OrgSetupPage() {
     }
   };
 
+  // A school, college or university starts with two questions; groups and staff are asked when first needed.
+  const STEPS: readonly (typeof ALL_STEPS)[number][] = org && api.isEducation(org.org.kind) ? ALL_STEPS.slice(0, 2) : ALL_STEPS;
+
   if (!org || !groups) return <div className="mx-auto max-w-md px-4 py-6">{error ? <ErrorNote>{error}</ErrorNote> : <PageSkeleton />}</div>;
   const director = groups.role === 'director';
 
   return (
     <div className="mx-auto flex max-w-md flex-col gap-4 px-4 pb-24 pt-4">
       <PageHeader title={`Set up ${org.org.name}`} sub={`Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`} />
-      <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${STEPS.length}, 1fr)` }} aria-hidden="true">
         {STEPS.map((s, i) => (
           <span key={s} className={`h-1.5 rounded-full ${i <= step ? 'bg-brand' : 'bg-surface-3'}`} />
         ))}

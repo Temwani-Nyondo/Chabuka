@@ -4,6 +4,7 @@ import { Building2, CalendarRange, Plus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import * as api from '../lib/orgs';
 import type { MyOrg, OrgKind } from '../lib/orgs';
+import FeeNote from '../components/FeeNote';
 import { Badge, Button, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 
@@ -123,6 +124,7 @@ export default function OrgsPage() {
           <Field label="Area (optional)">
             <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Kabulonga" />
           </Field>
+          {['school', 'college', 'university'].includes(kind) && token ? <FeeNote token={token} kind="school" noun={kind} /> : null}
           <p className="text-[13px] text-muted">
             You become its director. Chabuka checks every new organisation, usually within a day.
             {kind === 'club' || kind === 'academy' ? ' A club can start straight away with adult teams and players.' : ''}

@@ -74,15 +74,15 @@ export interface TicketAccount {
   approved: boolean | null;
 }
 
-export async function getTicketAccount(token: string, kind: 'org' | 'circle', id: string): Promise<TicketAccount | null> {
+export async function getTicketAccount(token: string, kind: 'team' | 'org' | 'circle', id: string): Promise<TicketAccount | null> {
   return (await call<{ account: TicketAccount | null }>(`/api/waitapp/organiser/${kind}/${encodeURIComponent(id)}`, 'GET', token)).account;
 }
 
-export async function startTicketAccount(token: string, kind: 'org' | 'circle', id: string, payeeName: string): Promise<string> {
+export async function startTicketAccount(token: string, kind: 'team' | 'org' | 'circle', id: string, payeeName: string): Promise<string> {
   return (await call<{ url: string }>('/api/waitapp/organiser', 'POST', token, { kind, id, payeeName })).url;
 }
 
-export async function removeTicketAccount(token: string, kind: 'org' | 'circle', id: string): Promise<void> {
+export async function removeTicketAccount(token: string, kind: 'team' | 'org' | 'circle', id: string): Promise<void> {
   await call(`/api/waitapp/organiser/${kind}/${encodeURIComponent(id)}`, 'DELETE', token);
 }
 
@@ -220,4 +220,43 @@ export function takeTicketingReturn(): string | null {
   } catch {
     return null;
   }
+}
+
+// --- One page, one following ---------------------------------------------------
+
+export interface WaitAppSide {
+  /** Followers across Chabuka and WaitApp, each person once. */
+  followers: number;
+  url: string;
+  events: WaitAppEvent[];
+}
+
+export async function fetchWaitAppSide(kind: 'team' | 'org' | 'circle', id: string): Promise<WaitAppSide | null> {
+  const res = await fetch(`${API_BASE}/api/public/waitapp-side/${kind}/${encodeURIComponent(id)}`);
+  if (!res.ok) return null;
+  return ((await res.json()) as { side: WaitAppSide | null }).side;
+}
+
+export async function getPersonAccount(token: string): Promise<{ hint: string | null } | null> {
+  return (await call<{ account: { hint: string | null } | null }>('/api/waitapp/person', 'GET', token)).account;
+}
+
+export async function startPersonAccount(token: string): Promise<string> {
+  return (await call<{ url: string }>('/api/waitapp/person/start', 'POST', token)).url;
+}
+
+export async function finishPersonAccount(token: string, code: string, state: string): Promise<void> {
+  await call('/api/waitapp/person', 'POST', token, { code, state });
+}
+
+export async function removePersonAccount(token: string): Promise<void> {
+  await call('/api/waitapp/person', 'DELETE', token);
+}
+
+export async function getCircleSharing(token: string, circleId: string): Promise<{ whatsappPublic: boolean; hasWhatsapp: boolean }> {
+  return call(`/api/circles/${encodeURIComponent(circleId)}/waitapp-sharing`, 'GET', token);
+}
+
+export async function setCircleSharing(token: string, circleId: string, show: boolean): Promise<void> {
+  await call(`/api/circles/${encodeURIComponent(circleId)}/waitapp-sharing`, 'PUT', token, { show });
 }

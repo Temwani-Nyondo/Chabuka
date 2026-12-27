@@ -634,6 +634,8 @@ export const requestSpaceSchema = z.object({
       capacity: z.number().int().min(2).max(100).optional(),
       level: z.enum(['recreational', 'intermediate', 'competitive']).optional(),
       circleId: uuid.optional(),
+      /** Open games: who it is for. */
+      crowd: z.enum(['adults', 'women', 'men']).optional(),
       title: z.string().trim().max(80).optional(),
       /** Private bookings: make a private game so people can be invited. */
       invite: z.boolean().optional(),

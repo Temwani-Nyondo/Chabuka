@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import PlacePin from '../components/PlacePin';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Building, ChevronLeft, GraduationCap, HandHeart, PartyPopper, Trophy, Users } from 'lucide-react';
 import { CATEGORY_LABELS, COMPETITION_FORMATS, FORMAT_HELP, FORMAT_LABELS, createCompetitionV2Schema } from '@chabuka/shared';
@@ -236,9 +237,9 @@ export default function CompetitionCreatePage() {
             <input className={fieldCls} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder={category === 'charity' ? 'Kids Sports Fund Charity Cup' : category === 'corporate' ? 'Inter-Office 5-a-side League' : 'Lusaka Futsal Cup'} />
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Area">
-              <input className={fieldCls} maxLength={80} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Lusaka" />
-            </Field>
+            <div className="sm:col-span-2">
+              <PlacePin value={{ location: details.location, lat: details.locationLat, lng: details.locationLng }} onChange={(p, near) => { setDetails((d) => ({ ...d, location: p.location, locationLat: p.lat, locationLng: p.lng })); setArea(near ?? (p.lat == null ? p.location.slice(0, 80) : area || p.location.slice(0, 80))); }} />
+            </div>
             <Field label="Most teams">
               <input className={fieldCls} type="number" min={2} max={64} value={maxEntries} onChange={(e) => setMaxEntries(Number(e.target.value))} />
             </Field>

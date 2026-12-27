@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { directionsTo } from '../lib/directions';
 import { Link, useParams } from 'react-router-dom';
 import { CalendarDays, Heart, MapPin, Share2, Ticket, Trophy } from 'lucide-react';
 import { SPONSOR_TIER_LABELS, SPONSOR_TIERS, formatLabel, standingsProfile } from '@chabuka/shared';
@@ -23,7 +24,7 @@ type Row = { teamId: string; played: number; won: number; drawn: number; lost: n
 interface PublicEvent {
   event: {
     id: string; name: string; kind: string; format: string; category: string; status: string; sport: string | null;
-    startsOn: string | null; endsOn: string | null; area: string | null; location: string | null; venue: string | null;
+    startsOn: string | null; endsOn: string | null; area: string | null; location: string | null; lat?: number | null; lng?: number | null; venue: string | null;
     description: string | null; bannerUrl: string | null; entryFeeNote: string | null; maxEntries: number | null; registrationClosesAt: string | null;
   };
   host: { name: string | null; logoUrl: string | null; website: string | null; orgId?: string | null };
@@ -173,6 +174,7 @@ export default function PublicEventPage() {
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-[14px] text-muted">
           {event.startsOn ? <span className="inline-flex items-center gap-1"><CalendarDays size={15} />{day(event.startsOn)}{event.endsOn && event.endsOn !== event.startsOn ? ` to ${day(event.endsOn)}` : ''}</span> : null}
           {event.venue || event.location || event.area ? <span className="inline-flex items-center gap-1"><MapPin size={15} />{[event.venue ?? event.location, event.area].filter(Boolean).join(', ')}</span> : null}
+          {directionsTo(event.lat, event.lng) ? <a className="font-semibold text-brand-text" href={directionsTo(event.lat, event.lng)!} target="_blank" rel="noreferrer">Directions</a> : null}
         </p>
       </div>
 

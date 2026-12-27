@@ -14,7 +14,7 @@ const PRESETS: { kind: GroupKind; label: string; example: string }[] = [
   { kind: 'houses', label: 'Houses', example: 'Eagles\nFalcons\nHawks' },
   { kind: 'grades', label: 'Grades', example: 'Grade 1\nGrade 2\nGrade 3' },
   { kind: 'classes', label: 'Classes', example: '7A\n7B' },
-  { kind: 'other', label: 'Something else', example: 'One per line' },
+  { kind: 'other', label: 'Something else', example: 'One per line. A college might list hostels or faculties.' },
 ];
 
 export function NewGroupSet({ token, orgId, taken, onDone, unsaved }: { token: string; orgId: string; taken: GroupKind[]; onDone: () => void; unsaved?: MutableRefObject<(() => Promise<unknown>) | null> }) {
@@ -83,7 +83,7 @@ export default function OrgGroups({ token, orgId, view, players, onChanged }: { 
   const [edit, setEdit] = useState<{ setId: string; group: OrgGroup | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const manage = view.role !== 'coach';
+  const manage = view.role === 'director' || view.role === 'admin';
 
   const act = async (path: string, body: unknown) => {
     setBusy(true);

@@ -385,6 +385,8 @@ export const competitionDetails = {
   description: optText(4000),
   bannerUrl: url.nullable().optional(),
   location: optText(160),
+  locationLat: z.number().min(-90).max(90).nullable().optional(),
+  locationLng: z.number().min(-180).max(180).nullable().optional(),
   venueId: uuid.nullable().optional(),
   hostName: optText(120),
   hostLogoUrl: url.nullable().optional(),
@@ -492,6 +494,7 @@ export type ReportResultInput = z.infer<typeof reportResultSchema>;
 
 export const createSeriesSchema = z.object({
   sportId: uuid,
+  crowd: z.enum(['adults', 'women', 'men']).optional(),
   title: z.string().trim().min(1, 'Title is required').max(80),
   weekday: z.number().int().min(0).max(6),
   time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Pick a time'),

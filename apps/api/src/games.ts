@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { refuseUnlessCrowd } from './guardians.js';
 import { BOARD_EARLY_MS, boardCare, canMove } from '@chabuka/shared';
 import type { LifecycleTable, ReportScoreInput, UpdateMatchInput } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
@@ -369,6 +370,7 @@ export async function takePlace(svc: SupabaseClient, userId: string, matchId: st
     if (mine[0]?.status === 'joined') return null;
     const joined = await joinedIds(svc, matchId);
     if (!opts.paid) {
+      if (!(g as { team_id?: string | null }).team_id) await refuseUnlessCrowd(svc, userId, (g as { crowd?: string }).crowd, "Under-18s don't join open pickup games on Chabuka. They play through their team, school or club.");
       if (g.status !== 'open' && g.status !== 'full') throw new ActionError(409, 'This is not open to join.');
       if (startOf(g) < Date.now()) throw new ActionError(409, 'This has already started or finished.');
       if (isFull(joined.length, capOf(g))) throw new ActionError(409, 'This is full.');

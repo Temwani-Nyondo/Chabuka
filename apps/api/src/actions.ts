@@ -1,4 +1,5 @@
 import { placeOf } from './place.js';
+import { runsTeamForOrg } from './sportLeads.js';
 import * as vb from './venueBooking.js';
 import { sendPush } from './push.js';
 import { MoveError, StaleError, change, commit, currentEvent, versionOf } from './lifecycle.js';
@@ -171,7 +172,7 @@ import type {
 import { availableActions, pollIsOpen } from '@chabuka/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from './supabase.js';
-import { guardiansFor, refuseIfMinor } from './guardians.js';
+import { guardiansFor, refuseIfMinor, refuseUnlessCrowd, onlyThoseWhoFit } from './guardians.js';
 import { z } from 'zod';
 import { feesFrom, requireActiveTeam } from './fees.js';
 
@@ -233,12 +234,19 @@ export async function createMatch(
   userId: string,
   input: CreateMatchInput,
 ): Promise<ActionResult & { matchId: string }> {
+  const crowd = input.crowd ?? 'adults';
+  await refuseUnlessCrowd(privilegedClient(db), userId, crowd, "Under-18s don't host open games on Chabuka. They play through their team, school or club.");
   // Sharing a new game to a circle: only into a circle you are in, and not an archived one.
   if (input.circleId) {
     const { data: cm } = await privilegedClient(db).from('circle_members').select('removed_at').eq('circle_id', input.circleId).eq('user_id', userId).maybeSingle();
     if (!cm || (cm as { removed_at: string | null }).removed_at) throw new ActionError(403, 'You can only share a game to a circle you are in.');
-    const { data: cc } = await privilegedClient(db).from('circles').select('archived_at').eq('id', input.circleId).maybeSingle();
+    const { data: cc } = await privilegedClient(db).from('circles').select('archived_at,genders').eq('id', input.circleId).maybeSingle();
     if ((cc as { archived_at?: string | null } | null)?.archived_at) throw new ActionError(409, 'That circle is archived.');
+    // A women's or men's game is not announced to a mixed circle: the post says when and where.
+    const genders = (cc as { genders?: string[] | null } | null)?.genders ?? [];
+    if (crowd !== 'adults' && !(genders.length && genders.every((g) => (crowd === 'women' ? /^(w|f)/i : /^m/i).test(g.trim())))) {
+      throw new ActionError(409, `A ${crowd}-only game can only be shared to a ${crowd}-only circle.`);
+    }
   }
   let venueName: string | null = null;
   if (input.venueId) {
@@ -278,6 +286,7 @@ export async function createMatch(
           level: input.level,
           kind: 'players',
           visibility: input.visibility,
+          crowd,
           status: 'open',
           notes: input.notes ?? null,
           circle_id: input.circleId ?? null,
@@ -307,7 +316,8 @@ export async function createMatch(
   // A public game at a venue: people who follow that venue hear about it (not the organiser).
   if (input.venueId && input.visibility === 'public') {
     const followers = await social.followersOf(privilegedClient(db), 'venue', input.venueId).catch(() => [] as string[]);
-    await notifyUsers(followers.filter((id) => id !== userId), 'venue_new_game', {
+    const told = await onlyThoseWhoFit(privilegedClient(db), crowd, followers.filter((id) => id !== userId));
+    await notifyUsers(told, 'venue_new_game', {
       matchId,
       venueId: input.venueId,
       title: venueName ?? 'A venue you follow',
@@ -344,7 +354,7 @@ export async function joinMatch(
   if (new Date(match.starts_at).getTime() < Date.now()) {
     throw new ActionError(409, 'This has already started or finished.');
   }
-  await refuseIfMinor(privilegedClient(db), userId, "Under-18s don't join open pickup games on Chabuka. They play through their team, school or club.");
+  await refuseUnlessCrowd(privilegedClient(db), userId, match.crowd, "Under-18s don't join open pickup games on Chabuka. They play through their team, school or club.");
   const taken = await games.takePlace(privilegedClient(db), userId, matchId);
   const after = await joinedCount(db, matchId);
   // Already in (the organiser always is): a clear state, so Gaffer and the app don't report a fresh join.
@@ -396,7 +406,8 @@ async function myTeamRole(
 
 async function requireCaptain(db: SupabaseClient, teamId: string, userId: string): Promise<void> {
   const role = await myTeamRole(db, teamId, userId);
-  if (role !== 'owner' && role !== 'captain') {
+  // A school's or club's director, and the lead of the team's sport, run it without being on it.
+  if (role !== 'owner' && role !== 'captain' && !(await runsTeamForOrg(privilegedClient(db), teamId, userId))) {
     throw new ActionError(403, 'Only a team captain or owner can do that.');
   }
 }
@@ -1527,12 +1538,14 @@ export async function createCircle(
   userId: string,
   input: CreateCircleInput,
 ): Promise<unknown> {
-  await refuseIfMinor(privilegedClient(db), userId, 'Circles are open communities for adults. Under-18s play through their team, school or club.');
+  const forOne = input.genders.length === 1 ? (/^(w|f)/i.test(input.genders[0]!) ? 'women' : /^m/i.test(input.genders[0]!) ? 'men' : null) : null;
+  await refuseUnlessCrowd(privilegedClient(db), userId, forOne, 'Circles are open communities for adults. Under-18s play through their team, school or club.');
   const { data, error } = await db
     .from('circles')
     .insert({
       name: input.name,
       sport_id: input.sportId,
+      also_sport_ids: [...new Set(input.alsoSportIds ?? [])].filter((id) => id !== input.sportId),
       area: input.area,
       description: input.description ?? null,
       age_bands: input.ageBands,
@@ -1674,6 +1687,7 @@ export async function updateCircle(
   if (input.description !== undefined) patch.description = input.description;
   if (input.area !== undefined) patch.area = input.area;
   if (input.sportId !== undefined) patch.sport_id = input.sportId;
+  if (input.alsoSportIds !== undefined) patch.also_sport_ids = [...new Set(input.alsoSportIds)].filter((id) => id !== (input.sportId ?? circle.sport_id));
   if (input.photoUrl !== undefined) patch.photo_url = input.photoUrl;
   if (input.coverUrl !== undefined) patch.cover_url = input.coverUrl;
   if (input.whatsappUrl !== undefined) patch.whatsapp_url = input.whatsappUrl || null;

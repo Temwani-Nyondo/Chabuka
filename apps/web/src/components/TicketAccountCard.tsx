@@ -3,8 +3,8 @@ import { Button, Card } from './ui';
 import { getTicketAccount, removeTicketAccount, startTicketAccount } from '../lib/waitapp';
 import type { TicketAccount } from '../lib/waitapp';
 
-/** A club's, school's or circle's own WaitApp account: where the money for what it sells goes. */
-export default function TicketAccountCard({ token, kind, id, name }: { token: string; kind: 'org' | 'circle'; id: string; name: string }) {
+/** A team's, club's, school's or circle's own WaitApp account: where the money for what it sells goes. */
+export default function TicketAccountCard({ token, kind, id, name }: { token: string; kind: 'team' | 'org' | 'circle'; id: string; name: string }) {
   const [account, setAccount] = useState<TicketAccount | null | undefined>(undefined);
   const [payee, setPayee] = useState('');
   const [busy, setBusy] = useState(false);
@@ -35,7 +35,7 @@ export default function TicketAccountCard({ token, kind, id, name }: { token: st
   if (account === undefined) return null;
   return (
     <Card className="flex flex-col gap-2 p-4">
-      <strong className="text-[15px]">Ticket sales for {name}</strong>
+      <strong className="text-[15px]">WaitApp account for {name === 'this' ? 'money paid here' : name}</strong>
       {account ? (
         <>
           <p className="m-0 text-[14px] text-muted">

@@ -17,6 +17,8 @@ import { useMatchActions } from '../lib/useMatchActions';
 import { fetchCircleUpdates, fetchTeamSummaries } from '../lib/today';
 import NeedsYouList from '../components/NeedsYouList';
 import SetUpNext from '../components/SetUpNext';
+import MoneyDue from '../components/MoneyDue';
+import SportsDayEntries from '../components/SportsDayEntries';
 import { PlaceRows } from '../components/PlaceList';
 import { usePlaces } from '../lib/places';
 import { savedIntents } from '../lib/intent';
@@ -149,6 +151,8 @@ export default function HomePage() {
       ) : null}
 
       {pendingInvite ? null : <SetUpNext />}
+      {token ? <MoneyDue token={token} /> : null}
+      {token ? <SportsDayEntries token={token} /> : null}
 
       {plays ? (
         <>

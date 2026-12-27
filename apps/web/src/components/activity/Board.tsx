@@ -47,9 +47,19 @@ export function Table({ view }: { view: ActivityBoardView }) {
 
 export default function Board({ view }: { view: ActivityBoardView }) {
   const done = view.events.filter((e) => e.places.length);
+  const timed = view.events.filter((e) => e.startsAt && !e.places.length).sort((a, b) => a.startsAt!.localeCompare(b.startsAt!));
   return (
     <div className="flex flex-col gap-4">
       <Table view={view} />
+      {timed.length ? (
+        <Section title="Programme">
+          <Card>
+            {timed.map((e) => (
+              <ListRow key={e.id} title={e.name} sub={[eventDetail(e), e.place].filter(Boolean).join(' · ') || undefined} trailing={<strong className="tnum">{e.startsAt}</strong>} />
+            ))}
+          </Card>
+        </Section>
+      ) : null}
       {done.length ? (
         <Section title="Results">
           {done.map((e) => (
