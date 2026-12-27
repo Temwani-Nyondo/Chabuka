@@ -159,6 +159,8 @@ export async function updateOrg(svc: SupabaseClient, userId: string, raw: unknow
 /** Everything staff need on one screen: staff, the roster (with claim status), and the teams with their squads. */
 export async function orgView(svc: SupabaseClient, userId: string, orgId: string, deps: Deps = {}) {
   const role = await requireStaff(svc, orgId, userId, ['director', 'admin', 'coach']);
+  // Birth dates and parent links are for whoever keeps the roster. Together they claim a child, so a coach gets neither.
+  const keepsRoster = role === 'director' || role === 'admin';
   const now = deps.now ?? new Date();
   const org = await loadOrg(svc, orgId);
   const [{ data: staff }, { data: members }, { data: teams }, { data: circleRows }, { data: reqRows }] = await Promise.all([
@@ -210,14 +212,14 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
       return {
         playerId: m.player_id,
         name: p?.name ?? '',
-        birthDate: p?.birth_date ?? null,
+        birthDate: keepsRoster ? (p?.birth_date ?? null) : null,
         age: p?.birth_date ? ageOn(p.birth_date, now) : null,
         sex: p?.gender ?? null,
         grade: m.grade,
         ref: m.external_ref,
         status: m.status,
         guardians: guardianCount.get(m.player_id) ?? 0,
-        claimUrl: claimOpen ? `${appBase()}/r/${claim.code}` : null,
+        claimUrl: keepsRoster && claimOpen ? `${appBase()}/r/${claim.code}` : null,
         teams: squadRows.filter((s) => s.user_id === m.player_id).map((s) => s.team_id),
       };
     }),

@@ -29,6 +29,7 @@ import { refuseIfMinor } from './guardians.js';
 import { DbError, StaleError, applyChange, change } from './lifecycle.js';
 import type { Json, Write } from './lifecycle.js';
 import { requireAdmin } from './venues.js';
+import { withoutHidden } from './roster.js';
 
 // Phase 6: records from games only, team ratings shown as bands, matchmaking, Free tonight.
 // onGameFinished is the one place a finished game turns into player lines and a rating change. Running it again is
@@ -491,7 +492,7 @@ export async function suggestOpponents(svc: SupabaseClient, userId: string, team
   const { data: me } = await svc.from('team_members').select('role').eq('team_id', teamId).eq('user_id', userId).maybeSingle();
   if (!me) throw new ActionError(403, 'Only team members can see suggestions.');
   const { data: cands } = await svc.from('teams').select('id,name,logo_url,area,lat,lng,sport_id').eq('sport_id', team.sport_id).limit(300);
-  const others = ((cands ?? []) as { id: string; name: string; logo_url: string | null; area: string | null; lat: number | null; lng: number | null }[]).filter((c) => c.id !== teamId);
+  const others = await withoutHidden(svc, ((cands ?? []) as { id: string; name: string; logo_url: string | null; area: string | null; lat: number | null; lng: number | null }[]).filter((c) => c.id !== teamId), userId);
   if (!others.length) return { suggestions: [] };
   const ratings = await sportRatings(svc, team.sport_id);
   const mine = ratings.find((r) => r.team_id === teamId);

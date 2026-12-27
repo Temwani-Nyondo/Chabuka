@@ -19,6 +19,7 @@ import type { Told } from './notes.js';
 import { ruleProblems, type CompetitionRules } from './seasons.js';
 import { isPlatformAdmin, requireAdmin } from './venues.js';
 import { requireActiveTeam } from './fees.js';
+import { withoutHidden } from './roster.js';
 
 // Teams an organiser listed before their captain came: claiming one, taking a wrong claim back, joining two records of
 // the same team, and who is registered to play for a team in a competition. Every function takes the service client
@@ -248,7 +249,8 @@ export async function findTeams(svc: SupabaseClient, userId: string, search: str
   const wanted = search.replace(/[%_\\]/g, '').trim().toLowerCase();
   if (wanted.length < 2) return { teams: [] };
   const { data } = await svc.from('teams').select('id,name,area,logo_url,sport_id,listed_at,claimed_at,join_policy').ilike('name', `%${wanted}%`).limit(25);
-  const rows = (data ?? []) as { id: string; name: string; area: string | null; logo_url: string | null; sport_id: string; listed_at: string | null; claimed_at: string | null; join_policy: string | null }[];
+  const found = (data ?? []) as { id: string; name: string; area: string | null; logo_url: string | null; sport_id: string; listed_at: string | null; claimed_at: string | null; join_policy: string | null }[];
+  const rows = await withoutHidden(svc, found, userId);
   if (!rows.length) return { teams: [] };
   const { data: mine } = await svc.from('team_members').select('team_id').eq('user_id', userId);
   const inAlready = new Set(((mine ?? []) as { team_id: string }[]).map((m) => m.team_id));

@@ -25,6 +25,7 @@ import { ActionError, notifyUsers } from './actions.js';
 import { change, commit, follows, versionOf } from './lifecycle.js';
 import { notes } from './notes.js';
 import { requireActiveTeam } from './fees.js';
+import { rosterHidden } from './roster.js';
 
 // Team administration, availability, lineups and rule books. The tables have
 // no client policies: every read and write goes through here, after the
@@ -381,8 +382,10 @@ export async function getLineups(service: SupabaseClient, userId: string, type: 
     const canEdit = await canEditSide(service, subject, s, userId);
     const row = rows.find((r) => r.side === s.side) ?? null;
     const shirtOf = (u: string) => (s.teamId ? (shirts.get(`${s.teamId}:${u}`) ?? null) : null);
+    // A school's youth side is named only to its own people.
+    const hidden = s.teamId ? await rosterHidden(service, s.teamId, userId) : false;
     const lineup =
-      row && (row.published || canEdit)
+      !hidden && row && (row.published || canEdit)
         ? {
             formation: row.formation,
             slots: row.slots.map((sl) => ({ ...sl, name: sl.userId ? (profiles.get(sl.userId)?.name ?? 'Player') : null, shirt: sl.userId ? shirtOf(sl.userId) : null })),

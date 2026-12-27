@@ -206,6 +206,8 @@ export default function TeamDetailPage() {
   }
 
   const { team, myRole, members } = detail;
+  // A school's youth side lists its players only to its own people, so a visitor gets none back.
+  const playersHidden = !myRole && !!detail.org && members.length === 0;
   const isLeader = myRole !== null && isCaptainRole(myRole);
   const isOwner = myRole === 'owner';
   const colour = team.kit_colour ?? admin?.kitColour ?? kitColour(team.id);
@@ -219,7 +221,7 @@ export default function TeamDetailPage() {
   const tabs: { value: Tab; label: ReactNode }[] = [
     { value: 'overview', label: 'Overview' },
     { value: 'fixtures', label: 'Games' },
-    { value: 'squad', label: `Squad ${members.length}` },
+    { value: 'squad', label: playersHidden ? 'Squad' : `Squad ${members.length}` },
     ...(isLeader ? [{ value: 'admin' as Tab, label: pendingCount ? `Admin · ${pendingCount}` : 'Admin' }] : []),
   ];
 
@@ -244,7 +246,7 @@ export default function TeamDetailPage() {
             <div className="min-w-0">
               <h1 className="m-0 text-white">{team.name}</h1>
               <p className="m-0 text-[13px] text-white/85">
-                {[team.category === 'club' ? null : TEAM_CATEGORY_LABELS[team.category], team.area].filter(Boolean).join(' · ')} · {members.length} player{members.length === 1 ? '' : 's'}
+                {[team.category === 'club' ? null : TEAM_CATEGORY_LABELS[team.category], team.area].filter(Boolean).join(' · ')}{playersHidden ? '' : ` · ${members.length} player${members.length === 1 ? '' : 's'}`}
               </p>
               {detail.org ? (
                 <p className="m-0 mt-0.5 text-[13px] text-white/90">
@@ -466,7 +468,8 @@ export default function TeamDetailPage() {
         ) : null}
 
         {tab === 'squad' ? (
-          <Section title="Squad" count={members.length} action={isLeader ? <span className="text-[12px] text-muted">Tap a player to manage</span> : undefined}>
+          <Section title="Squad" count={playersHidden ? undefined : members.length} action={isLeader ? <span className="text-[12px] text-muted">Tap a player to manage</span> : undefined}>
+            {playersHidden ? <p className="m-0 text-[14px] text-muted">Players are not listed here. School youth teams show them only to their own players, parents and staff.</p> : null}
             <Card className="overflow-hidden">
               {squad.map((m) => {
                 const mine = m.userId === user?.id;

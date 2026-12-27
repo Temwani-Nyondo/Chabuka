@@ -109,6 +109,20 @@ describe('roster', () => {
     expect(again.skipped[0]!.reason).toMatch(/Already/);
   });
 
+  it('gives a coach neither birth dates nor parent links', async () => {
+    process.env['CHILD_PROFILES_ENABLED'] = 'true';
+    const w = await school();
+    const out = await o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female' }] }, { now: NOW });
+    const kid = out.added[0]!.playerId;
+    w.t['profiles']!.set(kid, { id: kid, name: 'Chipo Banda', birth_date: '2014-05-01', account_kind: 'child' });
+    w.t['org_staff']!.set(`${w.orgId}:${COACH}`, { org_id: w.orgId, user_id: COACH, role: 'coach' });
+    const mine = (await o.orgView(w.svc, DIRECTOR, w.orgId, { now: NOW })).players[0]!;
+    expect(mine.birthDate).toBe('2014-05-01');
+    expect(mine.claimUrl).toMatch(/\/r\/R-/);
+    const theirs = (await o.orgView(w.svc, COACH, w.orgId, { now: NOW })).players[0]!;
+    expect(theirs).toMatchObject({ name: 'Chipo Banda', age: mine.age, birthDate: null, claimUrl: null });
+  });
+
   it('coaches cannot upload rosters', async () => {
     process.env['CHILD_PROFILES_ENABLED'] = 'true';
     const w = await school();
