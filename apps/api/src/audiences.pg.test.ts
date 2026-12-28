@@ -67,7 +67,8 @@ describe('who a game is for', () => {
   });
 
   it('holds circles the same way, and a child cannot edit their age', async () => {
-    const enter = (who: string) => asUser(who, `insert into circle_members (circle_id, user_id) values ('${CIRCLE}', '${who}')`);
+    // Joining is written by the API; the rule holds for it too.
+    const enter = (who: string) => db.query(`insert into circle_members (circle_id, user_id) values ('${CIRCLE}', '${who}')`);
     await expect(enter(CHILD)).rejects.toThrow(/crowd/);
     await expect(enter(MAN)).rejects.toThrow(/crowd/);
     await enter(WOMAN);

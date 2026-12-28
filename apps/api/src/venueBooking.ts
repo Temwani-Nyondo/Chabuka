@@ -1553,10 +1553,16 @@ export async function claimManagerInvite(svc: SupabaseClient, userId: string, ra
   if (new Date(row.expires_at).getTime() < now.getTime()) throw new ActionError(410, 'That link expired. Ask for a new one.');
   if (await isMinor(svc, userId, now)) throw new ActionError(403, 'Venue managers are adults.');
   if (venue.owner_id !== userId) {
-    const { error } = await svc.from('venue_staff').upsert({ venue_id: venue.id, user_id: userId, role: 'manager', added_by: venue.owner_id });
-    if (error) throw new ActionError(500, 'Could not add you. Try again.');
+    // Taken before anything is given, so two people opening it at once cannot both become managers.
+    const { data: taken, error: takeError } = await svc.from('venue_invites').update({ used_by: userId, used_at: now.toISOString() }).eq('code', code).is('used_by', null).select('code');
+    if (takeError) throw new ActionError(500, 'Could not add you. Try again.');
+    if (!(taken ?? []).length) throw new ActionError(409, 'That link was already used.');
+    const { error } = await svc.from('venue_staff').upsert({ venue_id: venue.id, user_id: userId, role: 'manager', added_by: venue.owner_id }, { onConflict: 'venue_id,user_id' });
+    if (error) {
+      await svc.from('venue_invites').update({ used_by: null, used_at: null }).eq('code', code);
+      throw new ActionError(500, 'Could not add you. Try again.');
+    }
     if (venue.owner_id) await notifyUsers([venue.owner_id], 'venue_staff_added', { venueId: venue.id, title: venue.name });
-    await svc.from('venue_invites').update({ used_by: userId, used_at: now.toISOString() }).eq('code', code);
   }
   return { venueId: venue.id };
 }

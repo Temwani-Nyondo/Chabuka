@@ -1564,7 +1564,7 @@ export async function createCircle(
     .single();
   if (error) throw dbError(error);
   const circle = await loadCircle(db, (data as { id: string }).id);
-  const { error: memberErr } = await db
+  const { error: memberErr } = await privilegedClient(db)
     .from('circle_members')
     .insert({ circle_id: circle.id, user_id: userId });
   if (memberErr) throw dbError(memberErr);
@@ -1646,7 +1646,7 @@ export async function joinCircle(
       return { state: 'requested', actions: ['leave_circle'], circle };
     }
   }
-  const { error } = await db.from('circle_members').insert({ circle_id: circle.id, user_id: userId });
+  const { error } = await svc.from('circle_members').insert({ circle_id: circle.id, user_id: userId });
   if (error) throw dbError(error);
   await svc.from('circle_invites').delete().eq('circle_id', circle.id).eq('user_id', userId);
   await svc.from('circle_join_requests').delete().eq('circle_id', circle.id).eq('user_id', userId);
@@ -1666,11 +1666,13 @@ export async function leaveCircle(
   await privilegedClient(db).from('circle_moderators').delete().eq('circle_id', circle.id).eq('user_id', userId);
   // Leaving also withdraws a pending request.
   await privilegedClient(db).from('circle_join_requests').delete().eq('circle_id', circle.id).eq('user_id', userId);
-  const { error } = await db
+  // A removed member's row is the ban: leaving does not clear it.
+  const { error } = await privilegedClient(db)
     .from('circle_members')
     .delete()
     .eq('circle_id', circle.id)
-    .eq('user_id', userId);
+    .eq('user_id', userId)
+    .is('removed_at', null);
   if (error) throw dbError(error);
   return { state: 'left', actions: ['join_circle'], circle };
 }

@@ -227,6 +227,12 @@ export async function autoPost(
   }
 }
 
+/** A private or invite-only circle's posts are for its members and staff. */
+async function readsCircle(svc: SupabaseClient, circle: CircleRow, userId: string): Promise<boolean> {
+  if (((circle as { privacy?: string }).privacy ?? 'public') === 'public') return true;
+  return !!(await membership(svc, circle.id, userId)) || !!(await circleModRole(svc, circle.id, userId));
+}
+
 async function loadPost(svc: SupabaseClient, postId: string): Promise<PostRow> {
   const { data } = await svc.from('circle_posts').select('*').eq('id', postId).maybeSingle();
   const post = data as PostRow | null;
@@ -496,7 +502,8 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
       activity: cp.filter((p) => p.created_at >= monthAgo).length,
       notify: mine?.notify ?? null,
       unread,
-      last: last ? { body: last.kind === 'poll' ? 'Poll' : excerpt(last.body, 80) || (last.kind === 'photo' ? 'Photo' : ''), at: last.created_at, kind: last.kind } : null,
+      // What was said in a private circle is for its members.
+      last: last && (mine || myRole.has(c.id) || moderating.has(c.id) || ((c as { privacy?: string }).privacy ?? 'public') === 'public') ? { body: last.kind === 'poll' ? 'Poll' : excerpt(last.body, 80) || (last.kind === 'photo' ? 'Photo' : ''), at: last.created_at, kind: last.kind } : null,
     };
   });
   const yours = out.filter((c) => c.isMember).sort((a, b) => (b.last?.at ?? b.circle.id).localeCompare(a.last?.at ?? a.circle.id));
@@ -555,7 +562,7 @@ export async function getCircle(svc: SupabaseClient, userId: string, circleId: s
     memberCount: members.length,
     admins: admins.map((a) => ({ userId: a.user_id, role: a.role, name: names.get(a.user_id)?.name ?? 'Admin', photo: names.get(a.user_id)?.photo ?? null })),
     members: canSeeMembers ? members.map((m) => ({ userId: m.user_id, name: names.get(m.user_id)?.name ?? 'Member', photo: names.get(m.user_id)?.photo ?? null, since: m.created_at })) : [],
-    pinnedPostId: (pinned as PostRow | null)?.deleted_at ? null : ((pinned as PostRow | null)?.id ?? null),
+    pinnedPostId: (pinned as PostRow | null)?.deleted_at || !(await readsCircle(svc, circle, userId)) ? null : ((pinned as PostRow | null)?.id ?? null),
     games: await withGoing(svc, (gamesRes.data ?? []) as { id: string }[]),
     events: eventsRes.data ?? [],
     ...(await circleExtras(svc, circle.id, userId, !!mine || !!role, circle.sport_id)),
@@ -615,7 +622,8 @@ async function circleExtras(svc: SupabaseClient, circleId: string, userId: strin
 }
 
 export async function getCirclePosts(svc: SupabaseClient, userId: string, circleId: string, before?: string) {
-  await loadCircle(svc, circleId);
+  const circle = await loadCircle(svc, circleId);
+  if (!(await readsCircle(svc, circle, userId))) return { posts: [], hasMore: false };
   let q = svc.from('circle_posts').select('*').eq('circle_id', circleId);
   if (before) q = q.lt('created_at', before);
   const { data } = await q.order('created_at', { ascending: false }).limit(31);

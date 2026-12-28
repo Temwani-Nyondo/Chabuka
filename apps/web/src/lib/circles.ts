@@ -22,18 +22,20 @@ export async function fetchCircles(userId: string): Promise<CircleListing[]> {
     })
     .filter((c): c is Circle => c !== null);
   if (circles.length === 0) return [];
-  const { data: memberRows } = await supabase
-    .from('circle_members')
-    .select('circle_id,user_id,removed_at')
-    .in('circle_id', circles.map((c) => c.id));
+  const ids = circles.map((c) => c.id);
+  // Who is in a private circle is its members' business; how many is not.
+  const [{ data: memberRows }, { data: countRows }] = await Promise.all([
+    supabase.from('circle_members').select('circle_id,user_id,removed_at').in('circle_id', ids),
+    supabase.rpc('circle_member_counts', { p_circles: ids }),
+  ]);
   const counts = new Map<string, number>();
   const mine = new Set<string>();
   for (const row of (memberRows ?? []) as { circle_id: string; user_id: string; removed_at?: string | null }[]) {
     // Removed members are not counted, and are not members.
     if (row.removed_at) continue;
-    counts.set(row.circle_id, (counts.get(row.circle_id) ?? 0) + 1);
     if (row.user_id === userId) mine.add(row.circle_id);
   }
+  for (const row of (countRows ?? []) as { circle_id: string; members: number }[]) counts.set(row.circle_id, Number(row.members));
   return circles.map((circle) => ({
     circle,
     memberCount: counts.get(circle.id) ?? 0,
