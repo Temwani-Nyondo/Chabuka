@@ -222,7 +222,9 @@ export default function BookingSheet({
           email: email.trim(),
           ageConfirmed: adult,
         });
+        // Their booking page is underneath, so coming back from paying lands on it.
         navigate(`/booking/${r.token}`);
+        if (r.payUrl) window.location.assign(r.payUrl);
         return;
       }
       const r = await runAction<Result>(
@@ -247,6 +249,8 @@ export default function BookingSheet({
         token,
       );
       setResult(r);
+      const pay = r.state === 'requested' && !r.failed.length ? r.made.find((m) => m.checkoutUrl)?.checkoutUrl : null;
+      if (pay) window.location.assign(pay);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not send the request.');
     } finally {

@@ -58,6 +58,9 @@ function friendlyError(err: unknown, fallback: string): string {
 
 // Shared sign-in / sign-up form: the /login page and the landing-page modal
 // render the same form so visitors never leave the page to authenticate.
+// Booking as a guest makes the account without a password, so this is how they get into it.
+const HAS_ACCOUNT = 'That email already has an account. If you booked without signing in, use Forgot password to set one. Otherwise sign in.';
+
 export default function AuthForm({
   initialMode = 'signin',
   from,
@@ -196,13 +199,13 @@ export default function AuthForm({
       // Supabase answers "success" with no identities for an email that is
       // already registered, to avoid leaking which emails have accounts.
       if (data.user && (data.user.identities?.length ?? 0) === 0) {
-        setError('That email already has an account. Sign in instead, or reset your password.');
+        setError(HAS_ACCOUNT);
         return;
       }
       setSent(true);
       setCooldown(RESEND_SECONDS);
     } catch (err) {
-      setError(friendlyError(err, 'Sign-up failed.'));
+      setError(err instanceof Error && /already registered/i.test(err.message) ? HAS_ACCOUNT : friendlyError(err, 'Sign-up failed.'));
     } finally {
       finishAttempt();
     }

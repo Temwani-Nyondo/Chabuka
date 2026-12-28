@@ -104,11 +104,34 @@ export default function OnboardingPage() {
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState(0);
+  // Asked once, of anyone whose age we do not have: what a child may join depends on it.
+  const { profile } = useAuth();
+  const askAge = !profile?.birth_year && !(profile as { birth_date?: string | null } | null)?.birth_date;
+  const [birthDate, setBirthDate] = useState('');
+  const ageProblem = (): string | null => {
+    if (!askAge) return null;
+    if (!birthDate) return 'Add your date of birth to continue.';
+    const years = (Date.now() - Date.parse(birthDate)) / 31_557_600_000;
+    if (!(years < 110)) return 'Check your date of birth.';
+    return years < 13 ? 'Chabuka is for people aged 13 and over. A parent can add you from their own account.' : null;
+  };
+  const ageField = askAge ? (
+    <label className="field">
+      Date of birth
+      <input className="input" type="date" value={birthDate} onChange={(e) => setBirthDate(e.target.value)} max={new Date().toISOString().slice(0, 10)} autoComplete="bday" />
+      <span className="text-[12px] text-muted">Not shown to other people. It decides what you can join.</span>
+    </label>
+  ) : null;
   const stepError = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     if (step === 0 && (!name.trim() || !area.trim())) {
       setError('Add your name and area to continue.');
+      return;
+    }
+    const age = step === 0 ? ageProblem() : null;
+    if (age) {
+      setError(age);
       return;
     }
     setStep((s) => Math.min(2, s + 1));
@@ -157,6 +180,11 @@ export default function OnboardingPage() {
       setError('Not signed in.');
       return;
     }
+    const age = ageProblem();
+    if (age) {
+      setError(age);
+      return;
+    }
     let photoUrl: string | undefined;
     if (photoFile) {
       const ext = photoFile.name.split('.').pop() ?? 'jpg';
@@ -194,6 +222,7 @@ export default function OnboardingPage() {
         time_zone: place.zone,
         gender: parsed.data.gender ?? null,
         photo_url: parsed.data.photoUrl ?? null,
+        ...(askAge ? { birth_date: birthDate, birth_year: Number(birthDate.slice(0, 4)) } : {}),
       });
       if (pErr) throw pErr;
       if (parsed.data.sportIds.length) {
@@ -295,6 +324,7 @@ export default function OnboardingPage() {
               Your name
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" maxLength={80} autoComplete="name" />
             </label>
+            {ageField}
             <label className="field">
               Your area
               <input className="input" value={area} onChange={(e) => setArea(e.target.value)} placeholder="e.g. Woodlands" maxLength={80} />
@@ -380,6 +410,7 @@ export default function OnboardingPage() {
               Your name
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoComplete="name" />
             </label>
+            {ageField}
             <label className="field">
               Your area
               <input className="input" value={area} onChange={(e) => setArea(e.target.value)} placeholder="e.g. Woodlands" maxLength={80} />
@@ -421,7 +452,7 @@ export default function OnboardingPage() {
       </div>
       <div className="mx-auto flex max-w-[480px] flex-col gap-4 px-4 pt-4">
       {loadError ? <p className="error">{loadError}</p> : null}
-      <Segmented<SetupMode>
+      {askAge ? null : <Segmented<SetupMode>
         label="Setup style"
         value={mode}
         onChange={setMode}
@@ -429,7 +460,7 @@ export default function OnboardingPage() {
           { value: 'wizard', label: 'Step by step' },
           { value: 'chat', label: 'Chat with Gaffer' },
         ]}
-      />
+      />}
       {mode === 'wizard' ? (
       <>
       <ol className="m-0 grid list-none grid-cols-3 gap-2 p-0" aria-label="Progress">
@@ -460,6 +491,7 @@ export default function OnboardingPage() {
                 maxLength={80}
               />
             </label>
+            {ageField}
             <label className="field">
               Photo (optional)
               <input className="input" type="file" accept="image/*" onChange={onPhoto} />

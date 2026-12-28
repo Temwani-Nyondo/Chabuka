@@ -64,6 +64,11 @@ describe('booking as a guest', () => {
     const { token } = await guests.startGuestBooking(svc, details('09:00', { name: 'Other Name' }), null, { createUser });
     await expect(guests.guestView(svc, `${token.split('.')[0]}.${'a'.repeat(32)}`)).rejects.toThrow(/not valid/);
     expect((await q('select count(distinct requester_id)::int n from bookings'))[0]!['n']).toBe(1);
+    // The venue sees the name and number typed on this booking, not the account's.
+    const [card] = await vb.getRequests(svc, OWNER, VENUE);
+    expect(card!.who).toBe('Other Name');
+    const calendar = await vb.getCalendar(svc, OWNER, VENUE, day, 1);
+    expect(calendar.bookings.find((b) => b.status === 'requested')).toMatchObject({ who: 'Other Name', phone: '0970000000' });
   });
 
   it('emails someone who booked signed in when the venue answers', async () => {

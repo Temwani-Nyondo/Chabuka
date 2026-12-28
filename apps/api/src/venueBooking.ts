@@ -373,8 +373,8 @@ function toCal(b: NativeBookingRow, names: Map<string, string>, withPhone: boole
     status: (['requested', 'confirmed', 'declined', 'cancelled'].includes(b.status) ? b.status : 'cancelled') as CalBooking['status'],
     paid: false,
     awaitingPayment: false,
-    who: walkIn ? (b.guest_name ?? 'Guest') : (names.get(b.requester_id) ?? 'Player'),
-    phone: withPhone && walkIn ? b.guest_phone : null,
+    who: b.guest_name ?? (walkIn ? 'Guest' : (names.get(b.requester_id) ?? 'Player')),
+    phone: withPhone ? b.guest_phone : null,
     code: null,
     source: walkIn ? 'walk_in' : 'chabuka',
     groupId: b.group_id,
@@ -1119,7 +1119,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
   const group = free.length > 1 ? { id: crypto.randomUUID(), venue_id: venue.id, requester_id: userId, weeks: free.length, note: input.note || null } : null;
   if (group) groupId = group.id;
   const { data: me } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
-  const myName = (me as { name?: string | null } | null)?.name ?? 'A player';
+  const myName = input.name ?? (me as { name?: string | null } | null)?.name ?? 'A player';
 
   if (isLinked(venue)) {
     if (!input.name || !input.phone) throw new ActionError(400, 'Add your name and phone number for the venue.');
@@ -1222,6 +1222,9 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
       requester_id: userId,
       status: 'requested',
       source: 'player',
+      // A booking made without signing in carries the name and number typed for it, which the venue should see.
+      guest_name: input.name ?? null,
+      guest_phone: input.phone ?? null,
       group_id: groupId,
       team_id: teamId,
       ...(who ? { purpose: who.purpose, plan: who.plan } : {}),
@@ -1754,7 +1757,7 @@ export async function copyVenueToWaitApp(svc: SupabaseClient, venue: VenueRow, d
             ...(b.session_name
               ? { minutes: Math.round((new Date(b.ends_at!).getTime() - new Date(b.starts_at!).getTime()) / 60_000), total: Number(b.pay_at_venue_amount ?? 0), sessionName: b.session_name }
               : {}),
-            customerName: b.source === 'owner' ? (b.guest_name ?? 'Guest') : (names.get(b.requester_id) ?? 'Chabuka player'),
+            customerName: b.guest_name ?? (b.source === 'owner' ? 'Guest' : (names.get(b.requester_id) ?? 'Chabuka player')),
             ...(b.guest_phone ? { customerPhone: b.guest_phone } : {}),
             note: 'Booked on Chabuka before the venue linked WaitApp. Pay at the venue.',
             ...(b.source !== 'owner' ? { chabukaUserId: b.requester_id } : {}),

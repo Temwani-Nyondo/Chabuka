@@ -115,7 +115,8 @@ export async function startGuestBooking(svc: SupabaseClient, raw: unknown, addre
     codes: view.bookings.filter((b) => b.status === 'confirmed' && !b.checkoutUrl && b.code).map((b) => b.code!),
     note: `Your booking page: ${guestLink(id)}. If you did not make this booking, you can cancel it there.`,
   }).catch(() => false);
-  return { state: 'sent' as const, token: guestToken(id) };
+  // An instant booking with a price goes straight on to payment, unless some weeks were refused and they need telling.
+  return { state: 'sent' as const, token: guestToken(id), payUrl: view.failed.length ? null : (pay?.checkoutUrl ?? null) };
 }
 
 async function accountFor(svc: SupabaseClient, email: string, name: string, deps: GuestDeps): Promise<string> {
