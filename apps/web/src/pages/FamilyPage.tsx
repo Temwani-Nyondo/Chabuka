@@ -131,6 +131,7 @@ function ChildSheet({ child, token, onClose, onChanged }: { child: Child; token:
   const [made, setMade] = useState<{ url: string; label: string } | null>(null);
   const [email, setEmail] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
   const first = child.name.split(/\s+/)[0] || 'them';
 
   const loadWeek = useCallback(() => {
@@ -288,6 +289,23 @@ function ChildSheet({ child, token, onClose, onChanged }: { child: Child; token:
 
         <Section title="Guardians">
           <p className="mb-2 text-[14px] text-muted">{child.guardians === 1 ? 'Only you.' : `${child.guardians} guardians, including you.`}</p>
+          {child.otherGuardians?.length ? (
+            <ul className="mb-3 flex flex-col gap-2">
+              {child.otherGuardians.map((g) => (
+                <li key={g.id} className="flex items-center justify-between gap-2 text-[14px]">
+                  <span className="min-w-0 truncate">{g.name}</span>
+                  <Button
+                    size="sm"
+                    variant={removing === g.id ? 'danger' : 'ghost'}
+                    disabled={busy}
+                    onClick={() => (removing === g.id ? void run(() => fam.removeGuardian(token, child.id, g.id), () => setRemoving(null)) : setRemoving(g.id))}
+                  >
+                    {removing === g.id ? `Yes, remove ${g.name.split(' ')[0]}` : 'Remove'}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <Button
             size="sm"
             icon={<UserPlus size={15} />}

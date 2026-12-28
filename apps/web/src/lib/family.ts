@@ -24,6 +24,8 @@ export interface Child {
   canHaveOwnLogin: boolean;
   consents: { publicName: boolean; photos: boolean; publicResults: boolean };
   guardians: number;
+  /** Filled for the main guardian only. */
+  otherGuardians?: { id: string; name: string }[];
   teams: { id: string; name: string; role: string }[];
   passes: ChildPass[];
 }
@@ -80,6 +82,8 @@ export const updateChild = (token: string, body: Record<string, unknown> & { chi
   call<{ updated: boolean }>('/api/family/children/update', token, { method: 'POST', body }, 'Could not save.');
 export const removeChild = (token: string, childId: string) =>
   call<{ state: 'deleted' | 'unlinked' }>('/api/family/children/remove', token, { method: 'POST', body: { childId } }, 'Could not remove.');
+export const removeGuardian = (token: string, childId: string, guardianId: string) =>
+  call<{ removed: boolean }>('/api/family/guardians/remove', token, { method: 'POST', body: { childId, guardianId } }, 'Could not remove them.');
 export const inviteGuardian = (token: string, childId: string) =>
   call<{ code: string; url: string; expiresAt: string }>('/api/family/children/invite', token, { method: 'POST', body: { childId } }, 'Could not make the link.');
 /** The child's first name comes back only when signed in (pass the token). */

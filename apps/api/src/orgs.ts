@@ -23,6 +23,7 @@ export const ORG_KINDS = ['school', 'club', 'academy', 'association', 'ngo', 'co
 const CLAIM_DAYS = 60;
 const STAFF_INVITE_DAYS = 14;
 const MAX_ROSTER_ROWS = 500;
+const MAX_CLAIM_TRIES = 5;
 
 const appBase = () => (process.env['APP_URL'] ?? 'https://chabuka.waitapp.online').replace(/\/$/, '');
 const code = (prefix: string) => `${prefix}-${randomBytes(6).toString('hex').toUpperCase()}`;
@@ -214,6 +215,8 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
     canTakeMembers: ADULT_JOIN_KINDS.includes(org.kind as (typeof ADULT_JOIN_KINDS)[number]),
     staff: staffRows.map((s) => ({ userId: s.user_id, name: person.get(s.user_id)?.name ?? 'Staff', role: s.role, title: s.title, sportIds: led.filter((l) => l.user_id === s.user_id).map((l) => l.sport_id) })),
     players: memberRows.map((m) => {
+      // A sport lead picks squads from the whole roster, but only reads details for their own sports' players.
+      const theirs = !mySports || squadRows.some((s) => s.user_id === m.player_id);
       const p = person.get(m.player_id);
       const claim = claimOf.get(m.player_id);
       const claimOpen = claim && !claim.claimed_at && new Date(claim.expires_at).getTime() > now.getTime();
@@ -221,12 +224,12 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
         playerId: m.player_id,
         name: p?.name ?? '',
         birthDate: keepsRoster ? (p?.birth_date ?? null) : null,
-        age: p?.birth_date ? ageOn(p.birth_date, now) : null,
-        sex: p?.gender ?? null,
+        age: theirs && p?.birth_date ? ageOn(p.birth_date, now) : null,
+        sex: theirs ? (p?.gender ?? null) : null,
         grade: m.grade,
         ref: m.external_ref,
         status: m.status,
-        guardians: guardianCount.get(m.player_id) ?? 0,
+        guardians: theirs ? (guardianCount.get(m.player_id) ?? 0) : null,
         claimUrl: keepsRoster && claimOpen ? `${appBase()}/r/${claim.code}` : null,
         teams: squadRows.filter((s) => s.user_id === m.player_id).map((s) => s.team_id),
       };
@@ -293,7 +296,40 @@ export async function removeStaff(svc: SupabaseClient, userId: string, raw: unkn
     if (((data ?? []) as unknown[]).length <= 1) throw new ActionError(409, 'Add another director first: an organisation always has one.');
   }
   await svc.from('org_staff').delete().eq('org_id', input.orgId).eq('user_id', input.staffUserId);
-  return { removed: true };
+  const replaced = await endStaffAccess(svc, input.orgId, input.staffUserId, target);
+  return { removed: true, claimLinksReplaced: replaced };
+}
+
+/** Everything a member of staff held because of the job. Returns how many parent links had to be replaced. */
+async function endStaffAccess(svc: SupabaseClient, orgId: string, staffId: string, role: StaffRole): Promise<number> {
+  const now = new Date().toISOString();
+  const [{ data: teams }, { data: circles }, { data: directors }] = await Promise.all([
+    svc.from('teams').select('id').eq('org_id', orgId),
+    svc.from('circles').select('id').eq('org_id', orgId),
+    svc.from('org_staff').select('user_id').eq('org_id', orgId).eq('role', 'director'),
+  ]);
+  const teamIds = ((teams ?? []) as { id: string }[]).map((t) => t.id);
+  const circleIds = ((circles ?? []) as { id: string }[]).map((c) => c.id);
+  const heir = ((directors ?? []) as { user_id: string }[])[0]?.user_id;
+  await svc.from('org_staff_sports').delete().eq('org_id', orgId).eq('user_id', staffId);
+  await svc.from('staff_invites').delete().eq('org_id', orgId).eq('invited_by', staffId).is('used_by', null);
+  await svc.from('invite_links').update({ revoked_at: now }).eq('created_by', staffId).eq('org_id', orgId).is('revoked_at', null);
+  if (teamIds.length) {
+    const { data: led } = await svc.from('team_members').select('team_id,role').eq('user_id', staffId).in('team_id', teamIds).in('role', ['owner', 'captain']);
+    for (const m of (led ?? []) as { team_id: string; role: string }[]) {
+      if (m.role === 'owner' && heir) await svc.from('team_members').upsert({ team_id: m.team_id, user_id: heir, role: 'owner' }, { onConflict: 'team_id,user_id' });
+      await svc.from('team_members').delete().eq('team_id', m.team_id).eq('user_id', staffId);
+    }
+    await svc.from('invite_links').update({ revoked_at: now }).eq('created_by', staffId).in('team_id', teamIds).is('revoked_at', null);
+    await svc.from('teams').update({ patron_id: null }).eq('patron_id', staffId).in('id', teamIds);
+  }
+  if (circleIds.length) await svc.from('circle_members').update({ role: 'member', removed_at: now }).eq('user_id', staffId).in('circle_id', circleIds);
+  // Directors and admins see every unclaimed child's link and date of birth: those two together claim a child.
+  if (role !== 'director' && role !== 'admin') return 0;
+  const { data: open } = await svc.from('roster_claims').select('code').eq('org_id', orgId).is('claimed_at', null);
+  const codes = ((open ?? []) as { code: string }[]).map((x) => x.code);
+  for (const old of codes) await svc.from('roster_claims').update({ code: code('R') }).eq('code', old);
+  return codes.length;
 }
 
 // --- charity verification ------------------------------------------------------------------------------------------
@@ -414,6 +450,7 @@ export async function importRoster(svc: SupabaseClient, userId: string, raw: unk
         org_id: input.orgId,
         player_id: playerId,
         expires_at: new Date(now.getTime() + CLAIM_DAYS * 24 * 3600 * 1000).toISOString(),
+        failed_attempts: 0,
       });
       seen.add(key);
       added.push({ playerId, name: row.name, claimUrl: `${appBase()}/r/${c}` });
@@ -446,7 +483,7 @@ export async function renewClaim(svc: SupabaseClient, userId: string, raw: unkno
   if (!m) throw new ActionError(404, 'Not on the roster.');
   await svc.from('roster_claims').delete().eq('org_id', input.orgId).eq('player_id', input.playerId).is('claimed_at', null);
   const c = code('R');
-  await svc.from('roster_claims').insert({ code: c, org_id: input.orgId, player_id: input.playerId, expires_at: new Date(now.getTime() + CLAIM_DAYS * 24 * 3600 * 1000).toISOString() });
+  await svc.from('roster_claims').insert({ code: c, org_id: input.orgId, player_id: input.playerId, expires_at: new Date(now.getTime() + CLAIM_DAYS * 24 * 3600 * 1000).toISOString(), failed_attempts: 0 });
   return { claimUrl: `${appBase()}/r/${c}` };
 }
 
@@ -470,13 +507,20 @@ export async function rosterClaimPreview(svc: SupabaseClient, c: string, deps: D
 export async function claimRoster(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const input = z.object({ code: z.string().trim().min(4).max(40), birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter their date of birth.') }).parse(raw);
   const now = deps.now ?? new Date();
-  const { data } = await svc.from('roster_claims').select('org_id,player_id,expires_at,claimed_at,claimed_by').eq('code', input.code).maybeSingle();
-  const row = data as { org_id: string; player_id: string; expires_at: string; claimed_at: string | null; claimed_by: string | null } | null;
+  const { data } = await svc.from('roster_claims').select('org_id,player_id,expires_at,claimed_at,claimed_by,failed_attempts').eq('code', input.code).maybeSingle();
+  const row = data as { org_id: string; player_id: string; expires_at: string; claimed_at: string | null; claimed_by: string | null; failed_attempts?: number } | null;
   if (!row) throw new ActionError(404, 'That link was not found.');
   if (row.claimed_at && row.claimed_by !== userId) throw new ActionError(409, 'This child was already claimed. Ask their parent or guardian to add you.');
   if (new Date(row.expires_at).getTime() < now.getTime()) throw new ActionError(410, 'That link expired. Ask the school or club for a new one.');
   await requireApproved(svc, row.org_id);
   if (await isMinor(svc, userId, now)) throw new ActionError(403, 'A parent or guardian claims a child.');
+  const tries = row.failed_attempts ?? 0;
+  if (!row.claimed_at) {
+    if (tries >= MAX_CLAIM_TRIES) throw new ActionError(429, 'Too many wrong dates of birth were tried on this link. Ask the school or club for a new one.');
+    // Counted before the date is looked at, so guesses sent all at once can't each get a free go.
+    const { data: counted } = await svc.from('roster_claims').update({ failed_attempts: tries + 1 }).eq('code', input.code).eq('failed_attempts', tries).select('code');
+    if (!((counted ?? []) as unknown[]).length) throw new ActionError(409, 'Try again.');
+  }
   const { data: p } = await svc.from('profiles').select('birth_date').eq('id', row.player_id).maybeSingle();
   if ((p as { birth_date?: string | null } | null)?.birth_date !== input.birthDate) {
     throw new ActionError(400, 'That date of birth does not match what the school or club has. Check it, or ask them to correct it.');
@@ -486,7 +530,7 @@ export async function claimRoster(svc: SupabaseClient, userId: string, raw: unkn
   await svc
     .from('guardianships')
     .upsert({ guardian_id: userId, child_id: row.player_id, is_primary: first }, { onConflict: 'guardian_id,child_id', ignoreDuplicates: true });
-  await svc.from('roster_claims').update({ claimed_by: userId, claimed_at: now.toISOString() }).eq('code', input.code);
+  await svc.from('roster_claims').update({ claimed_by: userId, claimed_at: now.toISOString(), failed_attempts: tries }).eq('code', input.code);
   return { childId: row.player_id };
 }
 

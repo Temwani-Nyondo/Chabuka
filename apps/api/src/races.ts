@@ -1,4 +1,5 @@
 import { placeOf } from './place.js';
+import { maskedEntryNames } from './roster.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { RaceDiscipline } from '@chabuka/shared';
 import {
@@ -967,7 +968,7 @@ export async function getRaceView(svc: SupabaseClient, userId: string, raceId: s
     })),
     routes: (routesRes.data ?? []) as { distance_id: string; points: RoutePoint[]; source: string; distance_m: number; climb_m: number; pois: unknown[] }[],
     sponsors: sponsorsRes.data ?? [],
-    startList: entries
+    startList: (race.organiser_id === userId ? entries : await maskedEntryNames(svc, entries, 'runner_name', userId))
       .filter((e) => e.status === 'confirmed')
       .map((e) => ({ bib: e.bib, name: e.runner_name, club: e.club, distanceId: e.distance_id, wave: e.wave }))
       .sort((a, b) => (a.bib ?? 0) - (b.bib ?? 0)),
@@ -1028,7 +1029,8 @@ export async function getRaceResults(svc: SupabaseClient, userId: string, raceId
   const visible = distances.filter((d) => d.results_published || race.organiser_id === userId);
   const ids = visible.map((d) => d.id);
   const { data } = ids.length ? await svc.from('race_results').select('*').in('distance_id', ids) : { data: [] };
-  const entries = new Map((await entriesOf(svc, race.id)).map((e) => [e.id, e]));
+  const all = await entriesOf(svc, race.id);
+  const entries = new Map((race.organiser_id === userId ? all : await maskedEntryNames(svc, all, 'runner_name', userId)).map((e) => [e.id, e]));
   const rows = ((data ?? []) as Record<string, unknown>[]).map((r) => {
     const e = entries.get(String(r['entry_id']));
     return {

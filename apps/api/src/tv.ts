@@ -1,4 +1,5 @@
 import { adjustmentsOf } from './competitions.js';
+import { maskedEntryNames } from './roster.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { leagueTable, poolStandings } from '@chabuka/shared';
 import { ActionError } from './actions.js';
@@ -55,9 +56,10 @@ export async function tvView(svc: SupabaseClient, competitionId: string): Promis
   if (pool) {
     const [{ data: ms }, { data: es }] = await Promise.all([
       svc.from('pool_matches').select('*').eq('competition_id', competitionId),
-      svc.from('pool_entries').select('id,player_name,partner_name').eq('competition_id', competitionId),
+      svc.from('pool_entries').select('id,user_id,player_name,partner_name').eq('competition_id', competitionId),
     ]);
-    for (const e of (es ?? []) as { id: string; player_name: string; partner_name: string | null }[]) names.set(e.id, e.partner_name ? `${e.player_name} & ${e.partner_name}` : e.player_name);
+    const shown = await maskedEntryNames(svc, (es ?? []) as { id: string; user_id: string | null; player_name: string; partner_name: string | null }[], 'player_name', null);
+    for (const e of shown) names.set(e.id, e.partner_name ? `${e.player_name} & ${e.partner_name}` : e.player_name);
     const league = ((ms ?? []) as Record<string, unknown>[]).filter((m) => m['stage'] === 'league' || m['stage'] === 'group');
     if (league.length > 0) {
       const ids = [...new Set(league.flatMap((m) => [m['entry_a'], m['entry_b']]).filter((x): x is string => !!x))];

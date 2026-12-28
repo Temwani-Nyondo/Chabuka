@@ -1612,6 +1612,7 @@ const familyPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: str
   ['/api/family/children', guardians.addChild],
   ['/api/family/children/update', guardians.updateChild],
   ['/api/family/children/remove', guardians.removeChild],
+  ['/api/family/guardians/remove', guardians.removeGuardian],
   ['/api/family/children/availability', guardians.answerForChild],
   ['/api/family/children/invite', guardians.inviteGuardian],
   ['/api/family/claim', guardians.claimGuardianInvite],

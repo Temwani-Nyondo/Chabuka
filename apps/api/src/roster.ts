@@ -1,10 +1,29 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isMinorProfile } from './guardians.js';
+import { YOUTH_LABEL } from './orgs.js';
 
 // Who is in a youth side at a school, club or academy is not for strangers. The database rule (can_see_roster) covers what the app reads
 // directly; this is the same rule for what the API returns with the service key.
 
 const YOUTH_KINDS = ['school', 'club', 'academy', 'college', 'university'];
+
+export const YOUTH_NO_LINK = 'This is an under-18 team: the school or club adds its players, so it has no join link.';
+
+/** A school's team, or a club's under-18 side. Its players come from the roster, never from a link. */
+export async function isYouthSide(svc: SupabaseClient, teamId: string, now = new Date()): Promise<boolean> {
+  const { data: team } = await svc.from('teams').select('org_id,category_label').eq('id', teamId).maybeSingle();
+  const t = team as { org_id?: string | null; category_label?: string | null } | null;
+  if (!t?.org_id) return false;
+  const { data: org } = await svc.from('organisations').select('kind').eq('id', t.org_id).maybeSingle();
+  const kind = (org as { kind?: string } | null)?.kind ?? '';
+  if (!YOUTH_KINDS.includes(kind)) return false;
+  if (kind === 'school' || YOUTH_LABEL.test(t.category_label ?? '')) return true;
+  const { data: memberRows } = await svc.from('team_members').select('user_id').eq('team_id', teamId);
+  const ids = ((memberRows ?? []) as { user_id: string }[]).map((m) => m.user_id);
+  if (!ids.length) return false;
+  const { data: people } = await svc.from('profiles').select('account_kind,birth_date,birth_year').in('id', ids);
+  return ((people ?? []) as Parameters<typeof isMinorProfile>[0][]).some((p) => isMinorProfile(p, now));
+}
 
 /** True when this account must not be shown who is in the team. */
 export async function rosterHidden(svc: SupabaseClient, teamId: string, userId: string, now = new Date()): Promise<boolean> {
@@ -57,4 +76,10 @@ export async function childMasks(svc: SupabaseClient, ids: string[], viewerId: s
     out.set(m.id, { name: m.consent_public_name ? null : shortName(m.name ?? '') || 'Player', hidePhoto: !m.consent_photos });
   }
   return out;
+}
+
+/** Names typed on entries (races, pool), shortened for children the viewer is not the child or guardian of. */
+export async function maskedEntryNames<T extends { user_id?: string | null }>(svc: SupabaseClient, rows: T[], field: keyof T & string, viewerId: string | null): Promise<T[]> {
+  const masks = await childMasks(svc, [...new Set(rows.flatMap((r) => (r.user_id ? [r.user_id] : [])))], viewerId);
+  return rows.map((r) => (r.user_id && masks.get(r.user_id)?.name ? { ...r, [field]: shortName(String(r[field] ?? '')) || 'Player' } : r));
 }

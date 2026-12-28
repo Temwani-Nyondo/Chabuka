@@ -15,6 +15,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { currencyFor, groupLinkSchema, inviteCodeSchema, inviteToMatchSchema, shareLinkSchema, type InvitePreview } from '@chabuka/shared';
 import { ActionError, joinCircle, joinMatch, notifyUsers } from './actions.js';
 import { isMinor } from './guardians.js';
+import { isYouthSide, YOUTH_NO_LINK } from './roster.js';
 import { requireActiveTeam } from './fees.js';
 
 type Deps = { now?: Date };
@@ -298,6 +299,11 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
   if (reason === 'revoked') throw new ActionError(410, 'This invite link was revoked.');
   if (reason === 'expired') throw new ActionError(410, 'This invite link expired.');
   if (reason === 'used' && row.claimed_by !== userId) throw new ActionError(409, 'This invite link was already used.');
+  const into = row.org_team_id ?? row.team_id;
+  if (into && !row.captain_claim && row.created_by !== userId && (await isYouthSide(svc, into, now))) {
+    const { data: already } = await svc.from('team_members').select('user_id').eq('team_id', into).eq('user_id', userId).maybeSingle();
+    if (!already) throw new ActionError(403, YOUTH_NO_LINK);
+  }
   const own = row.created_by === userId;
 
   if (!own) {
@@ -439,6 +445,7 @@ export async function groupInviteLink(svc: SupabaseClient, userId: string, raw: 
     if (!team) throw new ActionError(404, 'Team not found.');
     const { data: m } = await svc.from('team_members').select('role').eq('team_id', team.id).eq('user_id', userId).maybeSingle();
     if (!m) throw new ActionError(403, 'Join the team to invite people.');
+    if (await isYouthSide(svc, team.id)) throw new ActionError(403, YOUTH_NO_LINK);
     await requireActiveTeam(svc, team.id, 'invite people');
     target = { team_id: team.id };
     text = (url) => `Join ${team.name} on Chabuka. ${url}`;

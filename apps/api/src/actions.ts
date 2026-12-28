@@ -174,6 +174,7 @@ import { availableActions, pollIsOpen } from '@chabuka/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from './supabase.js';
 import { guardiansFor, refuseIfMinor, refuseUnlessCrowd, onlyThoseWhoFit } from './guardians.js';
+import { isYouthSide, YOUTH_NO_LINK } from './roster.js';
 import { z } from 'zod';
 import { feesFrom, requireActiveTeam } from './fees.js';
 
@@ -2016,6 +2017,7 @@ export async function createInviteLink(
   if (input.teamId) {
     await loadTeam(db, input.teamId);
     await requireTeamMember(db, input.teamId, userId);
+    if (await isYouthSide(privilegedClient(db), input.teamId)) throw new ActionError(403, YOUTH_NO_LINK);
     if (feesFrom()) await requireActiveTeam(privilegedClient(db), input.teamId, 'invite people');
   }
   const expires_at =

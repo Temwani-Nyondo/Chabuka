@@ -423,7 +423,7 @@ export default function OrgPage() {
                     <strong>{p.name}</strong>
                     <span className="text-muted"> · {p.age != null ? `${p.age}` : '?'}{p.sex ? ` · ${p.sex === 'female' ? 'F' : 'M'}` : ''}{p.grade ? ` · ${p.grade}` : ''}{p.status === 'left' ? ' · left' : ''}</span>
                   </span>
-                  {p.guardians > 0 ? (
+                  {(p.guardians ?? 0) > 0 ? (
                     <Badge tone="brand">Parent linked</Badge>
                   ) : p.claimUrl ? (
                     <Button size="sm" variant="ghost" icon={<Copy size={14} />} onClick={() => copy(p.claimUrl!, () => setCopied(p.playerId))}>

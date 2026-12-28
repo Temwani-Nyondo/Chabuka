@@ -29,7 +29,8 @@ export interface OrgPlayer {
   grade: string | null;
   ref: string | null;
   status: string;
-  guardians: number;
+  /** Null when a sport lead is looking at a player outside their sports. */
+  guardians: number | null;
   claimUrl: string | null;
   teams: string[];
 }

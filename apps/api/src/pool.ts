@@ -1,5 +1,6 @@
 import { currencyFor } from '@chabuka/shared';
 import { requireOnlinePayments } from './billing.js';
+import { maskedEntryNames } from './roster.js';
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -977,7 +978,9 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
   const now = deps.now ?? new Date();
   const g = await loadPool(svc, id);
   const s = g.pool_settings;
-  const entries = (await entriesOf(svc, g.id)).filter((e) => holding(e, now) || e.status === 'confirmed');
+  const found = (await entriesOf(svc, g.id)).filter((e) => holding(e, now) || e.status === 'confirmed');
+  // Children's names are shortened for everyone but the organiser, their guardians and themselves.
+  const entries = g.organiser_id === userId ? found : await maskedEntryNames(svc, found, 'player_name', userId);
   const matches = await matchesOf(svc, g.id);
   const label = (e: EntryRow | undefined) => (e ? (e.partner_name ? `${e.player_name} & ${e.partner_name}` : e.player_name) : 'To be decided');
   const byId = new Map(entries.map((e) => [e.id, e]));

@@ -224,6 +224,9 @@ export async function listChildren(svc: SupabaseClient, userId: string, deps: De
   const teamIds = [...new Set(((members ?? []) as { team_id: string }[]).map((m) => m.team_id))];
   const { data: teams } = teamIds.length ? await svc.from('teams').select('id,name,sport_id').in('id', teamIds) : { data: [] };
   const teamById = new Map(((teams ?? []) as { id: string; name: string; sport_id: string }[]).map((t) => [t.id, t]));
+  const otherIds = [...new Set(((allLinks ?? []) as { guardian_id: string }[]).map((l) => l.guardian_id).filter((x) => x !== userId))];
+  const { data: otherPeople } = otherIds.length ? await svc.from('profiles').select('id,name').in('id', otherIds) : { data: [] };
+  const nameOfGuardian = new Map(((otherPeople ?? []) as { id: string; name: string | null }[]).map((p) => [p.id, p.name ?? 'Guardian']));
   const byId = new Map(((profiles ?? []) as ChildRow[]).map((p) => [p.id, p]));
   return {
     allowed,
@@ -245,6 +248,12 @@ export async function listChildren(svc: SupabaseClient, userId: string, deps: De
           canHaveOwnLogin: age != null && age >= OWN_LOGIN_MIN_AGE,
           consents: { publicName: p.consent_public_name, photos: p.consent_photos, publicResults: p.consent_public_results },
           guardians: ((allLinks ?? []) as { child_id: string }[]).filter((g) => g.child_id === p.id).length,
+          // Only the main guardian sees who the others are, to be able to remove them.
+          otherGuardians: r.is_primary
+            ? ((allLinks ?? []) as { child_id: string; guardian_id: string }[])
+                .filter((l) => l.child_id === p.id && l.guardian_id !== userId)
+                .map((l) => ({ id: l.guardian_id, name: nameOfGuardian.get(l.guardian_id) ?? 'Guardian' }))
+            : [],
           teams: ((members ?? []) as { user_id: string; team_id: string; role: string }[])
             .filter((m) => m.user_id === p.id)
             .map((m) => ({ id: m.team_id, name: teamById.get(m.team_id)?.name ?? 'Team', role: m.role })),
@@ -310,12 +319,30 @@ export async function removeChild(svc: SupabaseClient, userId: string, raw: unkn
   const { data: p } = await svc.from('profiles').select('own_login,account_kind').eq('id', childId).maybeSingle();
   const child = p as { own_login: boolean; account_kind: string } | null;
   if (!link.is_primary || child?.own_login || child?.account_kind !== 'child') {
-    await svc.from('guardianships').delete().eq('guardian_id', userId).eq('child_id', childId);
+    await endGuardianLink(svc, userId, childId);
     return { state: 'unlinked' };
   }
   const { error } = await svc.auth.admin.deleteUser(childId);
   if (error) throw new ActionError(500, 'Could not remove the child. Try again.');
   return { state: 'deleted' };
+}
+
+/** The link, and what it was used to make: passes, calendar feeds and unused invites stop with it. */
+async function endGuardianLink(svc: SupabaseClient, guardianId: string, childId: string): Promise<void> {
+  await svc.from('child_passes').update({ revoked_at: new Date().toISOString() }).eq('child_id', childId).eq('created_by', guardianId).is('revoked_at', null);
+  await svc.from('guardian_invites').delete().eq('child_id', childId).eq('invited_by', guardianId).is('used_by', null);
+  const { error } = await svc.from('guardianships').delete().eq('guardian_id', guardianId).eq('child_id', childId);
+  if (error) throw new ActionError(500, 'Could not remove them. Try again.');
+}
+
+export async function removeGuardian(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { childId, guardianId } = z.object({ childId: z.string().uuid(), guardianId: z.string().uuid() }).parse(raw);
+  const mine = await guardianship(svc, userId, childId);
+  if (!mine.is_primary) throw new ActionError(403, 'Only the main guardian can remove another guardian.');
+  if (guardianId === userId) throw new ActionError(400, 'Use Remove child for yourself.');
+  await guardianship(svc, guardianId, childId);
+  await endGuardianLink(svc, guardianId, childId);
+  return { removed: true };
 }
 
 // --- a second guardian --------------------------------------------------------------------------------------------
