@@ -66,6 +66,17 @@ describe('booking as a guest', () => {
     expect((await q('select count(distinct requester_id)::int n from bookings'))[0]!['n']).toBe(1);
   });
 
+  it('emails someone who booked signed in when the venue answers', async () => {
+    const player = await createUser('player@x.test');
+    await q("insert into profiles (id, name) values ($1,'Player') on conflict (id) do nothing", [player]);
+    (svc as { auth?: unknown }).auth = { admin: { getUserById: async () => ({ data: { user: { email: 'player@x.test' } } }) } };
+    await vb.requestSpace(svc, player, { venueId: VENUE, spaceId, date: day, startTime: '15:00', hours: 1, weeks: 1, purpose: 'private' });
+    const [row] = await q('select id from bookings where requester_id = $1', [player]);
+    await vb.respondSpaceBooking(svc, OWNER, { venueId: VENUE, bookingId: row!['id'], decision: 'confirm' });
+    expect(mails.at(-1)!.to).toBe('player@x.test');
+    expect(mails.at(-1)!.button.url).toMatch(/\/you$/);
+  });
+
   it('limits how often one email can ask, and needs the age box', async () => {
     await expect(guests.startGuestBooking(svc, details('10:00', { ageConfirmed: false }), null)).rejects.toThrow();
     for (const t of ['10:00', '11:00', '12:00']) await guests.startGuestBooking(svc, details(t), null, { createUser });

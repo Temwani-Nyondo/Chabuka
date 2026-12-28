@@ -1,3 +1,4 @@
+import { onUncaughtError } from './lib/sentry';
 import NativeBridge from './native/NativeBridge';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -40,7 +41,7 @@ window.addEventListener('load', () => {
 const rootEl = document.getElementById('root');
 if (!rootEl) throw new Error('Missing #root element');
 
-createRoot(rootEl).render(
+createRoot(rootEl, { onUncaughtError }).render(
   <StrictMode>
     <BrowserRouter>
       <AuthProvider>

@@ -1,4 +1,6 @@
+import './instrument.js';
 import { timingSafeEqual } from 'node:crypto';
+import * as Sentry from '@sentry/node';
 import express from 'express';
 import { z } from 'zod';
 import { actionNameSchema } from '@chabuka/shared';
@@ -2480,6 +2482,12 @@ app.post('/mcp', async (req, res) => {
     console.error(err);
     if (!res.headersSent) res.status(500).json({ error: 'MCP request failed.' });
   }
+});
+
+// Anything a route let through. A badly formed request is not our failure.
+app.use((err: { status?: number }, _req: express.Request, _res: express.Response, next: express.NextFunction) => {
+  if ((err.status ?? 500) >= 500) Sentry.captureException(err);
+  next(err);
 });
 
 app.listen(port, () => {

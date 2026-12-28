@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
+import { reportError } from '../lib/sentry';
 
 // Without this, any render error blanks the whole app. Show what happened and
 // a way back instead.
@@ -23,6 +24,7 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, { 
         // storage blocked: fall through to the message
       }
     }
+    reportError(error);
     console.error('UI crashed:', error, info.componentStack);
   }
 

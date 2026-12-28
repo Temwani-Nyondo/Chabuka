@@ -1,3 +1,4 @@
+import * as Sentry from '@sentry/node';
 import { placeOf } from './place.js';
 import { runsTeamForOrg } from './sportLeads.js';
 import * as vb from './venueBooking.js';
@@ -1467,14 +1468,14 @@ async function loadCircle(db: SupabaseClient, circleId: string): Promise<Circle>
   return circleSchema.parse(data);
 }
 
-/** People who booked without signing up hear by email. Best-effort, like push. */
-async function emailBookedGuests(svc: SupabaseClient, rows: { user_id: string; type: string; payload: Record<string, unknown> }[]) {
+/** Whoever booked hears the venue's answer by email. Best-effort, like push. */
+async function emailBooked(svc: SupabaseClient, rows: { user_id: string; type: string; payload: Record<string, unknown> }[]) {
   if (!rows.some((r) => typeof r.payload['venueId'] === 'string')) return;
   try {
-    const { emailGuests } = await import('./guestBookings.js');
-    await emailGuests(svc, rows, (type, payload) => describeNote({ type, payload } as Parameters<typeof describeNote>[0]));
+    const { emailBookers } = await import('./guestBookings.js');
+    await emailBookers(svc, rows, (type, payload) => describeNote({ type, payload } as Parameters<typeof describeNote>[0]));
   } catch (err) {
-    console.error('guest email', err instanceof Error ? err.message : 'unknown');
+    console.error('booking email', err instanceof Error ? err.message : 'unknown');
   }
 }
 
@@ -1517,14 +1518,14 @@ export async function notifyUsers(
       const { data, error } = await svc.from('notifications').upsert(rows, { onConflict: 'user_id,dedupe_key', ignoreDuplicates: true }).select('user_id,type,payload');
       if (error) throw new Error(error.message);
       await sendPush(svc, (data ?? []) as typeof rows);
-      await emailBookedGuests(svc, (data ?? []) as typeof rows);
+      await emailBooked(svc, (data ?? []) as typeof rows);
       return;
     }
     const { error } = await svc.from('notifications').insert(rows);
     if (error) console.error('notification failed', type, error.message);
     else {
       await sendPush(svc, rows);
-      await emailBookedGuests(svc, rows);
+      await emailBooked(svc, rows);
     }
   } catch (err) {
     // Following up a saved change: say so, and the hourly job sends it later. Nobody hears twice.
@@ -2443,11 +2444,15 @@ export async function runAction(
 }
 
 export function toHttpError(err: unknown): { status: number; message: string } {
-  if (err instanceof ActionError) return { status: err.status, message: err.message };
+  if (err instanceof ActionError) {
+    if (err.status >= 500) Sentry.captureException(err);
+    return { status: err.status, message: err.message };
+  }
   if (err instanceof StaleError) return { status: 409, message: 'Someone else changed this at the same moment. Check it and try again.' };
   if (err instanceof MoveError) return { status: 409, message: 'That is not possible any more. Refresh to see what changed.' };
   if (err instanceof z.ZodError) {
     return { status: 400, message: err.issues[0]?.message ?? 'Check the input and try again.' };
   }
+  Sentry.captureException(err);
   return { status: 500, message: 'Something went wrong.' };
 }

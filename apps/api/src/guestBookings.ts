@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { guestBookingSchema, venueInstant, venueTime, venueYmd, zoneOr } from '@chabuka/shared';
+import { guestBookingSchema, venueTime, venueYmd, zoneOr } from '@chabuka/shared';
 import { ActionError } from './actions.js';
 import { sendGuestMail, type SendGuestMail } from './guestEmail.js';
 import { cancelSpaceBooking, listSpaces, loadVenueRow, myBookings, requestSpace } from './venueBooking.js';
@@ -172,10 +172,15 @@ export async function cancelGuestBooking(svc: SupabaseClient, token: string, dep
   return guestView(svc, token, deps);
 }
 
-/** What the venue does next reaches a guest by email: they have no app to notify. */
+/** What the venue does next reaches the person who booked by email, signed in or not. A guest has nothing else. */
 const EMAILED = new Set(['booking_answered', 'space_booking_accepted', 'space_booking_paid', 'space_booking_declined', 'space_booking_cancelled', 'booking_cancelled_by_venue', 'booking_moved']);
 
-export async function emailGuests(
+async function accountEmail(svc: SupabaseClient, userId: string): Promise<string | null> {
+  const { data } = await svc.auth.admin.getUserById(userId);
+  return data.user?.email ?? null;
+}
+
+export async function emailBookers(
   svc: SupabaseClient,
   rows: { user_id: string; type: string; payload: Record<string, unknown> }[],
   text: (type: string, payload: Record<string, unknown>) => { title: string; body: string },
@@ -183,27 +188,35 @@ export async function emailGuests(
 ): Promise<void> {
   for (const n of rows) {
     const venueId = String(n.payload['venueId'] ?? '');
-    if (!EMAILED.has(n.type) || !venueId) continue;
-    const { data } = await svc.from('guest_bookings').select('*').eq('user_id', n.user_id).eq('venue_id', venueId).eq('status', 'sent').order('created_at', { ascending: false }).limit(1);
-    const row = ((data ?? []) as Row[])[0];
-    if (!row) continue;
-    const view = await guestView(svc, guestToken(row.id), deps);
+    // A guardian's copy of a child's notice is not emailed.
+    if (!EMAILED.has(n.type) || !venueId || n.payload['childId']) continue;
+    // The booking this is about: not merely their latest one at the venue.
+    const mine = (await myBookings(svc, n.user_id)).filter((b) => b.venueId === venueId);
+    const at = Date.parse(String(n.payload['startsAt'] ?? ''));
+    const booking = mine.find((b) => b.id === n.payload['bookingId']) ?? mine.find((b) => Date.parse(b.startsAt) === at);
+    if (!booking) continue;
+    const related = booking.groupId ? mine.filter((b) => b.groupId === booking.groupId).sort((a, b) => a.startsAt.localeCompare(b.startsAt)) : [booking];
+    const { data } = await svc.from('guest_bookings').select('*').eq('user_id', n.user_id).eq('venue_id', venueId).eq('status', 'sent');
+    const guest = ((data ?? []) as Row[]).find((r) => r.result?.ids.includes(booking.id));
+    const to = guest?.email ?? (await accountEmail(svc, n.user_id));
+    if (!to) continue;
+    const zone = zoneOr((await loadVenueRow(svc, venueId)).time_zone);
+    const link = guest ? guestLink(guest.id) : `${site()}/you`;
     const said = text(n.type, n.payload);
-    const pay = view.bookings.find((b) => b.checkoutUrl);
-    const startsAt = String(n.payload['startsAt'] ?? '') || view.bookings[0]?.startsAt;
+    const pay = related.find((b) => b.checkoutUrl);
     await (deps.mail ?? sendGuestMail)({
-      to: row.email,
-      subject: `${said.title}: ${view.venueName}`,
+      to,
+      subject: `${said.title}: ${booking.venueName}`,
       heading: said.title,
       paragraphs: said.body ? [said.body] : [],
       details: [
-        ['Venue', view.venueName],
-        ['Space', view.spaceName],
-        ...(startsAt ? ([['When', `${longDay(venueYmd(startsAt, view.timeZone))}, ${venueTime(startsAt, view.timeZone)}`]] as [string, string][]) : [['When', `${longDay(view.date)}, ${venueTime(venueInstant(view.date, view.startTime, view.timeZone), view.timeZone)}`] as [string, string]]),
+        ['Venue', booking.venueName],
+        ['Space', booking.spaceName],
+        ['When', `${longDay(venueYmd(booking.startsAt, zone))}, ${venueTime(booking.startsAt, zone)}`],
       ],
-      button: pay ? { label: 'Pay now', url: pay.checkoutUrl! } : { label: 'View my booking', url: guestLink(row.id) },
-      codes: view.bookings.filter((b) => b.status === 'confirmed' && !b.checkoutUrl && b.code).map((b) => b.code!),
-      note: `Your booking page: ${guestLink(row.id)}`,
+      button: pay ? { label: 'Pay now', url: pay.checkoutUrl! } : { label: 'View my booking', url: link },
+      codes: related.filter((b) => b.status === 'confirmed' && !b.checkoutUrl && b.code).map((b) => b.code!),
+      note: guest ? `Your booking page: ${link}` : `Your bookings are under You: ${link}`,
     });
   }
 }
