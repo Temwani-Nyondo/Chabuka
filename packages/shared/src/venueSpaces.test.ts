@@ -138,6 +138,16 @@ describe('hourCells', () => {
     });
     expect(cells.map((c) => `${c.start}:${c.state}`)).toEqual(['08:00:booked', '09:00:partly', '10:00:free', '11:00:closed']);
   });
+
+  it('shows a half-hour booking as half an hour, with the rest still open', () => {
+    const at = (from: string, to: string, n = 1) => ({ id: from, unit_no: n, starts_at: venueInstant(DATE, from).toISOString(), ends_at: venueInstant(DATE, to).toISOString(), status: 'confirmed' });
+    const cells = (bookings: ReturnType<typeof at>[], unitCount = 1) => hourCells({ date: DATE, hours, spaceId: 's', unitCount, now: BEFORE, bookings, closures: [] });
+    expect(cells([at('08:00', '08:30')])[0]).toMatchObject({ state: 'partly', full: false, freeFrom: '08:30', freeTo: '09:00' });
+    expect(cells([at('09:30', '10:00')])[1]).toMatchObject({ state: 'partly', freeFrom: '09:00', freeTo: '09:30' });
+    expect(cells([at('08:00', '08:30'), at('08:30', '09:00')])[0]).toMatchObject({ state: 'booked', full: true, booked: 1, freeFrom: null });
+    // Two courts, one half each at different times: never both taken at once.
+    expect(cells([at('08:00', '08:30', 1), at('08:30', '09:00', 2)], 2)[0]).toMatchObject({ state: 'partly', booked: 1 });
+  });
 });
 
 describe('inputs and price', () => {

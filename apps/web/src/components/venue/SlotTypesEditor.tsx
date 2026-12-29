@@ -28,6 +28,7 @@ export function slotTypesProblem(types: SlotType[]): string | null {
   for (const t of types) {
     const r = slotTypeSchema.safeParse(t);
     if (!r.success) return `${t.name.trim() || 'A slot type'}: ${r.error.issues[0]?.message ?? 'check the details'}`;
+    if (t.price == null) return `${t.name.trim()}: give a price. Put 0 if it is free.`;
   }
   return null;
 }
@@ -68,7 +69,7 @@ export default function SlotTypesEditor({ value, onChange, hours, currency }: { 
                 className={fieldCls}
                 inputMode="decimal"
                 value={t.price ?? ''}
-                placeholder="Free"
+                placeholder="0 if free"
                 onChange={(e) => {
                   const n = Number(e.target.value.replace(/[^\d.]/g, ''));
                   set(t.id, { price: e.target.value.trim() === '' || Number.isNaN(n) ? null : n });

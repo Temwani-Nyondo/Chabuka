@@ -235,6 +235,11 @@ export interface HourCell {
   units: number;
   bookingIds: string[];
   closed: boolean;
+  /** Every unit is taken for the whole hour: nothing can be added. */
+  full: boolean;
+  /** The first stretch of the hour with a unit free, as "18:30". Null when full. */
+  freeFrom: string | null;
+  freeTo: string | null;
 }
 
 /** One space's hours for the owner calendar. `shut` = outside opening hours. */
@@ -264,17 +269,36 @@ export function hourCells(input: {
       (c) => (!c.space_id || c.space_id === input.spaceId) && overlaps(c.starts_at, c.ends_at, startsAt, endsAt),
     );
     const touching = input.bookings.filter((b) => overlaps(b.starts_at, b.ends_at, startsAt, endsAt));
-    const booked = touching.filter((b) => b.status === 'confirmed').length;
+    // Measured piece by piece: a booking of half an hour takes half the hour, not all of it.
+    const confirmed = touching.filter((b) => b.status === 'confirmed').map((b) => [new Date(b.starts_at).getTime(), new Date(b.ends_at).getTime()] as const);
+    const first = new Date(startsAt).getTime();
+    const last = new Date(endsAt).getTime();
+    const cuts = [...new Set([first, last, ...confirmed.flat().filter((t) => t > first && t < last)])].sort((a, b) => a - b);
+    let booked = 0;
+    let free: [number, number] | null = null;
+    for (let i = 0; i < cuts.length - 1; i += 1) {
+      const at = cuts[i]!;
+      const taken = confirmed.filter(([s, e]) => s <= at && e > at).length;
+      booked = Math.max(booked, taken);
+      if (taken >= units) continue;
+      if (!free) free = [at, cuts[i + 1]!];
+      else if (free[1] === at) free[1] = cuts[i + 1]!;
+    }
+    const full = !free;
+    const clock = (t: number) => {
+      const min = h * 60 + Math.round((t - first) / 60_000);
+      return `${pad(Math.floor(min / 60) % 24)}:${pad(min % 60)}`;
+    };
     const requested = touching.filter((b) => b.status === 'requested').length;
     let state: CellState;
     if (closed) state = 'closed';
-    else if (booked >= units) state = 'booked';
+    else if (full) state = 'booked';
     else if (requested > 0 && booked + requested >= units) state = 'requested';
     else if (new Date(startsAt).getTime() <= now) state = 'past';
     else if (!inHours) state = 'shut';
     else if (booked > 0 || requested > 0) state = 'partly';
     else state = 'free';
-    out.push({ start: `${pad(h)}:00`, startsAt, state, booked, requested, units, bookingIds: touching.map((b) => b.id), closed });
+    out.push({ start: `${pad(h)}:00`, startsAt, state, booked, requested, units, bookingIds: touching.map((b) => b.id), closed, full, freeFrom: free ? clock(free[0]) : null, freeTo: free ? clock(free[1]) : null });
   }
   return out;
 }

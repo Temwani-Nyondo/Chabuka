@@ -138,7 +138,8 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
   const [busy, setBusy] = useState(false);
   const [spaces, setSpaces] = useState<NewSpace[]>(() => [newSpace()]);
   const setSpace = (at: number, patch: Partial<NewSpace>) => setSpaces((cur) => cur.map((s, i) => (i === at ? { ...s, ...patch } : s)));
-  const badPrice = spaces.some((s) => s.price.trim() !== '' && !(Number(s.price) >= 0));
+  // Every space named needs a price; 0 says it is free. An empty box would show players "Free".
+  const badPrice = spaces.some((s) => !!s.name.trim() && !(s.price.trim() !== '' && Number(s.price) >= 0));
 
   // Already listed? Claim it, or get a manager link from whoever runs it, instead of making a second page.
   const me = useAuth().session?.user.id ?? '';
@@ -185,7 +186,7 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
       const unsaved: string[] = [];
       for (const s of spaces.filter((x) => x.name.trim())) {
         if (!made.venue?.id) break;
-        const price = s.price.trim() ? Number(s.price) : null;
+        const price = Number(s.price);
         // By the hour needs nothing extra. Any other length is a slot type, which Setup can change later.
         const slot = s.minutes === 60 ? null : { id: crypto.randomUUID().slice(0, 8), name: slotLength(s.minutes), minutes: s.minutes, price, days, from: opens, to: '24:00', everyMin: 0 };
         await runAction(
@@ -265,7 +266,7 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
         <SportChips sports={sportList} value={sports} onChange={setSports} />
         <div className="flex flex-col gap-2 text-[13px] font-semibold">
           What can be booked
-          <span className="font-normal text-muted">Each pitch, court or hall, how long one booking lasts and the price for that long. You can leave this and do it later.</span>
+          <span className="font-normal text-muted">Each pitch, court or hall, how long one booking lasts and the price for that long. Put 0 if it is free. You can leave the whole part and do it later.</span>
           {spaces.map((s, i) => (
             <div key={i} className="flex flex-col gap-2 rounded-xl border border-line p-3">
               <div className="flex items-center gap-2">
@@ -278,10 +279,11 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
                 <select className={fieldCls} value={s.minutes} onChange={(e) => setSpace(i, { minutes: Number(e.target.value) })} aria-label={`How long one booking of space ${i + 1} lasts`}>
                   {SLOT_MINUTES.map((m) => <option key={m} value={m}>{slotLength(m)}</option>)}
                 </select>
-                <input className={fieldCls} type="number" min={0} inputMode="decimal" value={s.price} onChange={(e) => setSpace(i, { price: e.target.value })} placeholder="Price" aria-label={`Price of one booking of space ${i + 1}`} />
+                <input className={fieldCls} type="number" min={0} inputMode="decimal" value={s.price} onChange={(e) => setSpace(i, { price: e.target.value })} placeholder="Price" required={!!s.name.trim()} aria-label={`Price of one booking of space ${i + 1}`} />
               </div>
             </div>
           ))}
+          {badPrice ? <span className="font-normal text-muted">Give each space a price before sending. Put 0 if it is free.</span> : null}
           {spaces.length < 8 ? <Button size="sm" icon={<Plus size={15} />} onClick={() => setSpaces((cur) => [...cur, newSpace()])}>Add another</Button> : null}
         </div>
         <Field label="Facilities" hint="e.g. floodlights, changing rooms, parking">

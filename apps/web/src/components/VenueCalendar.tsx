@@ -41,6 +41,13 @@ export function CalendarLegend() {
   );
 }
 
+/** What a partly taken hour of a single pitch still has: "Free from 18:30". */
+function partLabel(cell: HourCell, units: number): string {
+  if (cell.state !== 'partly' || units > 1 || !cell.booked || !cell.freeFrom || !cell.freeTo) return LABEL[cell.state];
+  if (cell.freeFrom > cell.start) return `Free from ${cell.freeFrom}`;
+  return `Free to ${cell.freeTo}`;
+}
+
 /** One space's hours on one day. The range is the venue's opening hours, so every space's rows line up. */
 export function dayCells(cal: CalendarView, s: CalendarView['spaces'][number], date: string): HourCell[] {
   const open = openWindowFor(date, cal.hours);
@@ -165,9 +172,9 @@ export default function VenueCalendar({
                             'flex h-11 w-full cursor-pointer items-center justify-between rounded-lg border px-2 text-left text-[12px] font-semibold disabled:cursor-default',
                             CELL[cell.state],
                           )}
-                          aria-label={`${space.name} ${cell.start}: ${LABEL[cell.state] || 'unavailable'}`}
+                          aria-label={`${space.name} ${cell.start}: ${partLabel(cell, space.unit_count) || 'unavailable'}`}
                         >
-                          <span className="truncate">{LABEL[cell.state] || (cell.bookingIds.length ? 'Booked' : '')}</span>
+                          <span className="truncate">{partLabel(cell, space.unit_count) || (cell.bookingIds.length ? 'Booked' : '')}</span>
                           {space.unit_count > 1 && (cell.booked > 0 || cell.requested > 0) ? (
                             <span>
                               {cell.booked}/{cell.units}

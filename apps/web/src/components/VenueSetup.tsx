@@ -90,6 +90,9 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
     );
   };
 
+  // A price is asked for, never assumed: an empty box would show players "Free".
+  const needsPrice = form.kind === 'tee' || form.sessions.length === 0;
+  const badPrice = needsPrice && !(form.price.trim() !== '' && Number(form.price) >= 0);
   const problem = form.kind === 'tee' ? null : slotTypesProblem(form.sessions);
   const save = async () => {
     const price = form.price.trim() ? Number(form.price) : null;
@@ -198,8 +201,8 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
           )}
           {form.kind === 'tee' ? <p className="m-0 text-[13px] text-muted">Your closing time is the last tee time. Golfers pay at the course.</p> : null}
           <div className="grid grid-cols-[1fr_90px] gap-3">
-            <Field label={form.kind === 'tee' ? 'Green fee per player' : form.sessions.length ? 'Price per hour (not used: see slot types)' : 'Price per hour'} hint={cal.linked ? 'Paid through WaitApp' : 'Leave empty if free. Players pay at the venue.'}>
-              <input className={fieldCls} inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} placeholder="0" />
+            <Field label={form.kind === 'tee' ? 'Green fee per player' : form.sessions.length ? 'Price per hour (not used: see slot types)' : 'Price per hour'} hint={cal.linked ? 'Paid through WaitApp. Put 0 if it is free.' : 'Players pay at the venue. Put 0 if it is free.'}>
+              <input className={fieldCls} inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
             </Field>
             <Field label="Currency">
               <input className={fieldCls} value={form.currency} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} />
@@ -240,7 +243,7 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
           </label>
           {problem ? <ErrorNote>{problem}</ErrorNote> : null}
           <div className="flex gap-2">
-            <Button variant="primary" block disabled={form.name.trim().length === 0 || !!problem} onClick={() => void save()}>
+            <Button variant="primary" block disabled={form.name.trim().length === 0 || badPrice || !!problem} onClick={() => void save()}>
               Save space
             </Button>
             {editing && editing !== 'new' ? (

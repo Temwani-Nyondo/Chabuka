@@ -297,7 +297,7 @@ function PickTime({
   // The days of the week on screen that have not passed; a later week is chosen on the calendar first.
   const days = Array.from({ length: 7 }, (_, i) => addDaysYmd(from, i)).filter((d) => d >= today);
   const day = days.includes(date) ? date : days[0];
-  const free = space && day ? dayCells(cal, space, day).filter((c) => c.state === 'free' || c.state === 'partly' || (c.state === 'requested' && c.booked < c.units)) : [];
+  const free = space && day ? dayCells(cal, space, day).filter((c) => c.state === 'free' || c.state === 'partly' || (c.state === 'requested' && !c.full)) : [];
   return (
     <Sheet open onClose={onClose} title="Add a booking">
       <div className="flex flex-col gap-3">
@@ -322,7 +322,7 @@ function PickTime({
             {free.length ? (
               <div className="grid grid-cols-4 gap-2" role="group" aria-label="Start time">
                 {free.map((c) => (
-                  <Button key={c.start} size="sm" onClick={() => onPick(spaceId, c)}>{c.start}</Button>
+                  <Button key={c.start} size="sm" onClick={() => onPick(spaceId, c)}>{c.freeFrom ?? c.start}</Button>
                 ))}
               </div>
             ) : (
@@ -365,8 +365,10 @@ function CellSheet({
   const [hours, setHours] = useState(1);
   // Slot-type spaces: the venue picks what and when; the type sets the length and price.
   const [sessionId, setSessionId] = useState(space.sessions?.[0]?.id ?? '');
-  const [startAt, setStartAt] = useState(cell.start);
-  const canBook = cell.state !== 'past' && cell.state !== 'closed' && cell.booked < cell.units;
+  // In a half-taken hour the new booking starts where the free part does.
+  const free = cell.freeFrom ?? cell.start;
+  const [startAt, setStartAt] = useState(free);
+  const canBook = cell.state !== 'past' && cell.state !== 'closed' && !cell.full;
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     if (await act(fn, ok)) onClose();
   };
@@ -431,7 +433,7 @@ function CellSheet({
             <Button variant="primary" onClick={() => setWalkIn(true)}>
               Book for someone
             </Button>
-            {!closure ? (
+            {!closure && !cell.booked ? (
               <Button
                 onClick={() =>
                   void run(
@@ -475,7 +477,7 @@ function CellSheet({
                 </Field>
               </div>
             ) : (
-              <Field label="Hours">
+              <Field label={free === cell.start ? 'Hours' : `Hours, starting ${free}`}>
                 <select className={fieldCls} value={hours} onChange={(e) => setHours(Number(e.target.value))}>
                   {[1, 2, 3, 4].map((h) => (
                     <option key={h} value={h}>
@@ -494,7 +496,7 @@ function CellSheet({
                   () =>
                     runAction(
                       'walk_in_booking',
-                      { venueId, spaceId, date, ...(space.sessions?.length ? { startTime: startAt, sessionId } : { startTime: cell.start, hours }), guestName: guest.trim(), ...(phone.trim() ? { guestPhone: phone.trim() } : {}) },
+                      { venueId, spaceId, date, ...(space.sessions?.length ? { startTime: startAt, sessionId } : { startTime: free, hours }), guestName: guest.trim(), ...(phone.trim() ? { guestPhone: phone.trim() } : {}) },
                       token,
                     ),
                   'Booked.',
