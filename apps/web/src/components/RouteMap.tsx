@@ -65,7 +65,7 @@ export function PoiLayer({ pois }: { pois: RoutePoi[] }) {
 export default function RouteMap({ points, pois, laps = 1, height = 360 }: { points: RoutePoint[]; pois: RoutePoi[]; laps?: number; height?: number }) {
   const centre: [number, number] = points[0] ? [points[0][0], points[0][1]] : [DEFAULT_MAP_CENTER.lat, DEFAULT_MAP_CENTER.lng];
   return (
-    <div className="overflow-hidden rounded-2xl border border-line" style={{ height }}>
+    <div className="isolate overflow-hidden rounded-2xl border border-line" style={{ height }}>
       <MapContainer center={centre} zoom={13} scrollWheelZoom={false} style={{ height: '100%', width: '100%' }}>
         <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
         {points.length >= 2 ? <Polyline positions={points.map((p) => [p[0], p[1]] as [number, number])} pathOptions={{ color: '#0B6B3A', weight: 5, opacity: 0.9 }} /> : null}

@@ -45,8 +45,9 @@ describe('team ties', () => {
     await expect(ties.recordTieGame(w.svc, CAP_H, { fixtureId: FX, gameNo: 1, homeScore: 1, awayScore: 1 })).rejects.toThrow(/race to 2/);
     expect(await ties.recordTieGame(w.svc, CAP_H, { fixtureId: FX, gameNo: 1, homeScore: 2, awayScore: 0 })).toMatchObject({ state: 'game_saved', home: 1, away: 0 });
     expect(w.t['fixtures']!.get(FX)!['status']).toBe('scheduled');
-    expect(await ties.recordTieGame(w.svc, CAP_A, { fixtureId: FX, gameNo: 2, homeScore: 0, awayScore: 1 })).toMatchObject({ state: 'finished', home: 1, away: 1 });
-    expect(w.t['fixtures']!.get(FX)).toMatchObject({ status: 'finished', home_score: 1, away_score: 1 });
+    expect(await ties.recordTieGame(w.svc, CAP_A, { fixtureId: FX, gameNo: 2, homeScore: 0, awayScore: 1 })).toMatchObject({ state: 'awaiting_confirmation', home: 1, away: 1 });
+    // One captain cannot decide the match alone: it waits for the other side.
+    expect(w.t['fixtures']!.get(FX)).toMatchObject({ status: 'scheduled', reported_side: 'away', reported_home: 1, reported_away: 1 });
   });
 
   it('lets a court code enter each game, with no rosters shown, and records the fixture at the end', async () => {
@@ -59,6 +60,13 @@ describe('team ties', () => {
     expect(await ties.recordTieGameForCourt(w.svc, FX, { gameNo: 1, homeScore: 2, awayScore: 1 })).toMatchObject({ state: 'game_saved', home: 1, away: 0 });
     expect(await ties.recordTieGameForCourt(w.svc, FX, { gameNo: 2, homeScore: 2, awayScore: 0 })).toMatchObject({ state: 'finished', home: 2, away: 0 });
     expect(w.t['fixtures']!.get(FX)).toMatchObject({ status: 'finished', home_score: 2, away_score: 0 });
+  });
+
+  it('records the fixture at once when the organiser enters the games', async () => {
+    const w = world();
+    await ties.setTieTemplate(w.svc, ORG, { competitionId: COMP, games: [{ label: '8-ball', raceTo: 1 }] });
+    expect(await ties.recordTieGame(w.svc, ORG, { fixtureId: FX, gameNo: 1, homeScore: 1, awayScore: 0 })).toMatchObject({ state: 'finished' });
+    expect(w.t['fixtures']!.get(FX)).toMatchObject({ status: 'finished', home_score: 1, away_score: 0 });
   });
 
   it('shows nothing when the competition has no template', async () => {

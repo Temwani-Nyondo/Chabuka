@@ -208,6 +208,24 @@ export async function venueLost(svc: SupabaseClient, matchIds: string[], venueNa
   return [{ to, type: 'booking_game_unvenued', payload: { matchId: first.id, title: first.title, venue: venueName, startsAt: first.starts_at, count: games.length } }];
 }
 
+/**
+ * A public pickup game has no court once its venue calls the booking off, so it stops taking players: it is postponed
+ * until the host gives it a new time (or opens it again). Ticketed games follow their tickets instead.
+ */
+export async function holdOpenGames(svc: SupabaseClient, matchIds: string[]): Promise<Write[]> {
+  if (!matchIds.length) return [];
+  const { data } = await svc.from('matches').select('id,status,visibility,kind').in('id', matchIds);
+  let ids = ((data ?? []) as { id: string; status: string; visibility: string; kind: string }[])
+    .filter((m) => m.visibility === 'public' && m.kind === 'players' && (m.status === 'open' || m.status === 'full'))
+    .map((m) => m.id);
+  if (ids.length) {
+    const { data: sold } = await svc.from('match_ticketing').select('match_id').in('match_id', ids);
+    const ticketed = new Set(((sold ?? []) as { match_id: string }[]).map((t) => t.match_id));
+    ids = ids.filter((id) => !ticketed.has(id));
+  }
+  return ids.map((id): Write => ({ op: 'update', table: 'matches', where: { id }, set: { status: 'postponed' } }));
+}
+
 // A venue that cancels on WaitApp reaches us only as that message. A cancel started from Chabuka tells its own people.
 follows('waitapp_bookings:cancelled', [
   {
@@ -218,6 +236,8 @@ follows('waitapp_bookings:cancelled', [
       if (!b?.match_id || b.cancelled_by) return;
       const { data: v } = await svc.from('venues').select('name').eq('id', b.venue_id).maybeSingle();
       for (const n of await venueLost(svc, [b.match_id], (v as { name?: string } | null)?.name ?? 'The venue', null)) await notifyUsers(n.to, n.type, n.payload);
+      const writes = await holdOpenGames(svc, [b.match_id]);
+      if (writes.length) await commit(svc, { writes });
     },
   },
 ]);

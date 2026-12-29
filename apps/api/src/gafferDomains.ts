@@ -6,6 +6,7 @@ import * as billing from './billing.js';
 import * as guardians from './guardians.js';
 import * as orgs from './orgs.js';
 import * as pool from './pool.js';
+import { refusePast } from './pastDates.js';
 import * as seasons from './seasons.js';
 import * as donations from './donations.js';
 import * as activities from './activities.js';
@@ -143,7 +144,10 @@ export const DOMAINS: Record<string, Domain> = {
       view: { read: true, fields: '{competitionId}', run: (c, f) => pool.poolView(c.svc, c.userId, str(f, 'competitionId')) },
       create_tournament: {
         fields: '{name, area, location?, settings: {game 8-ball|9-ball|10-ball|blackball|snooker|billiards, play singles|doubles, format knockout|double_elimination|second_chance|round_robin|groups_knockout, raceTo, startsAt ISO with offset, entryFee?, prizes?, fieldLimit?, adultsOnly?}}',
-        run: (c, f) => pool.createPoolEvent(c.svc, c.userId, f),
+        run: (c, f) => {
+          refusePast((f as { settings?: { startsAt?: unknown } }).settings?.startsAt, 'a pool tournament');
+          return pool.createPoolEvent(c.svc, c.userId, f);
+        },
       },
       enter: { fields: '{competitionId, playerName, partnerName? (doubles)}', run: (c, f) => pool.enterPool(c.svc, c.userId, f) },
       draw: { fields: '{competitionId}', run: (c, f) => pool.drawPool(c.svc, c.userId, f) },

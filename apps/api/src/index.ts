@@ -40,6 +40,7 @@ import * as alumni from './alumni.js';
 import * as billing from './billing.js';
 import * as stakes from './stakes.js';
 import * as races from './races.js';
+import { refusePast } from './pastDates.js';
 import * as social from './social.js';
 import * as records from './records.js';
 import { transcribeVoice } from './model.js';
@@ -388,7 +389,7 @@ const guestRoute = (path: string, label: string, run: (m: typeof import('./guest
       sendError(res, err, label);
     }
   });
-guestRoute('/api/public/guest-bookings', 'guest booking', (m, req) => m.startGuestBooking(createServiceClient(), req.body, String(req.headers['x-forwarded-for'] ?? req.ip ?? '').split(',')[0]!.trim() || null));
+guestRoute('/api/public/guest-bookings', 'guest booking', (m, req) => m.startGuestBooking(createServiceClient(), req.body, req.header('cf-connecting-ip') ?? req.ip ?? null));
 guestRoute('/api/public/guest-bookings/:token', 'guest booking view', (m, req) => m.guestView(createServiceClient(), String(req.params['token'])), 'get');
 guestRoute('/api/public/guest-bookings/:token/cancel', 'guest booking cancel', (m, req) => m.cancelGuestBooking(createServiceClient(), String(req.params['token'])));
 
@@ -579,6 +580,11 @@ async function authedUserId(req: express.Request, res: express.Response): Promis
   }
   const db = createUserClient(token);
   const { data, error } = await db.auth.getUser(token);
+  // The sign-in service failing to answer says nothing about the token.
+  if (error && ((error as { status?: number }).status ?? 0) >= 500) {
+    res.status(503).json({ error: 'Sign-in is slow to answer. Try again in a moment.' });
+    return null;
+  }
   if (error || !data.user) {
     res.status(401).json({ error: 'Invalid or expired sign-in.' });
     return null;
@@ -1582,7 +1588,10 @@ app.delete('/api/golf/rounds/:id', async (req, res) => {
 socialGet('/api/golf-days/:id', 'golf day', (u, p) => golfDays.getGolfDayView(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/golf-days/:id/entries', 'golf day entries', (u, p) => golfDays.getGolfEntries(createServiceClient(), u, uuidOr404(p['id'])).then((entries) => ({ entries })));
 const golfPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
-  ['/api/golf-days', golfDays.createGolfDay],
+  ['/api/golf-days', (svc, u, body) => {
+    refusePast((body as { settings?: { firstTeeAt?: unknown } } | null)?.settings?.firstTeeAt, 'a golf day');
+    return golfDays.createGolfDay(svc, u, body);
+  }],
   ['/api/golf-days/settings', golfDays.updateGolfDaySettings],
   ['/api/golf-days/open-entries', golfDays.openGolfEntries],
   ['/api/golf-days/enter', golfDays.enterGolfDay],
@@ -1907,7 +1916,11 @@ socialGet('/api/pool/opponents', 'pool opponents', (u) => pool.poolOpponents(cre
 socialGet('/api/pool/rankings', 'pool rankings', () => pool.poolLeaderboard(createServiceClient()));
 socialGet('/api/pool/events/:id', 'pool tournament', (u, p) => pool.poolView(createServiceClient(), u, uuidOr404(p['id'])));
 const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
-  ['/api/pool/events', pool.createPoolEvent],
+  ['/api/pool/events', (svc, u, body) => {
+    refusePast((body as { settings?: { startsAt?: unknown } } | null)?.settings?.startsAt, 'a pool tournament');
+    return pool.createPoolEvent(svc, u, body);
+  }],
+  ['/api/pool/events/cancel', pool.cancelPool],
   ['/api/pool/events/settings', pool.updatePoolSettings],
   ['/api/pool/events/open-entries', pool.openPoolEntries],
   ['/api/pool/events/enter', pool.enterPool],

@@ -451,13 +451,18 @@ export const challengeSchema = z.object({
 });
 export type Challenge = z.infer<typeof challengeSchema>;
 
+/** A name somebody can read: not spaces or invisible characters alone. */
+const teamName = z.string().trim().min(1, 'Team name is required').max(80, 'Keep the team name under 80 characters').refine((v) => /[\p{L}\p{N}]/u.test(v), 'Team name is required');
+/** Pictures are web addresses: never a script or a data address. */
+const pictureUrl = z.string().url('That picture link is not valid.').max(2000).regex(/^https?:\/\//i, 'That picture link is not valid.');
+
 export const createTeamSchema = z.object({
-  name: z.string().trim().min(1, 'Team name is required').max(80),
+  name: teamName,
   sportId: z.string().uuid(),
   category: teamCategorySchema.refine((c) => c !== 'club', 'A club team is made from the club\'s page').default('recreational'),
   city: z.string().trim().max(80).optional(),
   area: z.string().trim().min(1, 'Area is required').max(80),
-  logoUrl: z.string().url().optional(),
+  logoUrl: pictureUrl.optional(),
 });
 export type CreateTeamInput = z.infer<typeof createTeamSchema>;
 
@@ -1088,6 +1093,7 @@ export const ACTION_NAMES = [
   'add_closure',
   'remove_closure',
   'walk_in_booking',
+  'hold_bookings',
   'request_space',
   'respond_space_booking',
   'cancel_space_booking',
@@ -1099,6 +1105,8 @@ export const ACTION_NAMES = [
   'upsert_distance',
   'remove_distance',
   'save_route',
+  'delete_route',
+  'update_race',
   'open_race_entries',
   'snap_route',
   'publish_race',
@@ -1292,12 +1300,12 @@ export type SetPositionInput = z.infer<typeof setPositionSchema>;
 // 20261102000003 (nullable column, safe default).
 export const updateTeamSchema = z.object({
   teamId: z.string().uuid(),
-  name: z.string().trim().min(1).max(80).optional(),
+  name: teamName.optional(),
   area: z.string().trim().max(80).nullable().optional(),
   city: z.string().trim().max(80).nullable().optional(),
   description: z.string().trim().max(2000).nullable().optional(),
-  logoUrl: z.string().url().max(2000).nullable().optional(),
-  coverUrl: z.string().url().max(2000).nullable().optional(),
+  logoUrl: pictureUrl.nullable().optional(),
+  coverUrl: pictureUrl.nullable().optional(),
   sportId: z.string().uuid().optional(),
 });
 export type UpdateTeamInput = z.infer<typeof updateTeamSchema>;
@@ -1644,6 +1652,7 @@ export * from './leagues.js';
 export * from './streams.js';
 export * from './ties.js';
 export * from './venueSpaces.js';
+export * from './venueHolds.js';
 export * from './races.js';
 export * from './social.js';
 export * from './errorScrub.js';

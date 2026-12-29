@@ -21,7 +21,7 @@ export const FORMAT_HELP: Record<CompetitionFormat, string> = {
   double_round_robin: 'Every team plays every other team twice, home and away.',
   knockout: 'Lose and you are out. Winners go through until the final.',
   groups_knockout: 'Teams play in small groups first; the top teams go into a knockout.',
-  double_elimination: 'Nobody is out until they lose twice. Losers drop into a second bracket; one grand final.',
+  double_elimination: 'Losers drop into a second bracket and keep playing. The two bracket winners meet in a single grand final.',
   second_chance: 'Everyone gets a second life early on, then it is a straight knockout from the last 8 (or 4). Ends on time.',
 };
 
@@ -290,40 +290,43 @@ export function leagueTable(
     r.points += adj.points ?? 0;
   }
   for (const r of rows.values()) r.goalDifference = r.goalsFor - r.goalsAgainst;
-  const headToHead = (x: string, y: string): number => {
-    let px = 0;
-    let py = 0;
+  // Head to head is a table of its own between everyone still level, never pairs taken one at a time: with three or more
+  // teams that can go round in a circle and put them in any order.
+  const headToHead = (tied: TableRow[]): Map<string, number> => {
+    const got = new Map(tied.map((r) => [r.teamId, 0]));
+    const add = (id: string, n: number) => got.set(id, got.get(id)! + n);
     for (const f of fixtures) {
-      if (!played(f)) continue;
-      const pair = new Set([f.home_team_id, f.away_team_id]);
-      if (!pair.has(x) || !pair.has(y)) continue;
-      const xs = f.home_team_id === x ? f.home_score : f.away_score;
-      const ys = f.home_team_id === y ? f.home_score : f.away_score;
-      if (xs > ys) px += points.win;
-      else if (xs < ys) py += points.win;
+      if (!played(f) || !got.has(f.home_team_id ?? '') || !got.has(f.away_team_id ?? '')) continue;
+      const home = f.home_team_id as string;
+      const away = f.away_team_id as string;
+      if (f.home_score > f.away_score) add(home, points.win);
+      else if (f.home_score < f.away_score) add(away, points.win);
       else {
-        px += points.draw;
-        py += points.draw;
+        add(home, points.draw);
+        add(away, points.draw);
       }
     }
-    return py - px;
+    return got;
   };
-  const compare: Record<TiebreakKey, (a: TableRow, b: TableRow) => number> = {
-    points: (a, b) => b.points - a.points,
-    goal_difference: (a, b) => b.goalDifference - a.goalDifference,
-    goals_for: (a, b) => b.goalsFor - a.goalsFor,
-    wins: (a, b) => b.won - a.won,
-    head_to_head: (a, b) => headToHead(a.teamId, b.teamId),
-    fewest_against: (a, b) => a.goalsAgainst - b.goalsAgainst,
+  // Higher is better for every tie-break.
+  const value: Record<Exclude<TiebreakKey, 'head_to_head'>, (r: TableRow) => number> = {
+    points: (r) => r.points,
+    goal_difference: (r) => r.goalDifference,
+    goals_for: (r) => r.goalsFor,
+    wins: (r) => r.won,
+    fewest_against: (r) => -r.goalsAgainst,
   };
   const keys = tiebreakOrder(STANDINGS_PROFILES.general, order);
-  return [...rows.values()].sort((a, b) => {
-    for (const k of keys) {
-      const d = compare[k](a, b);
-      if (d !== 0) return d;
-    }
-    return a.teamId.localeCompare(b.teamId);
-  });
+  const rank = (tied: TableRow[], from: number): TableRow[] => {
+    const k = keys[from];
+    if (tied.length < 2) return tied;
+    if (!k) return [...tied].sort((a, b) => a.teamId.localeCompare(b.teamId));
+    const between = k === 'head_to_head' ? headToHead(tied) : null;
+    const of = (r: TableRow) => (k === 'head_to_head' ? between!.get(r.teamId)! : value[k](r));
+    const levels = [...new Set(tied.map(of))].sort((a, b) => b - a);
+    return levels.flatMap((v) => rank(tied.filter((r) => of(r) === v), from + 1));
+  };
+  return rank([...rows.values()], 0);
 }
 
 // Who goes through from a knockout tie: the score, or the shoot-out winner

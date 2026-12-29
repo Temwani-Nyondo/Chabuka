@@ -110,6 +110,7 @@ export const openPoolEntries = (token: string, competitionId: string) => post<{ 
 export const enterPool = (token: string, body: { competitionId: string; playerName: string; partnerName?: string }) =>
   post<{ state: string; entryId: string; checkoutUrl: string | null }>('/api/pool/events/enter', token, body, 'Could not enter.');
 export const cancelPoolEntry = (token: string, entryId: string) => post('/api/pool/events/cancel-entry', token, { entryId });
+export const cancelPool = (token: string, competitionId: string) => post('/api/pool/events/cancel', token, { competitionId }, 'Could not cancel the tournament.');
 export const drawPool = (token: string, competitionId: string) => post<{ players: number }>('/api/pool/events/draw', token, { competitionId }, 'Could not make the draw.');
 export interface DrawPreview<Seed> {
   seeds: Seed[];

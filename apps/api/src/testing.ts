@@ -93,6 +93,13 @@ export class FakeQuery implements PromiseLike<{ data: unknown; count: number | n
     return this;
   }
 
+  private window: [number, number] | null = null;
+
+  range(from: number, to: number): this {
+    this.window = [from, to];
+    return this;
+  }
+
   insert(row: Row): this {
     this.op = 'insert';
     this.payload = row;
@@ -189,6 +196,7 @@ export class FakeQuery implements PromiseLike<{ data: unknown; count: number | n
         return (xv < yv ? -1 : xv > yv ? 1 : 0) * (ascending ? 1 : -1);
       });
     }
+    if (this.window) rows = rows.slice(this.window[0], this.window[1] + 1);
     if (this.take != null) rows = rows.slice(0, this.take);
     if (this.wantCount) return { data: null, count: rows.length, error: null };
     if (single) return { data: rows[0] ?? null, count: null, error: null };

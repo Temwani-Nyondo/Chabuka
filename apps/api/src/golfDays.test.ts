@@ -168,6 +168,7 @@ describe('golf days: flights and scoring', () => {
 
   it('publishing locks the scores and tells the field', async () => {
     const { w, gid, ids } = await ready();
+    await gd.saveGolfScores(w.client, ORG, { competitionId: gid, scores: [{ entryId: ids['Banda']!, holeNo: 1, strokes: 5 }] }, { now: PLAYDAY });
     await gd.publishGolfResults(w.client, ORG, { competitionId: gid });
     expect(sent.at(-1)!.type).toBe('golf_results');
     await expect(gd.saveGolfScores(w.client, ORG, { competitionId: gid, scores: [{ entryId: ids['Mwila']!, holeNo: 1, strokes: 4 }] }, { now: PLAYDAY })).rejects.toThrow(/locked/);

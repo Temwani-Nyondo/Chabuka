@@ -9,6 +9,7 @@ import type { CreatorPostView, CreatorView } from '../lib/social';
 import { ArticleView, PhotoGrid } from '../components/Social';
 import { Badge, Button, ButtonLink, Card, EmptyState, ErrorNote, ListRow, PageHeader, Segmented, Sheet, Skeleton, StatTile, cx } from '../components/ui';
 import { Field, ImageField, fieldCls } from '../components/CompetitionForms';
+import ConfirmButton from '../components/ConfirmButton';
 
 // Creator studio: write posts and articles (drafts, publish), edit the creator page, see followers and reactions.
 // Articles use a simple text format: "## " headings, "> " quotes, "- " lists, **bold**, [links](https://...) and photos.
@@ -182,9 +183,9 @@ function PostEditor({ token, initial, onClose, onSaved }: { token: string; initi
             {existing?.status === 'published' ? 'Save changes' : 'Publish'}
           </Button>
           {existing ? (
-            <Button variant="danger" className="ml-auto" disabled={busy} onClick={() => void runAction('delete_creator_post', { postId: existing.id }, token).then(onSaved)}>
+            <ConfirmButton variant="danger" className="ml-auto" disabled={busy} question="Delete this for good?" confirmLabel="Delete" onConfirm={() => void runAction('delete_creator_post', { postId: existing.id }, token).then(onSaved)}>
               Delete
-            </Button>
+            </ConfirmButton>
           ) : null}
         </div>
         {existing?.status !== 'published' ? <p className="m-0 text-[12px] text-muted">Publishing tells your followers once.</p> : null}

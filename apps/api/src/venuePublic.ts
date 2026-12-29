@@ -100,7 +100,8 @@ async function openGames(svc: SupabaseClient, venueId: string, now: Date): Promi
 export async function publicVenue(svc: SupabaseClient, venueId: string, deps: Deps = {}) {
   const now = deps.now ?? new Date();
   const venue = await approvedVenue(svc, venueId);
-  const { data: row } = await svc.from('venues').select('id,name,area,lat,lng,sports,facility_types,price_note,contact,photos,owner_id').eq('id', venueId).single();
+  const { data: row, error: rowError } = await svc.from('venues').select('id,name,area,lat,lng,sports,facility_types,price_note,contact,photos,owner_id').eq('id', venueId).single();
+  if (rowError || !row) throw new ActionError(503, 'Could not load the venue. Try again.');
   const info = row as { id: string; name: string; area: string | null; lat: number | null; lng: number | null; sports: string[] | null; facility_types: string[] | null; price_note: string | null; contact: string | null; photos: string[] | null; owner_id: string | null };
   // A linked venue's spaces live on WaitApp. If that is unreachable the venue still shows, just without booking.
   const listed = await listSpaces(svc, venueId, deps).catch(() => null);
@@ -208,7 +209,7 @@ export async function publicCalendar(svc: SupabaseClient, venueId: string, space
       const { data } = await svc.from('waitapp_bookings').select('waitapp_reservation_id').eq('venue_id', venueId).eq('user_id', viewerId);
       for (const r of (data ?? []) as { waitapp_reservation_id: string }[]) mine.add(r.waitapp_reservation_id);
     } else {
-      const { data } = await svc.from('bookings').select('id').eq('venue_id', venueId).eq('requester_id', viewerId).eq('status', 'confirmed');
+      const { data } = await svc.from('bookings').select('id').eq('venue_id', venueId).eq('requester_id', viewerId).eq('source', 'player').eq('status', 'confirmed');
       for (const r of (data ?? []) as { id: string }[]) mine.add(r.id);
     }
   }

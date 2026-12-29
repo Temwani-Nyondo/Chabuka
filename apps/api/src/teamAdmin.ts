@@ -57,6 +57,15 @@ interface Subject {
   participants: string[];
 }
 
+/** When a captain (not the player themself) last took this person out of the team; null if never. */
+export async function removedFromTeam(service: SupabaseClient, teamId: string, userId: string): Promise<string | null> {
+  const { data } = await service.from('lifecycle_events').select('actor_id,data,created_at').eq('entity', 'teams').eq('entity_id', teamId).eq('type', 'member_removed');
+  const times = ((data ?? []) as { actor_id: string | null; data: { userId?: string } | null; created_at?: string }[])
+    .filter((e) => e.data?.userId === userId && e.actor_id !== userId)
+    .map((e) => e.created_at ?? new Date().toISOString());
+  return times.sort().pop() ?? null;
+}
+
 // --- Loading -------------------------------------------------------------------
 
 async function sportName(service: SupabaseClient, sportId: string | null): Promise<string | null> {
@@ -381,6 +390,8 @@ export async function getLineups(service: SupabaseClient, userId: string, type: 
   for (const s of subject.sides) {
     if (s.teamId) for (const m of await membersOf(service, s.teamId)) shirts.set(`${s.teamId}:${m.user_id}`, m.shirt_number);
   }
+  // Ahead of the game, somebody no longer in the squad leaves their place empty. A played game keeps its line-up.
+  const ahead = !subject.startsAt || new Date(subject.startsAt).getTime() > Date.now();
   const profiles = await profilesOf(service, [...allIds], userId);
   const sides: LineupSideView[] = [];
   for (const s of subject.sides) {
@@ -389,12 +400,16 @@ export async function getLineups(service: SupabaseClient, userId: string, type: 
     const shirtOf = (u: string) => (s.teamId ? (shirts.get(`${s.teamId}:${u}`) ?? null) : null);
     // A youth side of a school, club or academy is named only to its own people.
     const hidden = s.teamId ? await rosterHidden(service, s.teamId, userId) : false;
+    const here = (u: string) => !ahead || !s.teamId || shirts.has(`${s.teamId}:${u}`);
     const lineup =
       !hidden && row && (row.published || canEdit)
         ? {
             formation: row.formation,
-            slots: row.slots.map((sl) => ({ ...sl, name: sl.userId ? (profiles.get(sl.userId)?.name ?? 'Player') : null, shirt: sl.userId ? shirtOf(sl.userId) : null })),
-            bench: row.bench.map((u) => ({ userId: u, name: profiles.get(u)?.name ?? 'Player', shirt: shirtOf(u) })),
+            slots: row.slots.map((raw) => {
+              const sl = raw.userId && !here(raw.userId) ? { ...raw, userId: null } : raw;
+              return { ...sl, name: sl.userId ? (profiles.get(sl.userId)?.name ?? 'Player') : null, shirt: sl.userId ? shirtOf(sl.userId) : null };
+            }),
+            bench: row.bench.filter(here).map((u) => ({ userId: u, name: profiles.get(u)?.name ?? 'Player', shirt: shirtOf(u) })),
             published: row.published,
             updatedAt: row.updated_at,
           }
@@ -521,7 +536,8 @@ export async function requestJoinTeam(service: SupabaseClient, userId: string, i
     const leaders = await leadersOf(service, team.id);
     const { data } = await service.from('team_join_requests').select('id').eq('team_id', team.id).eq('user_id', userId).eq('status', 'pending').maybeSingle();
     const waiting = data as { id: string } | null;
-    const open = team.join_policy === 'open';
+    // Somebody a captain took out does not walk back in because the team is open: the captain is asked.
+    const open = team.join_policy === 'open' && !(await removedFromTeam(service, team.id, userId));
     if (!open && waiting) return { state: 'requested' as const };
     const requestId = crypto.randomUUID();
     const payload = { teamId: team.id, teamName: team.name, userId, ...(open ? {} : { requestId }) };

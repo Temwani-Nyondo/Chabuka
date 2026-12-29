@@ -267,10 +267,28 @@ export async function reopenMatch(svc: SupabaseClient, actor: string, matchId: s
   });
 }
 
+/** The accepted challenge behind a team match, if it is one. */
+async function sidesOf(svc: SupabaseClient, matchId: string): Promise<string[]> {
+  const { data } = await svc.from('challenges').select('team_id,opponent_team_id').eq('match_id', matchId).eq('status', 'accepted').maybeSingle();
+  const c = data as { team_id: string; opponent_team_id: string | null } | null;
+  return c ? [c.team_id, ...(c.opponent_team_id ? [c.opponent_team_id] : [])] : [];
+}
+
+async function leadsSide(svc: SupabaseClient, userId: string, matchId: string): Promise<boolean> {
+  const teams = await sidesOf(svc, matchId);
+  if (!teams.length) return false;
+  const { data } = await svc.from('team_members').select('role').in('team_id', teams).eq('user_id', userId);
+  return ((data ?? []) as { role: string }[]).some((r) => r.role === 'owner' || r.role === 'captain');
+}
+
 /** The host edits, moves, calls off or closes their game. */
 export async function changeMatch(svc: SupabaseClient, userId: string, input: UpdateMatchInput) {
   const first = await loadGame(svc, 'matches', input.matchId);
-  if (first['organiser_id'] !== userId) throw new ActionError(403, 'Only the organiser can change this game.');
+  if (first['organiser_id'] !== userId) {
+    // In a team match either side's captains can call it off; only the organiser edits or scores it.
+    const calledOff = input.status === 'cancelled' && [input.title, input.startsAt, input.capacity, input.level, input.notes].every((v) => v === undefined);
+    if (!calledOff || !(await leadsSide(svc, userId, input.matchId))) throw new ActionError(403, 'Only the organiser can change this game.');
+  }
   if (input.status === 'finished') return finishUnscored(svc, userId, input.matchId);
   if (input.status === 'no_result') return closeWithoutResult(svc, userId, input.matchId, 'host');
   if (input.status === 'open' && input.startsAt === undefined && (first.status === 'finished' || first.status === 'no_result')) return reopenMatch(svc, userId, input.matchId);
@@ -284,6 +302,7 @@ export async function changeMatch(svc: SupabaseClient, userId: string, input: Up
       throw new ActionError(409, 'This sells tickets through WaitApp. Cancel or move it there so ticket holders are refunded or told.');
     }
     if (moving && new Date(input.startsAt!).getTime() < Date.now()) throw new ActionError(409, 'Pick a time in the future.');
+    if (moving && new Date(input.startsAt!).getTime() > Date.now() + 731 * 86_400_000) throw new ActionError(409, 'Pick a date within the next two years.');
     if (input.status === 'open' && !moving && startOf(g) < Date.now()) throw new ActionError(409, 'Pick a new time first.');
     const joined = await joinedIds(svc, g.id);
     if (input.capacity != null && input.capacity < joined.length) {
@@ -308,7 +327,7 @@ export async function changeMatch(svc: SupabaseClient, userId: string, input: Up
     } else {
       const capacity = 'capacity' in set ? (set['capacity'] as number | null) : capOf(g);
       // A new time brings a postponed (or never finished) game back; open and full follow the places.
-      if (g.status !== 'postponed' || moving) set['status'] = placesStatus(g, joined.length, capacity);
+      if (g.status !== 'postponed' || moving || input.status === 'open') set['status'] = placesStatus(g, joined.length, capacity);
       if (moving) {
         type = 'move';
         // It will be played afresh. A scoreboard someone is scoring right now is never thrown away by an edit.
@@ -412,6 +431,13 @@ const everyone = async (svc: SupabaseClient, m: { id: string; organiser_id: stri
   return [...new Set([...(await joinedIds(svc, m.id)), m.organiser_id, ...squad])].filter((u) => u !== but);
 };
 
+/** Everyone, and in a team match both squads: the players of a challenge never "join", so they are not on its list. */
+const everyoneAndSides = async (svc: SupabaseClient, m: { id: string; organiser_id: string; team_id?: unknown }, but: string | null) => {
+  const teams = await sidesOf(svc, m.id);
+  const squads = teams.length ? (((await svc.from('team_members').select('user_id').in('team_id', teams)).data ?? []) as { user_id: string }[]).map((r) => r.user_id) : [];
+  return [...new Set([...(await everyone(svc, m, but)), ...squads])].filter((u) => u !== but);
+};
+
 const recordsStep = { name: 'records', run: (svc: SupabaseClient, e: LifecycleEvent) => records.onGameFinished(svc, 'match', e.entity_id) };
 
 /** The result as a post in the game's circle: one post, kept in step with the score. */
@@ -475,7 +501,7 @@ follows('matches:cancel', [
     name: 'people',
     run: async (svc, e) => {
       const m = await matchNow(svc, e);
-      if (m) await notifyUsers(await everyone(svc, m, e.actor_id), 'game_cancelled', { matchId: m.id, title: m.title, reason: e.data['reason'] ?? '' });
+      if (m) await notifyUsers(await everyoneAndSides(svc, m, e.actor_id), 'game_cancelled', { matchId: m.id, title: m.title, reason: e.data['reason'] ?? '' });
     },
   },
   seriesStep,
@@ -485,7 +511,7 @@ follows(['matches:postpone', 'matches:move'], [
     name: 'people',
     run: async (svc, e) => {
       const m = await matchNow(svc, e);
-      if (m) await notifyUsers(await everyone(svc, m, e.actor_id), 'game_postponed', { matchId: m.id, title: m.title, newDate: e.data['newTime'] ?? '', reason: e.data['reason'] ?? '', ...(e.data['refundChoiceDeadline'] ? { refundChoiceDeadline: e.data['refundChoiceDeadline'] } : {}) });
+      if (m) await notifyUsers(await everyoneAndSides(svc, m, e.actor_id), 'game_postponed', { matchId: m.id, title: m.title, newDate: e.data['newTime'] ?? '', reason: e.data['reason'] ?? '', ...(e.data['refundChoiceDeadline'] ? { refundChoiceDeadline: e.data['refundChoiceDeadline'] } : {}) });
     },
   },
   seriesStep,
@@ -507,7 +533,9 @@ follows('matches:leave', [
     name: 'people',
     run: async (svc, e) => {
       const m = await matchNow(svc, e);
-      if (!m || m.organiser_id === e.actor_id || !e.actor_id) return;
+      if (!m || !e.actor_id) return;
+      // The host giving up their own place is news to everyone else in the game.
+      if (m.organiser_id === e.actor_id) return void (await notifyUsers(await everyone(svc, m, e.actor_id), 'host_left', { matchId: m.id, title: m.title }));
       const { firstNameOf } = await import('./actions.js');
       const playerName = await firstNameOf(svc, e.actor_id);
       await notifyUsers([m.organiser_id], 'player_left', { matchId: m.id, title: m.title, ...(playerName ? { playerName } : {}) });

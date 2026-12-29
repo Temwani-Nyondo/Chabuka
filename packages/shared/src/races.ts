@@ -150,6 +150,22 @@ export function snapToRoute(lat: number, lng: number, points: RoutePoint[]): { k
 
 const hasEle = (p: RoutePoint): p is [number, number, number] => p.length === 3 && Number.isFinite(p[2]);
 
+/** How near a pin must be to the line to count as being on the course. */
+export const POI_OFF_COURSE_M = 100;
+
+/**
+ * The km shown for a pin. On a loop or an out-and-back the start and finish share a spot, so a Finish pin there is at
+ * the end of the lap (not km 0) and a Start pin at the beginning.
+ */
+export function poiKm(type: PoiType, lat: number, lng: number, points: RoutePoint[]): { km: number; offM: number } {
+  const on = snapToRoute(lat, lng, points);
+  const end = points[points.length - 1];
+  if (type === 'finish' && end && haversine([lat, lng], end) <= POI_OFF_COURSE_M) return { km: Math.round(routeLength(points) / 10) / 100, offM: haversine([lat, lng], end) };
+  const first = points[0];
+  if (type === 'start' && first && haversine([lat, lng], first) <= POI_OFF_COURSE_M) return { km: 0, offM: haversine([lat, lng], first) };
+  return on;
+}
+
 /** Total climb in metres. Small wobbles under `threshold` are ignored (GPS elevation is noisy). */
 export function climb(points: RoutePoint[], threshold = 3): number {
   const eles = points.filter(hasEle).map((p) => p[2]);
@@ -246,6 +262,8 @@ export function parseGpx(xml: string): { name: string | null; points: RoutePoint
       const lat = Number(/lat\s*=\s*["']([-\d.eE+]+)["']/.exec(attrs)?.[1]);
       const lon = Number(/lon\s*=\s*["']([-\d.eE+]+)["']/.exec(attrs)?.[1]);
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+      // Exactly 0,0 is what a watch writes before it has a fix: one such point would add thousands of km.
+      if (lat === 0 && lon === 0) continue;
       const ele = Number(/<ele>\s*([-\d.eE+]+)\s*<\/ele>/i.exec(m[2] ?? '')?.[1]);
       out.push(Number.isFinite(ele) ? [lat, lon, Math.round(ele * 10) / 10] : [lat, lon]);
     }
@@ -283,6 +301,7 @@ export function parseKml(xml: string): { name: string | null; points: RoutePoint
     for (const tuple of (m[1] ?? '').trim().split(/\s+/)) {
       const [lng, lat, ele] = tuple.split(',').map(Number);
       if (lat === undefined || lng === undefined || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+      if (lat === 0 && lng === 0) continue;
       pts.push(ele !== undefined && Number.isFinite(ele) ? [lat, lng, Math.round(ele * 10) / 10] : [lat, lng]);
     }
     if (pts.length >= 2) lines.push(pts);
@@ -603,6 +622,10 @@ export function parseResultsCsv(text: string): { rows: CsvResultRow[]; errors: {
     const status: ResultStatus = /dnf/.test(rawStatus) ? 'dnf' : /dns/.test(rawStatus) ? 'dns' : /dq|disq/.test(rawStatus) ? 'dq' : 'finished';
     const gun = gunCol >= 0 && c[gunCol] ? parseDuration(c[gunCol]!) : null;
     const chip = chipCol >= 0 && c[chipCol] ? parseDuration(c[chipCol]!) : null;
+    if (status === 'finished' && (gun === 0 || chip === 0)) {
+      errors.push({ line, message: `Bib ${bib} has a time of zero.` });
+      return;
+    }
     if (status === 'finished' && gun == null && chip == null) {
       errors.push({ line, message: `Bib ${bib} has no readable time.` });
       return;
@@ -726,6 +749,15 @@ export const snapRouteSchema = z.object({
 });
 export type SnapRouteInput = z.infer<typeof snapRouteSchema>;
 export const raceIdSchema = z.object({ competitionId: uuid });
+export const deleteRouteSchema = z.object({ distanceId: uuid });
+/** The organiser changes the race itself. Distances, courses and the waiver have their own actions. */
+export const updateRaceSchema = z.object({
+  competitionId: uuid,
+  name: z.string().trim().min(1, 'Name the race').max(80).optional(),
+  startsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick the race date').optional(),
+  /** null: entries stay open until the organiser closes them. */
+  registrationClosesAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
 export const setRaceMapCentreSchema = z.object({ competitionId: uuid, lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) });
 
 export const enterRaceSchema = z.object({
@@ -755,7 +787,13 @@ export type EnterRaceInput = z.infer<typeof enterRaceSchema>;
 export const raceEntryIdSchema = z.object({ entryId: uuid });
 export const moveRaceEntrySchema = z.object({ entryId: uuid, distanceId: uuid });
 export const checkInRunnerSchema = z.object({ entryId: uuid, undo: z.boolean().default(false) });
-export const startGunSchema = z.object({ distanceId: uuid, at: z.iso.datetime({ offset: true }).optional(), clear: z.boolean().default(false) });
+export const startGunSchema = z.object({
+  distanceId: uuid,
+  at: z.iso.datetime({ offset: true }).optional(),
+  clear: z.boolean().default(false),
+  /** Starting the clock before race day has to be said twice. */
+  confirmEarly: z.boolean().default(false),
+});
 export const finishMarkSchema = z.object({
   distanceId: uuid,
   bib: z.number().int().min(1).max(999_999).nullable(),
@@ -775,7 +813,8 @@ export const importResultsSchema = z.object({
         gunSeconds: z.number().min(0).max(7 * 86400).nullable(),
         chipSeconds: z.number().min(0).max(7 * 86400).nullable(),
         status: z.enum(RESULT_STATUSES),
-      }),
+      })
+        .refine((r) => r.status !== 'finished' || (r.gunSeconds !== 0 && r.chipSeconds !== 0), { message: 'A finish time cannot be zero' }),
     )
     .min(1)
     .max(50_000),

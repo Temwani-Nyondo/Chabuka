@@ -98,6 +98,7 @@ export async function createSeason(svc: SupabaseClient, userId: string, raw: unk
   const input = createSeasonSchema.parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
   await requireApproved(svc, input.orgId);
+  if (input.startsOn && input.endsOn && input.endsOn < input.startsOn) throw new ActionError(400, 'The season ends before it starts.');
   const { data, error } = await svc
     .from('seasons')
     .insert({
@@ -146,6 +147,13 @@ export async function updateSeason(svc: SupabaseClient, userId: string, raw: unk
   if (input.name) patch['name'] = input.name;
   if (input.startsOn !== undefined) patch['starts_on'] = input.startsOn;
   if (input.endsOn !== undefined) patch['ends_on'] = input.endsOn;
+  if (input.startsOn !== undefined || input.endsOn !== undefined) {
+    const { data: was } = await svc.from('seasons').select('starts_on,ends_on').eq('id', input.seasonId).maybeSingle();
+    const s = was as { starts_on: string | null; ends_on: string | null } | null;
+    const from = input.startsOn !== undefined ? input.startsOn : s?.starts_on;
+    const to = input.endsOn !== undefined ? input.endsOn : s?.ends_on;
+    if (from && to && to < from) throw new ActionError(400, 'The season ends before it starts.');
+  }
   if (input.status) patch['status'] = input.status;
   if (input.requiresApproval !== undefined) patch['requires_approval'] = input.requiresApproval;
   if (input.registrationFee !== undefined) patch['registration_fee'] = input.registrationFee;
@@ -310,6 +318,16 @@ export async function withdrawFromSeason(svc: SupabaseClient, userId: string, ra
   const input = z.object({ seasonId: z.string().uuid(), orgId: z.string().uuid() }).parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
   await svc.from('season_members').update({ status: 'withdrawn' }).eq('season_id', input.seasonId).eq('org_id', input.orgId).neq('status', 'withdrawn');
+  // Entries not yet drawn come out with the school, and whoever runs the season is told.
+  const { data: open } = await svc.from('competitions').select('id').eq('season_id', input.seasonId).eq('status', 'registration');
+  const comps = ((open ?? []) as { id: string }[]).map((c) => c.id);
+  const { data: own } = await svc.from('teams').select('id').eq('org_id', input.orgId);
+  const teams = ((own ?? []) as { id: string }[]).map((t) => t.id);
+  if (comps.length && teams.length) await svc.from('competition_entries').update({ status: 'withdrawn' }).in('competition_id', comps).in('team_id', teams).in('status', ['pending', 'approved']);
+  const s = await loadSeason(svc, input.seasonId);
+  const { data: o } = await svc.from('organisations').select('name').eq('id', input.orgId).maybeSingle();
+  const { data: staff } = await svc.from('org_staff').select('user_id').eq('org_id', s.org_id).in('role', ['director', 'admin']);
+  await notifyUsers(((staff ?? []) as { user_id: string }[]).map((x) => x.user_id), 'season_registration', { seasonId: s.id, season: s.name, org: (o as { name?: string } | null)?.name ?? 'A school', status: 'withdrawn' });
   return { status: 'withdrawn' };
 }
 
@@ -402,6 +420,11 @@ export async function ruleProblems(svc: SupabaseClient, c: CompRow, teamId: stri
     const { data: o } = orgId ? await svc.from('organisations').select('kind').eq('id', orgId).maybeSingle() : { data: null };
     const kind = (o as { kind?: string } | null)?.kind;
     if (!kind || !rules.orgKinds.includes(kind as (typeof ORG_KINDS)[number])) problems.push(`Only teams from a ${rules.orgKinds.join(' or ')} can enter.`);
+  }
+  // A school that withdrew from the season is out of its competitions, whatever the rules say.
+  if (c.season_id && orgId) {
+    const { data: m } = await svc.from('season_members').select('status').eq('season_id', c.season_id).eq('org_id', orgId).maybeSingle();
+    if ((m as { status?: string } | null)?.status === 'withdrawn') problems.push('Your school or club has withdrawn from this season.');
   }
   if ((rules.seasonMembersOnly || rules.sameZone) && c.season_id) {
     const { data: m } = orgId ? await svc.from('season_members').select('status,zone_id').eq('season_id', c.season_id).eq('org_id', orgId).maybeSingle() : { data: null };

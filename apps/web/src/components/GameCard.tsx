@@ -124,7 +124,7 @@ export default function GameCard({ listing, variant = 'row', onJoin, busy, later
         {status || dayLabel(match.starts_at, match.time_zone) === 'Today' ? <span className="text-[13px] font-semibold text-muted">{dayLabel(match.starts_at, match.time_zone)}</span> : null}
       </div>
 
-      <Link to={href} className="font-bold text-ink no-underline after:absolute after:inset-0 after:rounded-2xl after:content-['']">
+      <Link to={href} className="font-bold text-ink no-underline [overflow-wrap:anywhere] after:absolute after:inset-0 after:rounded-2xl after:content-['']">
         {match.title}
       </Link>
 

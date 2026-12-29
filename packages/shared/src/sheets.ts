@@ -139,6 +139,74 @@ export async function sheetRows(fileName: string, bytes: Uint8Array): Promise<st
   throw new Error('Use an Excel file (.xlsx) or a CSV. In Excel: Save as, then pick one of those.');
 }
 
+// --- Writing a workbook ---------------------------------------------------------------------------------------------
+
+const CRC = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc32 = (data: Uint8Array) => (data.reduce((c, b) => CRC[(c ^ b) & 255]! ^ (c >>> 8), 0xffffffff) ^ 0xffffffff) >>> 0;
+
+/** Files put together as a zip without compression, which every spreadsheet program reads. */
+function zip(files: [string, string][]): Uint8Array {
+  const encode = new TextEncoder();
+  const body: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let at = 0;
+  const header = (size: number, fields: [number, number, 2 | 4][]) => {
+    const out = new Uint8Array(size);
+    const view = new DataView(out.buffer);
+    for (const [offset, value, width] of fields) if (width === 2) view.setUint16(offset, value, true);
+    else view.setUint32(offset, value, true);
+    return out;
+  };
+  for (const [path, text] of files) {
+    const name = encode.encode(path);
+    const data = encode.encode(text);
+    const crc = crc32(data);
+    const local = header(30, [[0, 0x04034b50, 4], [4, 20, 2], [14, crc, 4], [18, data.length, 4], [22, data.length, 4], [26, name.length, 2]]);
+    body.push(local, name, data);
+    central.push(header(46, [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [16, crc, 4], [20, data.length, 4], [24, data.length, 4], [28, name.length, 2], [42, at, 4]]), name);
+    at += local.length + name.length + data.length;
+  }
+  const size = central.reduce((n, p) => n + p.length, 0);
+  const end = header(22, [[0, 0x06054b50, 4], [8, files.length, 2], [10, files.length, 2], [12, size, 4], [16, at, 4]]);
+  const parts = [...body, ...central, end];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((offset, p) => (out.set(p, offset), offset + p.length), 0);
+  return out;
+}
+
+const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const columnName = (i: number): string => (i >= 26 ? columnName(Math.floor(i / 26) - 1) : '') + String.fromCharCode(65 + (i % 26));
+
+/**
+ * An .xlsx of plain text cells, for a form to fill in. Every column is formatted as text, so what is typed stays as
+ * typed instead of Excel turning 05/01 into a date in some other order.
+ */
+export function xlsxFile(sheets: { name: string; rows: readonly (readonly string[])[]; widths?: number[] }[]): Uint8Array {
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  const doc = (inner: string) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>${inner}`;
+  const worksheet = (s: { rows: readonly (readonly string[])[]; widths?: number[] }) => {
+    const width = Math.max(1, ...s.rows.map((r) => r.length));
+    const cols = Array.from({ length: width }, (_, i) => `<col min="${i + 1}" max="${i + 1}" width="${s.widths?.[i] ?? 18}" style="1" customWidth="1"/>`).join('');
+    const rows = s.rows.map((r, y) => `<row r="${y + 1}">${r.map((c, x) => `<c r="${columnName(x)}${y + 1}" t="inlineStr" s="${y ? 1 : 2}"><is><t xml:space="preserve">${xml(c)}</t></is></c>`).join('')}</row>`).join('');
+    return doc(`<worksheet xmlns="${main}"><cols>${cols}</cols><sheetData>${rows}</sheetData></worksheet>`);
+  };
+  return zip([
+    ['[Content_Types].xml', doc(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${type}.worksheet+xml"/>`).join('')}</Types>`)],
+    ['_rels/.rels', doc(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rels}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)],
+    ['xl/workbook.xml', doc(`<workbook xmlns="${main}" xmlns:r="${rels}"><sheets>${sheets.map((s, i) => `<sheet name="${xml(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`)],
+    ['xl/_rels/workbook.xml.rels', doc(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${rels}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${rels}/styles" Target="styles.xml"/></Relationships>`)],
+    // 0 plain, 1 text (number format 49), 2 bold heading.
+    ['xl/styles.xml', doc(`<styleSheet xmlns="${main}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf xfId="0"/><xf numFmtId="49" xfId="0" applyNumberFormat="1"/><xf numFmtId="49" fontId="1" xfId="0" applyFont="1" applyNumberFormat="1"/></cellXfs></styleSheet>`)],
+    ...sheets.map((s, i): [string, string] => [`xl/worksheets/sheet${i + 1}.xml`, worksheet(s)]),
+  ]);
+}
+
 // --- What the rows mean --------------------------------------------------------------------------------------------
 
 const headerAt = (row: string[], names: RegExp) => row.findIndex((c) => names.test(c.trim()));

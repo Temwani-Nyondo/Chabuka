@@ -18,6 +18,7 @@ import type { EventDetails } from '../components/CompetitionForms';
 import { Badge, Button, ButtonLink, Card, Chip, EmptyState, ErrorNote, ListRow, Section, Segmented, Skeleton, StatTile, cx } from '../components/ui';
 import PublishToCircle from '../components/PublishToCircle';
 import { RaceDayEditor, RaceDayPanel } from '../components/RaceDay';
+import { RaceSetup } from '../components/RaceSetup';
 import { fieldCls } from '../components/CompetitionForms';
 
 // A race: the event page runners see (distances, course maps, start list, results) and, for the organiser, everything
@@ -79,7 +80,8 @@ export default function RacePage() {
   if (!view) return <div className="mx-auto max-w-4xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <Skeleton className="h-64" />}</div>;
   const { race } = view;
   const first = [...view.distances].sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0];
-  const togo = first ? countdown(first.starts_at) : null;
+  const cancelled = race.status === 'cancelled';
+  const togo = first && !cancelled && race.status !== 'finished' ? countdown(first.starts_at) : null;
   const official = view.isOrganiser || view.roles.length > 0;
   const setTab = (t: Tab) =>
     setParams((p) => {
@@ -97,6 +99,7 @@ export default function RacePage() {
           <div className="flex flex-wrap gap-1.5">
             <span className="rounded-full bg-black/40 px-2.5 py-0.5 text-[12px] font-bold">{CATEGORY_LABELS[race.category as CompetitionCategory] ?? 'Race'}</span>
             {togo ? <span className="rounded-full bg-black/40 px-2.5 py-0.5 text-[12px] font-bold">{togo}</span> : null}
+            {cancelled ? <span className="rounded-full bg-black/70 px-2.5 py-0.5 text-[12px] font-bold">Cancelled</span> : null}
             {race.status === 'finished' ? <span className="rounded-full bg-black/40 px-2.5 py-0.5 text-[12px] font-bold">Results out</span> : null}
           </div>
           <h1 className="m-0 text-white">{race.name}</h1>
@@ -131,7 +134,15 @@ export default function RacePage() {
             ...(official ? [{ value: 'manage' as Tab, label: 'Manage' }] : []),
           ]}
         />
-        {view.isOrganiser && race.visibility === 'private' ? (
+        {cancelled ? (
+          <Card className="flex flex-col gap-1 p-3.5">
+            <strong className="text-[16px] text-danger">This {view.discipline === 'ride' ? 'ride' : 'race'} was cancelled</strong>
+            <span className="text-[13px] text-muted">
+              It will not take place.{view.mine.some((e) => e.paid_ref) ? ' If you paid for an entry, ask the organiser for your refund.' : ''}
+            </span>
+          </Card>
+        ) : null}
+        {view.isOrganiser && race.visibility === 'private' && !cancelled ? (
           <Card className="flex flex-wrap items-center gap-3 p-3.5">
             <EyeOff size={20} className="shrink-0 text-muted" />
             <div className="flex min-w-0 flex-1 flex-col">
@@ -146,7 +157,7 @@ export default function RacePage() {
         {notice ? <p className="m-0 rounded-xl bg-brand-soft px-3 py-2 text-[14px] font-semibold text-brand-text">{notice}</p> : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
 
-        {tab === 'overview' ? <Overview view={view} /> : null}
+        {tab === 'overview' ? <Overview view={view} token={token} act={act} /> : null}
         {tab === 'route' ? <RouteTab view={view} /> : null}
         {tab === 'runners' ? <Runners view={view} /> : null}
         {tab === 'results' ? <Results raceId={race.id} token={token} distances={view.distances} words={raceWords(view.discipline)} /> : null}
@@ -158,8 +169,13 @@ export default function RacePage() {
 
 // --- Overview ---------------------------------------------------------------------------------
 
-function Overview({ view }: { view: RaceView }) {
+function Overview({ view, token, act }: { view: RaceView; token: string; act: Act }) {
   const { race, settings } = view;
+  const cancelled = race.status === 'cancelled';
+  const pullOut = (e: RaceView['mine'][number]) => {
+    if (!window.confirm(`Pull ${e.runner_name} out of ${race.name}? The place is freed and the bib number is not given back.`)) return;
+    void act(() => runAction('cancel_race_entry', { entryId: e.id }, token), 'Entry cancelled.');
+  };
   const open = race.status === 'registration' && (!race.registration_closes_at || new Date(race.registration_closes_at) > new Date());
   return (
     <div className="flex flex-col gap-5">
@@ -174,7 +190,9 @@ function Overview({ view }: { view: RaceView }) {
                   key={e.id}
                   title={`${e.runner_name} · ${d?.name ?? ''}`}
                   sub={
-                    e.status === 'pending_payment'
+                    cancelled && e.status !== 'refunded'
+                      ? 'Cancelled: the race is off'
+                      : e.status === 'pending_payment'
                       ? 'Waiting for payment on WaitApp'
                       : e.status === 'refunded'
                         ? 'Refunded'
@@ -182,16 +200,25 @@ function Overview({ view }: { view: RaceView }) {
                             .filter(Boolean)
                             .join(' · ')
                   }
-                  trailing={e.bib ? <span className="rounded-lg bg-ink px-2 py-1 font-mono text-[15px] font-extrabold text-bg">{e.bib}</span> : null}
+                  trailing={
+                    <span className="flex items-center gap-2">
+                      {e.bib && !cancelled ? <span className="rounded-lg bg-ink px-2 py-1 font-mono text-[15px] font-extrabold text-bg">{e.bib}</span> : null}
+                      {/* A paid place is cancelled by the organiser: the refund is made on WaitApp. */}
+                      {(race.status === 'registration' || race.status === 'live') && !e.result && e.status !== 'refunded' && (view.isOrganiser || !e.paid_ref) ? (
+                        <Button size="sm" variant="ghost" onClick={() => pullOut(e)}>Pull out</Button>
+                      ) : null}
+                    </span>
+                  }
                 />
               );
             })}
           </Card>
-          {packLine(settings) ? <p className="m-0 text-[13px] text-muted">Race-pack collection: {packLine(settings)}</p> : null}
+          {view.mine.some((e) => e.paid_ref && e.status === 'confirmed') && !view.isOrganiser && !cancelled ? <p className="m-0 text-[13px] text-muted">To pull out of a paid entry, ask the organiser: refunds are handled on WaitApp under their policy.</p> : null}
+          {packLine(settings) && !cancelled ? <p className="m-0 text-[13px] text-muted">Race-pack collection: {packLine(settings)}</p> : null}
         </Section>
       ) : null}
 
-      <RaceDayPanel view={view} />
+      {cancelled ? null : <RaceDayPanel view={view} />}
 
       <Section title="Distances">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -209,10 +236,12 @@ function Overview({ view }: { view: RaceView }) {
                   </div>
                   <Badge tone={d.price > 0 ? 'neutral' : 'brand'}>{money(d)}</Badge>
                 </div>
-                <span className="text-[13px] text-muted">
-                  {left > 0 ? `${left} places left` : 'Full'}
-                  {d.min_age ? ` · ${d.min_age}+ on race day` : ''}
-                </span>
+                {cancelled ? null : (
+                  <span className="text-[13px] text-muted">
+                    {left > 0 ? `${left} places left` : 'Full'}
+                    {d.min_age ? ` · ${d.min_age}+ on race day` : ''}
+                  </span>
+                )}
                 {open && left > 0 ? (
                   <ButtonLink to={`/races/${race.id}/enter?distance=${d.id}`} variant="primary" size="sm">
                     Enter the {d.name}
@@ -222,7 +251,7 @@ function Overview({ view }: { view: RaceView }) {
             );
           })}
         </div>
-        {!open ? <p className="m-0 text-[13px] text-muted">Entries are closed.</p> : race.registration_closes_at ? <p className="m-0 text-[13px] text-muted">Entries close {new Date(race.registration_closes_at).toLocaleString()}.</p> : null}
+        {cancelled ? null : !open ? <p className="m-0 text-[13px] text-muted">Entries are closed.</p> : race.registration_closes_at ? <p className="m-0 text-[13px] text-muted">Entries close {new Date(race.registration_closes_at).toLocaleString()}.</p> : null}
       </Section>
 
       {race.description ? (
@@ -439,7 +468,7 @@ function Results({ raceId, token, distances, words }: { raceId: string; token: s
 type Act = (fn: () => Promise<unknown>, ok: string) => Promise<boolean>;
 
 function Manage({ view, token, act, reload, openRoute }: { view: RaceView; token: string; act: Act; reload: () => Promise<void>; openRoute: boolean }) {
-  const [section, setSection] = useState<'courses' | 'entries' | 'raceday' | 'setup'>(openRoute ? 'courses' : view.isOrganiser ? 'entries' : 'raceday');
+  const [section, setSection] = useState<'courses' | 'entries' | 'raceday' | 'race' | 'setup'>(openRoute ? 'courses' : view.isOrganiser ? 'entries' : 'raceday');
   const org = view.isOrganiser;
   return (
     <div className="flex flex-col gap-4">
@@ -447,11 +476,13 @@ function Manage({ view, token, act, reload, openRoute }: { view: RaceView; token
         {org ? <Chip on={section === 'courses'} onClick={() => setSection('courses')}>Courses</Chip> : null}
         <Chip on={section === 'entries'} onClick={() => setSection('entries')}>Entries and check-in</Chip>
         <Chip on={section === 'raceday'} onClick={() => setSection('raceday')}>Race day</Chip>
+        {org ? <Chip on={section === 'race'} onClick={() => setSection('race')}>Change or cancel</Chip> : null}
         {org ? <Chip on={section === 'setup'} onClick={() => setSection('setup')}>Sales, staff, sponsors</Chip> : null}
       </div>
       {section === 'courses' && org ? <Courses view={view} reload={reload} /> : null}
       {section === 'entries' ? <Entries view={view} token={token} act={act} /> : null}
       {section === 'raceday' ? <RaceDay view={view} token={token} act={act} /> : null}
+      {section === 'race' && org ? <RaceSetup view={view} token={token} act={act} /> : null}
       {section === 'setup' && org ? <SalesStaff view={view} token={token} act={act} reload={reload} /> : null}
     </div>
   );
@@ -550,8 +581,36 @@ function Entries({ view, token, act }: { view: RaceView; token: string; act: Act
               .filter(Boolean)
               .join(' · ')}
             trailing={
-              e.status === 'confirmed' ? (
-                e.checked_in_at ? (
+              <span className="flex flex-wrap items-center justify-end gap-1.5">
+                {view.isOrganiser && view.distances.length > 1 && (e.status === 'confirmed' || e.status === 'pending_payment') && view.race.status !== 'cancelled' ? (
+                  <select
+                    className="h-9 rounded-[10px] border border-line bg-surface px-1.5 text-[13px]"
+                    value={e.distance_id}
+                    aria-label={`Distance for ${e.runner_name}`}
+                    onChange={(ev) => {
+                      const to = ev.target.value;
+                      if (!window.confirm(`Move ${e.runner_name} to the ${dName(to)}? They get a new bib number and are told.`)) return;
+                      void act(() => runAction('move_race_entry', { entryId: e.id, distanceId: to }, token), `${e.runner_name} moved.`).then(load);
+                    }}
+                  >
+                    {view.distances.map((d) => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+                  </select>
+                ) : null}
+                {view.isOrganiser && (e.status === 'confirmed' || e.status === 'pending_payment') && view.race.status !== 'cancelled' && view.race.status !== 'finished' ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      if (!window.confirm(`Remove ${e.runner_name} from the race? They are told.${e.paid_ref ? ' Refund them on WaitApp.' : ''}`)) return;
+                      void act(() => runAction('cancel_race_entry', { entryId: e.id }, token), `${e.runner_name} removed.`).then(load);
+                    }}
+                  >
+                    Remove
+                  </Button>
+                ) : null}
+                {e.status !== 'confirmed' || view.race.status === 'cancelled' ? null : e.checked_in_at ? (
                   <Button size="sm" variant="ghost" onClick={() => void act(() => runAction('check_in_runner', { entryId: e.id, undo: true }, token), 'Undone.').then(load)}>
                     Collected
                   </Button>
@@ -559,8 +618,8 @@ function Entries({ view, token, act }: { view: RaceView; token: string; act: Act
                   <Button size="sm" onClick={() => void act(() => runAction('check_in_runner', { entryId: e.id }, token), `Bib ${e.bib} collected.`).then(load)}>
                     Hand out pack
                   </Button>
-                )
-              ) : null
+                )}
+              </span>
             }
           />
         ))}
@@ -573,6 +632,19 @@ function Entries({ view, token, act }: { view: RaceView; token: string; act: Act
 function RaceDay({ view, token, act }: { view: RaceView; token: string; act: Act }) {
   const [csv, setCsv] = useState<{ distanceId: string; rows: CsvResultRow[]; errors: { line: number; message: string }[] } | null>(null);
   const finishRole = view.isOrganiser || view.roles.includes('finish');
+  if (view.race.status === 'cancelled') return <p className="m-0 text-[14px] text-muted">This race was cancelled: there is no race day to run.</p>;
+  const startClock = (d: RaceDistance) => {
+    const zone = view.race.time_zone ?? undefined;
+    const planned = venueYmd(d.starts_at, zone);
+    const early = venueYmd(new Date(), zone) < planned;
+    if (early && !window.confirm(`The ${d.name} is planned for ${dayFmt(planned)}, which is not today. Start the clock now anyway? Entries close as soon as it starts.`)) return;
+    void act(() => runAction('start_gun', { distanceId: d.id, ...(early ? { confirmEarly: true } : {}) }, token), `${d.name} started. The clock is running.`);
+  };
+  // A bib the file has but the distance does not: better seen before the import than after.
+  const notHere = (distanceId: string, rows: CsvResultRow[]) => {
+    const here = new Set(view.startList.filter((r) => r.distanceId === distanceId).map((r) => r.bib));
+    return rows.filter((r) => !here.has(r.bib)).map((r) => r.bib);
+  };
   return (
     <div className="flex flex-col gap-3">
       {view.distances.map((d) => (
@@ -587,7 +659,7 @@ function RaceDay({ view, token, act }: { view: RaceView; token: string; act: Act
           {finishRole ? (
             <div className="flex flex-wrap gap-2">
               {!d.gun_started_at ? (
-                <Button variant="primary" icon={<Flag size={16} />} onClick={() => void act(() => runAction('start_gun', { distanceId: d.id }, token), `${d.name} started. The clock is running.`)}>
+                <Button variant="primary" icon={<Flag size={16} />} onClick={() => startClock(d)}>
                   Start the clock now
                 </Button>
               ) : null}
@@ -622,6 +694,9 @@ function RaceDay({ view, token, act }: { view: RaceView; token: string; act: Act
               {csv.errors.slice(0, 8).map((er) => (
                 <span key={er.line} className="text-[13px] text-danger">Line {er.line}: {er.message}</span>
               ))}
+              {notHere(d.id, csv.rows).length ? (
+                <span className="text-[13px] text-danger">Not in the {d.name}, so they will be left out: bib {notHere(d.id, csv.rows).slice(0, 20).join(', ')}</span>
+              ) : null}
               {csv.rows.slice(0, 5).map((r) => (
                 <span key={r.line} className="font-mono text-[13px]">
                   {r.bib} {r.status === 'finished' ? formatDuration(r.chipSeconds ?? r.gunSeconds) : r.status.toUpperCase()}

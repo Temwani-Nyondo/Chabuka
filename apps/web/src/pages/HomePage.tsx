@@ -15,6 +15,8 @@ import { fetchForYouProfile, pickForYou } from '../lib/forYou';
 import { peekPendingInvite } from '../lib/pendingInvite';
 import { useMatchActions } from '../lib/useMatchActions';
 import { fetchCircleUpdates, fetchTeamSummaries } from '../lib/today';
+import { fetchMyRaces } from '../lib/races';
+import type { MyRace } from '../lib/races';
 import NeedsYouList from '../components/NeedsYouList';
 import SetUpNext from '../components/SetUpNext';
 import MoneyDue from '../components/MoneyDue';
@@ -44,6 +46,7 @@ export default function HomePage() {
   const [upcoming, setUpcoming] = useState<MatchListing[]>([]);
   const [nearby, setNearby] = useState<MatchListing[]>([]);
   const [needs, setNeeds] = useState<NeedsItem[]>([]);
+  const [races, setRaces] = useState<MyRace[]>([]);
   const [teams, setTeams] = useState<TeamSummary[]>([]);
   const [circleUpdates, setCircleUpdates] = useState<CircleUpdate[]>([]);
   const [inCircles, setInCircles] = useState(0);
@@ -81,7 +84,17 @@ export default function HomePage() {
       setCirclesLoading(false);
     });
     const needsDone = token ? fetchNeedsYou(token).then(setNeeds).catch(() => undefined) : null;
-    await Promise.all([upcomingDone, nearbyDone, teamsDone, circlesDone, needsDone]);
+    const racesDone = token
+      ? fetchMyRaces(token)
+          .then((all) => {
+            // Races still to come (and today's), soonest first.
+            const since = Date.now() - 86_400_000;
+            const due = all.filter((r) => r.race && r.race.status !== 'cancelled' && r.race.status !== 'finished' && r.distance && Date.parse(r.distance.startsAt) > since);
+            setRaces(due.sort((a, b) => a.distance!.startsAt.localeCompare(b.distance!.startsAt)));
+          })
+          .catch(() => undefined)
+      : null;
+    await Promise.all([upcomingDone, nearbyDone, teamsDone, circlesDone, needsDone, racesDone]);
   }, [user, profile?.area, token]);
   useDataChanged(useCallback(() => { void reload().catch(() => undefined); }, [reload]));
 
@@ -150,6 +163,21 @@ export default function HomePage() {
         </Section>
       ) : null}
 
+      {races.length > 0 ? (
+        <Section title="Your races">
+          <Card className="overflow-hidden">
+            {races.map((r) => (
+              <ListRow
+                key={r.entryId}
+                to={`/races/${r.race!.id}`}
+                title={r.race!.name}
+                sub={[new Date(r.distance!.startsAt).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), r.distance!.name, r.runner, r.bib ? `Bib ${r.bib}` : null, r.status === 'pending_payment' ? 'Waiting for payment' : null].filter(Boolean).join(' · ')}
+              />
+            ))}
+          </Card>
+        </Section>
+      ) : null}
+
       {pendingInvite ? null : <SetUpNext />}
       {token ? <MoneyDue token={token} /> : null}
       {token ? <SportsDayEntries token={token} /> : null}
@@ -176,6 +204,7 @@ export default function HomePage() {
       {loading ? (
         <Skeleton className="h-[330px]" />
       ) : upcoming.length === 0 ? (
+        races.length > 0 ? null : (
         <Section title="Your next game">
           <EmptyState
             icon={<CalendarDays size={22} />}
@@ -190,6 +219,7 @@ export default function HomePage() {
             }
           />
         </Section>
+        )
       ) : (
         (() => {
           // One row per weekly series: its soonest game carries the later dates.

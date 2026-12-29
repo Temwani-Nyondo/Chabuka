@@ -25,6 +25,7 @@ import { Field, ImageField, fieldCls } from '../components/CompetitionForms';
 import { BannedMembers, CircleAdminExtras, InviteSheet, JoinRequests, TeamJoinSheet, circleCall } from '../components/CircleExtras';
 import { CircleJoinSheet, CircleRulesFields } from '../components/CircleRules';
 import type { CircleRulesValue } from '../components/CircleRules';
+import ConfirmButton from '../components/ConfirmButton';
 
 // A circle as a channel: admins post updates, photos and polls; the app posts new games, results and events; members
 // read, react and vote. Newest at the bottom like a messaging channel, with the pinned post on top.
@@ -387,9 +388,9 @@ function PostCard({ post, view, token, onChanged, canReact }: { post: CirclePost
                 <Pin size={15} />
               </Button>
             ) : null}
-            <Button size="sm" variant="ghost" aria-label="Delete post" onClick={() => void runAction('delete_circle_post', { postId: post.id }, token).then(onChanged)}>
+            <ConfirmButton size="sm" variant="ghost" aria-label="Delete post" question="Delete this post?" confirmLabel="Delete" onConfirm={() => void runAction('delete_circle_post', { postId: post.id }, token).then(onChanged)}>
               <Trash2 size={15} />
-            </Button>
+            </ConfirmButton>
           </div>
         ) : null}
       </div>

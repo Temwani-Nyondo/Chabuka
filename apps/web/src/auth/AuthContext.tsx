@@ -37,7 +37,13 @@ export function useAuth(): AuthValue {
 
 async function fetchProfile(userId: string): Promise<{ profile: Profile | null; sportsCount: number }> {
   if (!supabase) return { profile: null, sportsCount: 0 };
-  const { data } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+  // A read that fails is not an empty profile: asking again keeps a set-up player out of "set up your profile".
+  let { data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+  for (const wait of [1000, 3000, 6000]) {
+    if (!error) break;
+    await new Promise((r) => setTimeout(r, wait));
+    ({ data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle());
+  }
   let profile: Profile | null = null;
   if (data) {
     const parsed = profileSchema.safeParse(data);

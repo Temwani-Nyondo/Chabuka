@@ -26,7 +26,10 @@ import {
   routeLength,
   saveRouteSchema,
   setResultSchema,
-  snapToRoute,
+  poiKm,
+  POI_OFF_COURSE_M,
+  deleteRouteSchema,
+  updateRaceSchema,
   startGunSchema,
   updateRaceSettingsSchema,
   upsertDistanceSchema,
@@ -49,6 +52,7 @@ import { ActionError, notifyUsers } from './actions.js';
 import { detailColumns } from './competitions.js';
 import { sellerCall } from './sellers.js';
 import { eventNewsToCircle } from './social.js';
+import { refusePast } from './pastDates.js';
 import { checkSnapCaps, followRoads, planSnap, recordSnapUse } from './googleRoutes.js';
 
 // Race events (marathons, fun runs, trail runs, walks). A race is a competition with kind 'race'. Individual runners
@@ -168,6 +172,26 @@ function requireOrganiser(race: RaceRow, userId: string) {
   if (race.organiser_id !== userId) throw new ActionError(403, 'Only the race organiser can do that.');
 }
 
+function refuseCancelled(race: RaceRow) {
+  if (race.status === 'cancelled') throw new ActionError(409, 'This race was cancelled.');
+}
+
+/**
+ * An unpublished race is seen only by its organiser, its staff and people already entered. Everyone else is told it
+ * does not exist.
+ */
+async function requireVisible(svc: SupabaseClient, race: RaceRow, userId: string | null) {
+  if (race.visibility !== 'private') return;
+  if (userId) {
+    if (race.organiser_id === userId) return;
+    const { data: staff } = await svc.from('race_officials').select('role').eq('competition_id', race.id).eq('user_id', userId);
+    if (((staff ?? []) as unknown[]).length) return;
+    const { data: entered } = await svc.from('race_entries').select('id').eq('competition_id', race.id).eq('user_id', userId);
+    if (((entered ?? []) as unknown[]).length) return;
+  }
+  throw new ActionError(404, 'Race not found.');
+}
+
 async function isOfficial(svc: SupabaseClient, race: RaceRow, userId: string, role: 'finish' | 'checkin'): Promise<boolean> {
   if (race.organiser_id === userId) return true;
   const { data } = await svc.from('race_officials').select('role').eq('competition_id', race.id).eq('user_id', userId);
@@ -248,6 +272,7 @@ export async function publishRace(svc: SupabaseClient, userId: string, raw: unkn
   const { competitionId } = raceIdSchema.parse(raw);
   const race = await loadRace(svc, competitionId);
   requireOrganiser(race, userId);
+  refuseCancelled(race);
   if (race.visibility !== 'private') return { state: 'published' };
   const { count } = await svc.from('race_distances').select('id', { count: 'exact', head: true }).eq('competition_id', race.id);
   if (!count) throw new ActionError(400, 'Add at least one distance before publishing.');
@@ -307,6 +332,7 @@ export async function upsertDistance(svc: SupabaseClient, userId: string, raw: u
   const input = upsertDistanceSchema.parse(raw);
   const race = await loadRace(svc, input.competitionId);
   requireOrganiser(race, userId);
+  refuseCancelled(race);
   const all = await distancesOf(svc, race.id);
   const others = all.filter((d) => d.id !== input.distanceId);
   checkBibRanges([...others, { name: input.distance.name, bib_from: input.distance.bibFrom, bib_to: input.distance.bibTo }]);
@@ -338,8 +364,11 @@ export async function removeDistance(svc: SupabaseClient, userId: string, raw: u
   const input = removeDistanceSchema.parse(raw);
   const race = await loadRace(svc, input.competitionId);
   requireOrganiser(race, userId);
+  refuseCancelled(race);
   const entries = (await entriesOf(svc, race.id)).filter((e) => e.distance_id === input.distanceId && e.status !== 'cancelled');
   if (entries.length > 0) throw new ActionError(409, 'Runners have entered this distance. Move them first.');
+  const others = (await distancesOf(svc, race.id)).filter((d) => d.id !== input.distanceId);
+  if (others.length === 0) throw new ActionError(409, 'A race needs at least one distance.');
   await svc.from('race_distances').delete().eq('id', input.distanceId).eq('competition_id', race.id);
   return { state: 'removed' };
 }
@@ -348,10 +377,14 @@ export async function saveRoute(svc: SupabaseClient, userId: string, raw: unknow
   const input = saveRouteSchema.parse(raw);
   const { distance, race } = await loadDistance(svc, input.distanceId);
   requireOrganiser(race, userId);
+  refuseCancelled(race);
   const points = input.points as RoutePoint[];
   const lapM = routeLength(points);
+  if (lapM < 10) throw new ActionError(400, 'That course has no length. Put the points further apart.');
   // Every POI gets its km along the course, worked out here so the list is always right.
-  const pois = input.pois.map((p) => ({ ...p, km: snapToRoute(p.lat, p.lng, points).km }));
+  const placed = input.pois.map((p) => ({ p, on: poiKm(p.type, p.lat, p.lng, points) }));
+  const pois = placed.map(({ p, on }) => ({ ...p, km: on.km }));
+  const astray = placed.filter(({ on }) => on.offM > POI_OFF_COURSE_M).length;
   const row = {
     distance_id: distance.id,
     points,
@@ -365,12 +398,64 @@ export async function saveRoute(svc: SupabaseClient, userId: string, raw: unknow
   if (error) throw new ActionError(500, 'Could not save the route.');
   const target = distance.distance_km * 1000;
   const off = Math.abs(row.distance_m - target) / target;
+  const warnings = [
+    off > 0.02 ? `The course measures ${(row.distance_m / 1000).toFixed(2)} km, not ${distance.distance_km} km.` : null,
+    astray ? `${astray === 1 ? 'One pin is' : `${astray} pins are`} more than ${POI_OFF_COURSE_M} m off the course.` : null,
+  ].filter(Boolean);
   return {
     state: 'saved',
     distanceM: row.distance_m,
     climbM: row.climb_m,
-    warning: off > 0.02 ? `The course measures ${(row.distance_m / 1000).toFixed(2)} km, not ${distance.distance_km} km.` : null,
+    warning: warnings.length ? warnings.join(' ') : null,
   };
+}
+
+export async function deleteRoute(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { distanceId } = deleteRouteSchema.parse(raw);
+  const { distance, race } = await loadDistance(svc, distanceId);
+  requireOrganiser(race, userId);
+  const { error } = await svc.from('race_routes').delete().eq('distance_id', distance.id);
+  if (error) throw new ActionError(500, 'Could not delete the course.');
+  return { state: 'deleted' };
+}
+
+/** Name, date and closing date. Moving the date moves every distance's start with it and tells the entrants. */
+export async function updateRace(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
+  const input = updateRaceSchema.parse(raw);
+  const race = await loadRace(svc, input.competitionId);
+  requireOrganiser(race, userId);
+  refuseCancelled(race);
+  if (race.status === 'finished') throw new ActionError(409, 'This race is over.');
+  const patch: Record<string, unknown> = {};
+  if (input.name && input.name !== race.name) patch['name'] = input.name;
+  if (input.registrationClosesAt !== undefined) patch['registration_closes_at'] = input.registrationClosesAt;
+  const days = input.startsOn ? Math.round((Date.parse(input.startsOn) - Date.parse(race.starts_on.slice(0, 10))) / 86_400_000) : 0;
+  const distances = days ? await distancesOf(svc, race.id) : [];
+  if (days) {
+    refusePast(input.startsOn!, 'a race', deps.now);
+    if (distances.some((d) => d.gun_started_at)) throw new ActionError(409, 'The clock has started: the date can no longer change.');
+    if (race.waitapp_event_id) throw new ActionError(409, 'Entry is already on sale on WaitApp with this date. Change it there, or contact support.');
+    patch['starts_on'] = input.startsOn;
+  }
+  if (Object.keys(patch).length === 0) return { state: 'unchanged' };
+  const people = days ? (await entriesOf(svc, race.id)).filter((e) => e.status === 'confirmed' || e.status === 'pending_payment').map((e) => e.user_id) : [];
+  const date = days ? new Date(`${input.startsOn}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) : '';
+  // The race, its start times and the message to entrants are saved together.
+  await commit(svc, {
+    checks: [{ table: 'competitions', id: race.id, version: await versionOf(svc, 'competitions', race.id) }],
+    event: {
+      entity: 'competitions',
+      entity_id: race.id,
+      type: 'race_changed',
+      actor_id: userId,
+      data: notes(userId, days ? [{ to: people, type: 'race_date_changed', payload: { competitionId: race.id, title: (patch['name'] as string | undefined) ?? race.name, date } }] : []),
+    },
+    writes: [
+      { op: 'update', table: 'competitions', where: { id: race.id }, set: patch, expect: 1 },
+      ...distances.map((d) => ({ op: 'update' as const, table: 'race_distances', where: { id: d.id }, set: { starts_at: new Date(Date.parse(d.starts_at) + days * 86_400_000).toISOString() } })),
+    ],
+  });
+  return { state: 'saved' };
 }
 
 export async function appointRaceOfficial(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -609,7 +694,10 @@ export async function cancelRaceEntry(svc: SupabaseClient, userId: string, raw: 
     if (entry.paid_ref && !organiser && entry.status === 'confirmed') {
       throw new ActionError(409, 'This entry is paid. Ask the organiser to cancel it: refunds are handled on WaitApp under their policy.');
     }
-    return { told: organiser ? { to: [entry.user_id], type: 'race_entry_cancelled', payload: { competitionId: race.id, title: race.name, runner: entry.runner_name } } : null };
+    if (!organiser && race.status === 'finished') throw new ActionError(409, 'This race is over, so your entry is part of its record.');
+    if (organiser) return { told: { to: [entry.user_id], type: 'race_entry_cancelled', payload: { competitionId: race.id, title: race.name, runner: entry.runner_name } } };
+    // Only a confirmed place is news to the organiser: an unpaid hold that is dropped never counted.
+    return { told: entry.status === 'confirmed' ? { to: [race.organiser_id], type: 'entry_pulled_out', payload: { competitionId: race.id, title: race.name, who: entry.runner_name, kind: 'race' } } : null };
   });
 }
 
@@ -622,6 +710,7 @@ export async function moveRaceEntry(svc: SupabaseClient, userId: string, raw: un
     const raceVersion = await versionOf(svc, 'competitions', entry.competition_id);
     const race = await loadRace(svc, entry.competition_id);
     requireOrganiser(race, userId);
+    refuseCancelled(race);
     const { distance } = await loadDistance(svc, input.distanceId);
     if (distance.competition_id !== race.id) throw new ActionError(400, 'That distance belongs to another race.');
     if (distance.id === entry.distance_id) return { state: 'unchanged' };
@@ -659,6 +748,7 @@ export async function checkInRunner(svc: SupabaseClient, userId: string, raw: un
   if (!entry) throw new ActionError(404, 'Entry not found.');
   const race = await loadRace(svc, entry.competition_id);
   if (!(await isOfficial(svc, race, userId, 'checkin'))) throw new ActionError(403, 'Only race check-in staff can do that.');
+  refuseCancelled(race);
   if (entry.status !== 'confirmed') throw new ActionError(409, 'Only confirmed runners can collect a race pack.');
   await svc.from('race_entries').update({ checked_in_at: input.undo ? null : new Date().toISOString() }).eq('id', entry.id);
   return { state: input.undo ? 'undone' : 'checked_in', bib: entry.bib, tshirt: entry.tshirt };
@@ -670,6 +760,7 @@ export async function startGun(svc: SupabaseClient, userId: string, raw: unknown
   const input = startGunSchema.parse(raw);
   const { distance, race } = await loadDistance(svc, input.distanceId);
   if (!(await isOfficial(svc, race, userId, 'finish'))) throw new ActionError(403, 'Only race officials can start the clock.');
+  refuseCancelled(race);
   if (input.clear) {
     const { data } = await svc.from('race_finish_marks').select('id').eq('distance_id', distance.id).eq('voided', false);
     if (((data ?? []) as unknown[]).length > 0) throw new ActionError(409, 'Runners have already finished. Fix the start time instead of clearing it.');
@@ -677,6 +768,9 @@ export async function startGun(svc: SupabaseClient, userId: string, raw: unknown
     return { state: 'cleared' };
   }
   const at = input.at ?? (deps.now ?? new Date()).toISOString();
+  if (!input.confirmEarly && venueYmd(new Date(at)) < venueYmd(new Date(distance.starts_at))) {
+    throw new ActionError(409, `The ${distance.name} is planned for ${venueYmd(new Date(distance.starts_at))}. Confirm that you want to start the clock before race day.`);
+  }
   await svc.from('race_distances').update({ gun_started_at: at }).eq('id', distance.id);
   if (race.status === 'registration') await svc.from('competitions').update({ status: 'live' }).eq('id', race.id).eq('status', 'registration');
   // Changing the start time re-times every finish so far.
@@ -733,6 +827,29 @@ async function resultFromMark(svc: SupabaseClient, distance: DistanceRow, raceId
 }
 
 /**
+ * Which taps on the line are finishes: one per runner of this distance, plus blank marks still to be named. A bib typed
+ * twice, or one nobody here holds, is kept and shown but takes no position and is not counted.
+ */
+function placeMarks(marks: MarkRow[], entries: EntryRow[], distanceId: string) {
+  const here = new Set(entries.filter((e) => e.status === 'confirmed' && e.distance_id === distanceId && e.bib != null).map((e) => e.bib!));
+  const seen = new Set<number>();
+  const position = new Map<string, number>();
+  const repeated = new Set<string>();
+  for (const m of [...marks].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at))) {
+    if (m.bib != null) {
+      if (seen.has(m.bib)) {
+        repeated.add(m.id);
+        continue;
+      }
+      if (!here.has(m.bib)) continue;
+      seen.add(m.bib);
+    }
+    position.set(m.id, position.size + 1);
+  }
+  return { position, repeated };
+}
+
+/**
  * A volunteer records a runner crossing the line: a bib, or a blank mark to fix later. Server time is used unless the
  * phone's time (sent when it was offline) is within two minutes of it. Idempotent per clientId, so a phone can resend.
  */
@@ -741,6 +858,7 @@ export async function finishMark(svc: SupabaseClient, userId: string, raw: unkno
   const now = deps.now ?? new Date();
   const { distance, race } = await loadDistance(svc, input.distanceId);
   if (!(await isOfficial(svc, race, userId, 'finish'))) throw new ActionError(403, 'Only finish-line officials can record finishes.');
+  refuseCancelled(race);
   if (!distance.gun_started_at) throw new ActionError(409, `Start the clock for the ${distance.name} first.`);
   const { data: dup } = await svc.from('race_finish_marks').select('*').eq('distance_id', distance.id).eq('client_id', input.clientId).maybeSingle();
   if (dup) return { state: 'duplicate', markId: (dup as MarkRow).id };
@@ -754,8 +872,9 @@ export async function finishMark(svc: SupabaseClient, userId: string, raw: unkno
     .select('id')
     .single();
   if (error) throw new ActionError(500, 'Could not record the finish.');
-  const { data: all } = await svc.from('race_finish_marks').select('id').eq('distance_id', distance.id).eq('voided', false);
-  const position = ((all ?? []) as unknown[]).length;
+  const { data: all } = await svc.from('race_finish_marks').select('*').eq('distance_id', distance.id).eq('voided', false);
+  const placed = placeMarks((all ?? []) as MarkRow[], await entriesOf(svc, race.id), distance.id);
+  const position = placed.position.get((mark as { id: string }).id) ?? null;
   let result: { entry: EntryRow | null; warning: string | null; seconds: number | null } = { entry: null, warning: null, seconds: null };
   if (input.bib != null) result = await resultFromMark(svc, distance, race.id, input.bib, at);
   return {
@@ -798,6 +917,7 @@ export async function voidMark(svc: SupabaseClient, userId: string, raw: unknown
 export async function resolveMark(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = resolveMarkSchema.parse(raw);
   const { mark, distance, race } = await markForOfficial(svc, userId, input.markId);
+  refuseCancelled(race);
   if (mark.voided) throw new ActionError(409, 'That mark was undone.');
   await svc.from('race_finish_marks').update({ bib: input.bib }).eq('id', mark.id);
   const r = await resultFromMark(svc, distance, race.id, input.bib, mark.recorded_at);
@@ -808,6 +928,7 @@ export async function importResults(svc: SupabaseClient, userId: string, raw: un
   const input = importResultsSchema.parse(raw);
   const { distance, race } = await loadDistance(svc, input.distanceId);
   requireOrganiser(race, userId);
+  refuseCancelled(race);
   const entries = (await entriesOf(svc, race.id)).filter((e) => e.distance_id === distance.id && e.status === 'confirmed' && e.bib != null);
   const byBib = new Map(entries.map((e) => [e.bib!, e]));
   if (input.mode === 'replace') await svc.from('race_results').delete().eq('distance_id', distance.id);
@@ -840,7 +961,8 @@ export async function setResult(svc: SupabaseClient, userId: string, raw: unknow
   if (!entry) throw new ActionError(404, 'Entry not found.');
   const race = await loadRace(svc, entry.competition_id);
   requireOrganiser(race, userId);
-  if (input.status === 'finished' && input.gunSeconds == null && input.chipSeconds == null) throw new ActionError(400, 'Give a finish time.');
+  refuseCancelled(race);
+  if (input.status === 'finished' && !(input.gunSeconds ?? input.chipSeconds)) throw new ActionError(400, 'Give a finish time.');
   await svc.from('race_results').upsert({
     entry_id: entry.id,
     distance_id: entry.distance_id,
@@ -866,8 +988,9 @@ export async function publishResults(svc: SupabaseClient, userId: string, raw: u
     return { state: 'hidden' };
   }
   const { data } = await svc.from('race_results').select('*').eq('distance_id', distance.id);
-  const results = (data ?? []) as { entry_id: string; gun_seconds: number | string | null; chip_seconds: number | string | null; status: ResultStatus }[];
   const entries = new Map((await entriesOf(svc, race.id)).map((e) => [e.id, e]));
+  const results = ((data ?? []) as { entry_id: string; gun_seconds: number | string | null; chip_seconds: number | string | null; status: ResultStatus }[]).filter((r) => entries.get(r.entry_id)?.status === 'confirmed');
+  if (results.length === 0) throw new ActionError(409, `There are no results for the ${distance.name} yet. Record finishes or import a timing file first.`);
   const ranks = rankResults(
     results.map((r) => ({
       entryId: r.entry_id,
@@ -879,7 +1002,9 @@ export async function publishResults(svc: SupabaseClient, userId: string, raw: u
   );
   const firstTime = !distance.results_published;
   const finishers = results.filter((r) => r.status === 'finished').length;
-  const allDone = (await distancesOf(svc, race.id)).every((d) => d.id === distance.id || d.results_published);
+  // A distance nobody entered has no results to wait for.
+  const waiting = new Set([...entries.values()].filter((e) => e.status === 'confirmed').map((e) => e.distance_id));
+  const allDone = (await distancesOf(svc, race.id)).every((d) => d.id === distance.id || d.results_published || !waiting.has(d.id));
   await commit(svc, {
     checks: [{ table: 'race_distances', id: distance.id, version }],
     event: {
@@ -942,6 +1067,7 @@ export async function disciplineOf(svc: SupabaseClient, sportId: string | null |
 export async function getRaceView(svc: SupabaseClient, userId: string, raceId: string, deps: Deps = {}) {
   const now = deps.now ?? new Date();
   const race = await loadRace(svc, raceId);
+  await requireVisible(svc, race, userId);
   await expireStalePending(svc, race.id, now);
   const [distances, entries, routesRes, sponsorsRes, officialsRes] = await Promise.all([
     distancesOf(svc, race.id),
@@ -1002,19 +1128,19 @@ export async function getLineState(svc: SupabaseClient, userId: string, distance
   const marks = ((data ?? []) as MarkRow[]).filter((m) => !m.voided);
   const entries = (await entriesOf(svc, race.id)).filter((e) => e.status === 'confirmed');
   const byBib = new Map(entries.map((e) => [e.bib, e]));
-  const ordered = [...marks].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
-  const position = new Map(ordered.map((m, i) => [m.id, i + 1]));
+  const { position, repeated } = placeMarks(marks, entries, distance.id);
   const gun = distance.gun_started_at ? new Date(distance.gun_started_at).getTime() : null;
   return {
     race: { id: race.id, name: race.name },
     distance: { id: distance.id, name: distance.name, gunStartedAt: distance.gun_started_at, km: distance.distance_km },
     otherDistances: (await distancesOf(svc, race.id)).map((d) => ({ id: d.id, name: d.name, gunStartedAt: d.gun_started_at })),
-    finished: marks.length,
+    finished: position.size,
     starters: entries.filter((e) => e.distance_id === distance.id).length,
     marks: marks.slice(0, 40).map((m) => ({
       id: m.id,
       bib: m.bib,
       position: position.get(m.id) ?? null,
+      repeated: repeated.has(m.id),
       runner: m.bib != null ? (byBib.get(m.bib)?.runner_name ?? null) : null,
       wrongDistance: m.bib != null && byBib.get(m.bib) != null && byBib.get(m.bib)!.distance_id !== distance.id,
       time: gun ? formatDuration((new Date(m.recorded_at).getTime() - gun) / 1000) : null,
@@ -1025,6 +1151,7 @@ export async function getLineState(svc: SupabaseClient, userId: string, distance
 
 export async function getRaceResults(svc: SupabaseClient, userId: string, raceId: string) {
   const race = await loadRace(svc, raceId);
+  await requireVisible(svc, race, userId);
   const distances = await distancesOf(svc, race.id);
   const visible = distances.filter((d) => d.results_published || race.organiser_id === userId);
   const ids = visible.map((d) => d.id);
@@ -1062,7 +1189,7 @@ export async function myRaces(svc: SupabaseClient, userId: string) {
   const entries = ((data ?? []) as EntryRow[]).filter((e) => e.status === 'confirmed' || e.status === 'pending_payment');
   if (entries.length === 0) return [];
   const raceIds = [...new Set(entries.map((e) => e.competition_id))];
-  const { data: races } = await svc.from('competitions').select('id,name,starts_on,area,banner_url').in('id', raceIds);
+  const { data: races } = await svc.from('competitions').select('id,name,starts_on,area,banner_url,status').in('id', raceIds);
   const { data: dists } = await svc.from('race_distances').select('*').in('competition_id', raceIds);
   const { data: res } = await svc.from('race_results').select('*').in('entry_id', entries.map((e) => e.id));
   const rMap = new Map(((races ?? []) as { id: string }[]).map((r) => [r.id, r]));
@@ -1096,6 +1223,7 @@ export async function myRaces(svc: SupabaseClient, userId: string) {
  */
 export async function raceEntryForm(svc: SupabaseClient, raceId: string, now = new Date()) {
   const race = await loadRace(svc, raceId);
+  await requireVisible(svc, race, null);
   const settings = settingsOf(race);
   const entries = await entriesOf(svc, race.id);
   const distances = (await distancesOf(svc, race.id)).map((d) => ({

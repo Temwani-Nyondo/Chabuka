@@ -137,6 +137,10 @@ class PgQuery implements PromiseLike<Answer> {
     this.sort.push(`t.${ident(c)} ${o?.ascending === false ? 'desc' : 'asc'}`);
     return this;
   }
+  range(from: number, to: number): this {
+    this.take = ` limit ${to - from + 1} offset ${from}`;
+    return this;
+  }
   limit(n: number): this {
     this.take = ` limit ${n}`;
     return this;

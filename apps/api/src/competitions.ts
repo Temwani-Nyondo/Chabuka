@@ -203,7 +203,13 @@ export function detailColumns(input: Partial<UpdateCompetitionInput>): Record<st
   return out;
 }
 
+/** Dates are YYYY-MM-DD, so they compare as text. */
+function refuseBackwards(startsOn?: string | null, endsOn?: string | null): void {
+  if (startsOn && endsOn && endsOn < startsOn) throw new ActionError(400, 'It ends before it starts. Check the dates.');
+}
+
 export async function createCompetitionV2(service: SupabaseClient, userId: string, input: CreateCompetitionV2Input): Promise<{ competitionId: string }> {
+  refuseBackwards(input.startsOn, input.endsOn);
   const id = crypto.randomUUID();
   // Hosted by an organisation: only its directors and admins, and only once Chabuka has approved it. The organisation
   // becomes the host shown on the event unless the form named another.
@@ -255,6 +261,7 @@ export async function updateCompetition(service: SupabaseClient, userId: string,
   if (input.area !== undefined) patch['area'] = input.area;
   if (input.startsOn !== undefined) patch['starts_on'] = input.startsOn;
   if (input.endsOn !== undefined) patch['ends_on'] = input.endsOn;
+  refuseBackwards((patch['starts_on'] as string | undefined) ?? c.starts_on, 'ends_on' in patch ? (patch['ends_on'] as string | null) : c.ends_on);
   if (input.category !== undefined) patch['category'] = input.category;
   if (input.visibility !== undefined) patch['visibility'] = input.visibility;
   if (input.tiebreakOrder !== undefined) patch['tiebreak_order'] = input.tiebreakOrder;
@@ -621,7 +628,8 @@ export async function generateFixtures(service: SupabaseClient, userId: string, 
     const c = await loadCompetitionV2(service, competitionId);
     await requireOrganiser(service, c, userId);
     if (c.status !== 'registration') throw new ActionError(409, 'The fixtures are already made.');
-    const approved = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved');
+    const entries = await entriesOf(service, c.id);
+    const approved = entries.filter((e) => e.status === 'approved');
     const minimum = c.format === 'groups_knockout' ? (c.group_count ?? 2) * 2 : 2;
     if (approved.length < minimum) throw new ActionError(409, `At least ${minimum} approved teams are needed to make the fixtures.`);
     // Leagues draw at random (the order only sets the fixture list); groups and draws use the organiser's seeding.
@@ -644,13 +652,36 @@ export async function generateFixtures(service: SupabaseClient, userId: string, 
       const legs = c.format === 'double_round_robin' ? 2 : 1;
       rows = leagueRounds(drawn, legs).map((p) => ({ competition_id: c.id, stage: 'league', round: p.round, leg: p.leg, home_team_id: p.home, away_team_id: p.away }));
     }
+    // Entries close with the draw, so a team still waiting gets its answer now.
+    const late = entries.filter((e) => e.status === 'pending').map((e) => e.team_id);
+    const told: Parameters<typeof notes>[1] = [];
+    for (const teamId of late) {
+      const { data: t } = await service.from('teams').select('name').eq('id', teamId).maybeSingle();
+      told.push({ to: await leadersOf(service, [teamId]), type: 'entry_reviewed', payload: { competitionId: c.id, name: c.name, teamName: (t as { name: string } | null)?.name ?? '', decision: 'rejected', note: 'The fixtures were made before this entry was approved.' } });
+      writes.push({ op: 'update', table: 'competition_entries', where: { competition_id: c.id, team_id: teamId, status: 'pending' }, set: { status: 'rejected', decided_at: new Date().toISOString() }, expect: 1 });
+    }
     await commit(service, {
       checks: [{ table: 'competitions', id: c.id, version }],
-      event: { entity: 'competitions', entity_id: c.id, type: 'start', actor_id: userId, data: { teams: drawn, matches: rows.length } },
+      event: { entity: 'competitions', entity_id: c.id, type: 'start', actor_id: userId, data: { teams: drawn, matches: rows.length, ...notes(userId, told) } },
       writes: [...writes, ...fixtureInserts(rows)],
     });
     return { fixtures: rows.length };
   });
+}
+
+/** Who goes through from the groups, in seed order, for any set of group results. */
+export async function groupSeeder(service: SupabaseClient, c: Competition): Promise<(fixtures: Fixture[]) => string[]> {
+  const entries = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved' && e.group_label);
+  const adjustments = await adjustmentsOf(service, c.id);
+  return (fixtures) => {
+    const byGroup = new Map<string, string[]>();
+    for (const label of [...new Set(entries.map((e) => e.group_label as string))].sort()) {
+      const teams = entries.filter((e) => e.group_label === label).map((e) => e.team_id);
+      const table = leagueTable(teams, fixtures.filter((f) => f.group_label === label), { win: c.points_win, draw: c.points_draw, loss: c.points_loss }, c.tiebreak_order ?? null, adjustments);
+      byGroup.set(label, table.map((r) => r.teamId));
+    }
+    return qualifiersToSeeds(byGroup, c.advance_per_group ?? 2);
+  };
 }
 
 export async function startKnockout(service: SupabaseClient, userId: string, competitionId: string): Promise<{ fixtures: number }> {
@@ -663,15 +694,7 @@ export async function startKnockout(service: SupabaseClient, userId: string, com
     if (fixtures.some((f) => f.stage === 'knockout')) throw new ActionError(409, 'The knockout is already drawn.');
     const open = fixtures.filter((f) => f.stage === 'group' && f.status !== 'finished' && f.status !== 'cancelled');
     if (open.length > 0) throw new ActionError(409, `${open.length} group game${open.length === 1 ? ' is' : 's are'} still to be played.`);
-    const entries = (await entriesOf(service, c.id)).filter((e) => e.status === 'approved' && e.group_label);
-    const byGroup = new Map<string, string[]>();
-    const adjustments = await adjustmentsOf(service, c.id);
-    for (const label of [...new Set(entries.map((e) => e.group_label as string))].sort()) {
-      const teams = entries.filter((e) => e.group_label === label).map((e) => e.team_id);
-      const table = leagueTable(teams, fixtures.filter((f) => f.group_label === label), { win: c.points_win, draw: c.points_draw, loss: c.points_loss }, c.tiebreak_order ?? null, adjustments);
-      byGroup.set(label, table.map((r) => r.teamId));
-    }
-    const seeds = qualifiersToSeeds(byGroup, c.advance_per_group ?? 2);
+    const seeds = (await groupSeeder(service, c))(fixtures);
     const rows = bracketRows(c.id, seeds, drawConfigOf(c, 'knockout'));
     await commit(service, {
       checks: [{ table: 'competitions', id: c.id, version, touch: true }],

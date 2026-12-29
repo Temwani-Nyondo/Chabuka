@@ -162,14 +162,17 @@ export async function recordTieGame(svc: SupabaseClient, userId: string, raw: un
   const c = await loadComp(svc, f.competition_id);
   const allowed = (await isEventAdmin(svc, c, userId)) || (await captainOf(svc, f.home_team_id, userId)) || (await captainOf(svc, f.away_team_id, userId));
   if (!allowed) throw new ActionError(403, 'Only a captain or the organiser can enter a game result.');
-  return applyTieGame(svc, f.id, c, input, userId, await isEventAdmin(svc, c, userId));
+  if (await isEventAdmin(svc, c, userId)) return applyTieGame(svc, f.id, c, input, userId, true);
+  const side = (await captainOf(svc, f.home_team_id, userId)) ? 'home' : 'away';
+  return applyTieGame(svc, f.id, c, input, userId, false, side);
 }
 
 /**
  * Enter one game's score. The last one also records the match, in the same change, so a tie is never left finished in its
  * games but open in the table. `by` is who the result is credited to; only the organiser may change a game already played.
+ * A captain's word is not enough on its own: with `side` set, the last game reports the total for the other side to confirm.
  */
-async function applyTieGame(svc: SupabaseClient, fixtureId: string, c: CompRow, input: { gameNo: number; homeScore: number; awayScore: number }, by: string, organiser: boolean) {
+async function applyTieGame(svc: SupabaseClient, fixtureId: string, c: CompRow, input: { gameNo: number; homeScore: number; awayScore: number }, by: string, organiser: boolean, side?: 'home' | 'away') {
   return change(async () => {
     const f = await loadFixture(svc, fixtureId);
     if (f.status === 'cancelled') throw new ActionError(409, 'This match was cancelled.');
@@ -198,11 +201,39 @@ async function applyTieGame(svc: SupabaseClient, fixtureId: string, c: CompRow, 
         ? { state: 'level', home: score.home, away: score.away, note: 'The tie is level. Add a deciding game or settle it, then record the result.' }
         : { state: 'game_saved', home: score.home, away: score.away };
     }
+    if (side && f.status !== 'finished') {
+      const out = await reportTie(svc, f.id, by, side, score, write, checks);
+      if (out !== 'agreed') return { state: out, home: score.home, away: score.away, note: out === 'disputed' ? 'This does not match the score the other captain reported. The organiser decides now.' : 'All games are in. The other captain now confirms the result.' };
+    }
     const saved = await recordFixture(svc, by, f.id, { home: score.home, away: score.away, source: 'manual', endBoard: true, ...(organiser ? { replace: true } : {}), writes: [write], checks });
     // The same total as before (a corrected game that changes nothing overall): only the game itself is saved.
     if (!saved.changed) await applyChange(svc, { checks, writes: [write] });
     return { state: 'finished', home: score.home, away: score.away };
   });
+}
+
+/**
+ * The tie's total as one captain's report, saved with the last game. When the other captain has already reported the same
+ * total it is agreed, and nothing is written here: the caller records the result and the game together.
+ */
+async function reportTie(svc: SupabaseClient, fixtureId: string, userId: string, side: 'home' | 'away', score: { home: number; away: number }, write: Write, checks: Check[]) {
+  const out = await moveGame<'awaiting_confirmation' | 'disputed' | 'agreed'>(svc, { table: 'fixtures', id: fixtureId, actor: userId }, (g) => {
+    const r = g as unknown as { status: string; reported_side?: string | null; reported_home?: number | null; reported_away?: number | null };
+    // Already in dispute: the game is kept, and the organiser still decides.
+    if (r.status === 'disputed') return { type: 'tie_game', set: {}, checks, writes: [write], data: { side, ...score }, result: 'disputed' as const };
+    const theirs = r.reported_side && r.reported_side !== side && r.reported_home != null && r.reported_away != null;
+    if (theirs && r.reported_home === score.home && r.reported_away === score.away) return { type: 'agree', set: {}, data: { ...score, side }, result: 'agreed' as const };
+    if (theirs) return { type: 'dispute', set: { status: 'disputed' }, checks, writes: [write], data: { ...score, side, theirHome: r.reported_home, theirAway: r.reported_away }, result: 'disputed' as const };
+    return {
+      type: 'report',
+      set: { reported_by: userId, reported_side: side, reported_home: score.home, reported_away: score.away, reported_winner: null, reported_at: new Date().toISOString() },
+      checks,
+      writes: [write],
+      data: { ...score, side },
+      result: 'awaiting_confirmation' as const,
+    };
+  });
+  return out.result!;
 }
 
 /** What a court-code holder sees for a team match on their court: the games and their scores, no rosters. */

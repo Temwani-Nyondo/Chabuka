@@ -79,7 +79,7 @@ export default function GuestBookingPage() {
                   <span className="text-[14px] font-bold">{longDay(venueYmd(b.startsAt, view.timeZone))}, {venueTime(b.startsAt, view.timeZone)} to {venueTime(b.endsAt, view.timeZone)}</span>
                   <Badge tone={STATUS[b.status]?.tone ?? 'muted'}>{STATUS[b.status]?.label ?? b.status}</Badge>
                 </div>
-                {b.payLine ? <p className="m-0 text-[13px] text-muted">{b.payLine}</p> : null}
+                {b.payLine && b.status !== 'cancelled' && b.status !== 'declined' ? <p className="m-0 text-[13px] text-muted">{b.payLine}</p> : null}
                 {b.checkoutUrl ? <ButtonLink href={b.checkoutUrl} variant="primary">Pay now on WaitApp</ButtonLink> : null}
                 {b.status === 'confirmed' && b.code && !b.checkoutUrl ? <Qr code={b.code} /> : null}
               </Card>

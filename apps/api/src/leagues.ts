@@ -335,6 +335,11 @@ export async function addLeagueTeam(svc: SupabaseClient, userId: string, raw: un
     }
   }
   const before = input.teamId ? entries.find((e) => e.team_id === input.teamId) : undefined;
+  if (!input.teamId && input.name) {
+    const here = await teamsById(svc, entries.filter(isIn).map((e) => e.team_id));
+    const wanted = input.name.trim().toLowerCase();
+    if ([...here.values()].some((t) => t.name.trim().toLowerCase() === wanted)) throw new ActionError(409, 'A team with this name is already here.');
+  }
   let teamId: string;
   if (before) {
     if (isIn(before)) throw new ActionError(409, 'This team is already in the league.');
@@ -564,6 +569,7 @@ export async function adjustPoints(svc: SupabaseClient, userId: string, raw: unk
   await requireOrganiser(svc, c, userId);
   if (!(await entriesOf(svc, c.id)).some((e) => e.team_id === input.teamId && isIn(e))) throw new ActionError(404, 'That team is not in this competition.');
   await insertAll(svc, 'table_adjustments', [{ id: crypto.randomUUID(), competition_id: c.id, team_id: input.teamId, kind: 'points', played: 0, won: 0, drawn: 0, lost: 0, goals_for: 0, goals_against: 0, points: input.points, reason: input.reason, created_by: userId, created_at: new Date().toISOString() }], 'Could not save. Try again.');
+  await recrown(svc, c.id);
   const { data: t } = await svc.from('teams').select('name').eq('id', input.teamId).maybeSingle();
   await notifyUsers((await leadersOf(svc, [input.teamId])).filter((u) => u !== userId), 'points_adjusted', { competitionId: c.id, name: c.name, teamName: (t as { name?: string } | null)?.name ?? 'Your team', points: input.points, reason: input.reason });
   return { state: 'saved' as const };
@@ -573,8 +579,10 @@ export async function removeAdjustment(svc: SupabaseClient, userId: string, raw:
   const { adjustmentId } = z.object({ adjustmentId: uuid }).parse(raw);
   const { data } = await svc.from('table_adjustments').select('id,competition_id').eq('id', adjustmentId).maybeSingle();
   if (!data) throw new ActionError(404, 'Already removed.');
-  await requireOrganiser(svc, await loadCompetitionV2(svc, (data as { competition_id: string }).competition_id), userId);
+  const competitionId = (data as { competition_id: string }).competition_id;
+  await requireOrganiser(svc, await loadCompetitionV2(svc, competitionId), userId);
   await svc.from('table_adjustments').delete().eq('id', adjustmentId);
+  await recrown(svc, competitionId);
   return { state: 'removed' as const };
 }
 
@@ -617,7 +625,11 @@ export async function nextSeasonPlan(svc: SupabaseClient, userId: string, league
   const season = (await seasonsOf(svc, leagueId)).find((s) => s.id === seasonId);
   if (!season) throw new ActionError(404, 'Season not found.');
   const comps = await divisionsOf(svc, seasonId);
-  const tables = await Promise.all(comps.map(async (c) => ({ name: c.division_name ?? null, rank: c.division_rank ?? 1, table: await divisionTable(svc, c) })));
+  // A team that left is not offered for next season.
+  const tables = await Promise.all(comps.map(async (c) => {
+    const gone = new Set((await entriesOf(svc, c.id)).filter((e) => !!leftOf(e)).map((e) => e.team_id));
+    return { name: c.division_name ?? null, rank: c.division_rank ?? 1, table: (await divisionTable(svc, c)).filter((r) => !gone.has(r.teamId)) };
+  }));
   const next = nextDivisions(tables, Math.max(0, Math.min(5, Math.floor(move) || 0)));
   const names = await teamsById(svc, next.flatMap((d) => d.teams.map((t) => t.teamId)));
   return { from: { id: season.id, label: season.label }, divisions: next.map((d) => ({ name: d.name, rank: d.rank, teams: d.teams.map((t) => ({ ...t, name: names.get(t.teamId)?.name ?? 'Team' })) })) };
@@ -688,6 +700,41 @@ export async function closeSeason(svc: SupabaseClient, userId: string, raw: unkn
     return { state: 'finished' as const, champion: champion?.name ?? null };
   });
 }
+
+/**
+ * A score or a points change after a season closed can change who finished top: the champion is worked out again, and a new
+ * one is told.
+ */
+export async function recrown(svc: SupabaseClient, competitionId: string): Promise<void> {
+  const { data: c } = await svc.from('competitions').select('league_season_id').eq('id', competitionId).maybeSingle();
+  const seasonId = (c as { league_season_id?: string | null } | null)?.league_season_id;
+  if (!seasonId) return;
+  await change(async () => {
+    const { data } = await svc.from('league_seasons').select('*').eq('id', seasonId).maybeSingle();
+    const season = data as SeasonRow | null;
+    if (!season || season.status !== 'finished') return;
+    const top = (await divisionsOf(svc, season.id))[0];
+    if (!top) return;
+    const first = (await divisionTable(svc, top)).find((r) => r.played > 0);
+    if (!first || first.teamId === season.champion_team_id) return;
+    const name = (await teamsById(svc, [first.teamId])).get(first.teamId)?.name ?? 'Team';
+    await commit(svc, {
+      checks: [{ table: 'competitions', id: top.id, version: await versionOf(svc, 'competitions', top.id), touch: true }],
+      event: { entity: 'league_seasons', entity_id: season.id, type: 'close', actor_id: null, data: { leagueId: season.league_id, champion: name, crowned: { teamId: first.teamId, competitionId: top.id, name: top.name } } },
+      writes: [{ op: 'update', table: 'league_seasons', where: { id: season.id }, set: { champion_team_id: first.teamId, champion_name: name }, expect: 1 }],
+    });
+  });
+}
+
+follows('fixtures:correct', [
+  {
+    name: 'champion',
+    run: async (svc, e) => {
+      const { data } = await svc.from('fixtures').select('competition_id').eq('id', e.entity_id).maybeSingle();
+      if (data) await recrown(svc, (data as { competition_id: string }).competition_id);
+    },
+  },
+]);
 
 follows('league_seasons:close', [
   {

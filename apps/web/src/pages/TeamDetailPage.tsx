@@ -678,7 +678,8 @@ export default function TeamDetailPage() {
               if (await act((t) => handOverTeam(t, team.id, member.userId), `${member.name ?? 'They'} now own the team. You are a captain.`)) setMember(null);
             }}
             onRemove={async () => {
-              if (await act((t) => removeMemberAction({ teamId: team.id, userId: member.userId }, t), 'Player removed.')) setMember(null);
+              const leaving = member.userId === user?.id;
+              if (await act((t) => removeMemberAction({ teamId: team.id, userId: member.userId }, t), leaving ? 'You left the team.' : 'Player removed.')) setMember(null);
             }}
           />
         ) : null}
@@ -825,7 +826,7 @@ function MemberSheet({
 }) {
   const [shirt, setShirtValue] = useState(member.shirt ? String(member.shirt) : '');
   const [position, setPosition] = useState(member.position ?? '');
-  const [confirm, setConfirm] = useState<'handover' | 'remove' | null>(null);
+  const [confirm, setConfirm] = useState<'handover' | 'remove' | 'leave' | null>(null);
   const n = shirt.trim() === '' ? null : Number(shirt);
   const shirtValid = n === null || (Number.isInteger(n) && n >= 1 && n <= 99);
   return (
@@ -880,6 +881,27 @@ function MemberSheet({
         ) : (
           <Button icon={<Crown size={16} />} onClick={() => setConfirm('handover')}>
             Make owner
+          </Button>
+        )
+      ) : null}
+      {isSelf ? (
+        member.role === 'owner' ? (
+          <p className="m-0 text-[13px] text-muted">To leave, make someone else the owner first.</p>
+        ) : confirm === 'leave' ? (
+          <Card className="flex flex-col gap-2 p-3">
+            <p className="m-0 text-[14px]">Leave this team? You will need a captain to get back in.</p>
+            <div className="flex gap-2">
+              <Button variant="danger" disabled={busy} onClick={onRemove}>
+                Leave team
+              </Button>
+              <Button variant="ghost" onClick={() => setConfirm(null)}>
+                Cancel
+              </Button>
+            </div>
+          </Card>
+        ) : (
+          <Button variant="danger" onClick={() => setConfirm('leave')}>
+            Leave team
           </Button>
         )
       ) : null}

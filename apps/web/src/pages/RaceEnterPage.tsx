@@ -88,6 +88,7 @@ export default function RaceEnterPage() {
 
   if (!view) return <div className="mx-auto max-w-xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <Skeleton className="h-64" />}</div>;
   const d = view.distances.find((x) => x.id === distanceId);
+  const shut = view.race.status !== 'registration' || (!!view.race.registration_closes_at && new Date(view.race.registration_closes_at) < new Date());
   const needsAgeOk = d?.min_age != null;
   const bands = view.settings.ageGroups ? view.settings.ageBands : [];
   // A birth year already on the profile picks the likely band; they can change it.
@@ -156,6 +157,15 @@ export default function RaceEnterPage() {
   }
 
   const ready = !!d && name.trim().length >= 2 && !!gender && (!needsAgeOk || ageOk) && (!bands.length || !!chosenBand) && phone.trim().length >= 6 && iceName.trim().length >= 2 && icePhone.trim().length >= 6 && waiver && (!view.settings.tshirts || !!tshirt);
+
+  if (shut) {
+    return (
+      <div className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pb-28 pt-4">
+        <PageHeader title={view.race.name} back={`/races/${view.race.id}`} />
+        <ErrorNote>{view.race.status === 'cancelled' ? 'This race was cancelled, so it takes no entries.' : 'Entries for this race are closed.'}</ErrorNote>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pb-28 pt-4">

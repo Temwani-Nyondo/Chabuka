@@ -152,13 +152,13 @@ export default function FinishLinePage() {
           )}
         </div>
         <span className="text-right text-[12px] text-muted">
-          <strong className="block text-[16px] text-ink">{state?.finished ?? 0}</strong>of {state?.starters ?? 0}
+          <strong className="block text-[16px] text-ink">{state?.finished ?? '-'}</strong>of {state?.starters ?? '-'}
         </span>
       </header>
 
       <div className="flex flex-col items-center px-4 pt-3">
         <span className={cx('font-mono text-[44px] font-extrabold leading-none tabular-nums', !gun && 'text-muted')}>{clock}</span>
-        {!gun ? <span className="text-[13px] text-muted">The clock starts when the organiser starts this distance.</span> : null}
+        {!state ? <span className="text-[13px] text-muted">Loading the finish line...</span> : !gun ? <span className="text-[13px] text-muted">The clock starts when the organiser starts this distance.</span> : null}
         {queue.length > 0 ? (
           <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-hl px-2.5 py-0.5 text-[12px] font-bold text-hl-text">
             <WifiOff size={13} /> {queue.length} waiting to send
@@ -197,7 +197,7 @@ export default function FinishLinePage() {
             <div key={m.id} className="flex items-center gap-2 border-line px-3 py-2 text-[14px] [&+&]:border-t">
               <span className="w-8 text-muted">{m.position}</span>
               <span className="w-16 font-mono font-bold">{m.bib ?? '?'}</span>
-              <span className={cx('min-w-0 flex-1 truncate', m.wrongDistance && 'text-danger')}>{m.bib == null ? 'No bib yet' : m.runner ?? 'Unknown bib'}</span>
+              <span className={cx('min-w-0 flex-1 truncate', m.wrongDistance && 'text-danger')}>{m.bib == null ? 'No bib yet' : `${m.runner ?? 'Unknown bib'}${m.repeated ? ' (already counted)' : ''}`}</span>
               <span className="font-mono">{m.time}</span>
               {m.bib == null ? (
                 <button type="button" className="cursor-pointer rounded-lg border border-line px-2 py-1 text-[12px] font-bold" onClick={() => setFix({ markId: m.id, bib: '' })}>

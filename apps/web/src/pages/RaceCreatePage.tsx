@@ -10,7 +10,7 @@ import { fetchSports } from '../lib/matches';
 import { Badge, Button, Card, Chip, ErrorNote, cx } from '../components/ui';
 import { EventDetailsFields, Field, detailsToInput, emptyDetails, fieldCls } from '../components/CompetitionForms';
 import type { EventDetails } from '../components/CompetitionForms';
-import { myCurrency, myZone } from '../lib/place';
+import { myCurrency, myZone, myToday } from '../lib/place';
 
 // Organise a race or a ride (cycling): what kind, the distances (fee, field size, start time, bibs), the event details (banner, host,
 // cause, sponsors later), and registration (waiver, waves, closing date). The course for each distance is drawn on
@@ -187,7 +187,7 @@ export default function RaceCreatePage() {
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Race date">
-              <input type="date" className={fieldCls} value={date} onChange={(e) => setDate(e.target.value)} />
+              <input type="date" className={fieldCls} value={date} min={myToday()} onChange={(e) => setDate(e.target.value)} />
             </Field>
             <Field label="Town or area">
               <input className={fieldCls} value={area} maxLength={80} onChange={(e) => setArea(e.target.value)} />
@@ -341,10 +341,11 @@ export default function RaceCreatePage() {
       ) : null}
 
       {error ? <ErrorNote>{error}</ErrorNote> : null}
+      {/* The sports list decides the race's sport: Continue waits for it rather than fail with a validation message. */}
       <div className="flex gap-2">
         {step > 0 ? <Button onClick={() => setStep((s) => s - 1)}>Back</Button> : null}
         {step < STEPS.length - 1 ? (
-          <Button variant="primary" block onClick={next}>
+          <Button variant="primary" block disabled={!sportId} onClick={next}>
             Continue
           </Button>
         ) : (

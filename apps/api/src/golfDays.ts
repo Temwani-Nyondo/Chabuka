@@ -25,6 +25,7 @@ import { detailColumns } from './competitions.js';
 import { getCourse, roundsFromGolfDay } from './golf.js';
 import type { CourseView } from './golf.js';
 import { sellerCall } from './sellers.js';
+import { refusePast } from './pastDates.js';
 
 // Golf days (G3) and their scoring (G4). Modelled on races (races.ts): a competition row with kind 'golf_day', individual
 // entries held for 30 minutes while a paid entry is checked out on WaitApp (ref "golf:<entryId>"), flights of up to four,
@@ -97,6 +98,16 @@ const requireOrganiser = (g: GolfDayRow, userId: string) => {
   if (g.organiser_id !== userId) throw new ActionError(403, 'Only the organiser can do that.');
 };
 
+function refuseCancelled(g: GolfDayRow) {
+  if (g.status === 'cancelled') throw new ActionError(409, 'This golf day was cancelled.');
+}
+
+/** A side contest is played on a hole the course has. */
+function checkContestHoles(contests: { hole: number }[], holes: number) {
+  const beyond = contests.find((c) => c.hole > holes);
+  if (beyond) throw new ActionError(400, `This course has ${holes} holes: there is no hole ${beyond.hole} for a side contest.`);
+}
+
 const hcp = (e: Pick<EntryRow, 'handicap_index'>) => Number(e.handicap_index);
 const holding = (e: EntryRow, now: Date) => e.status === 'confirmed' || (e.status === 'pending_payment' && now.getTime() - new Date(e.created_at).getTime() < PENDING_HOLD_MS);
 
@@ -131,6 +142,7 @@ export async function createGolfDay(svc: SupabaseClient, userId: string, raw: un
   const input = parsed.data;
   input.settings.currency ??= (await placeOf(svc, 'profiles', userId)).currency;
   const course = await usableCourse(svc, userId, input.settings.courseId);
+  checkContestHoles(input.settings.sideContests, course.holes);
   const { data: sport } = await svc.from('sports').select('id').eq('name', 'golf').maybeSingle();
   if (!sport) throw new ActionError(503, 'Golf is not set up yet.');
   const id = crypto.randomUUID();
@@ -158,6 +170,9 @@ export async function updateGolfDaySettings(svc: SupabaseClient, userId: string,
   const input = updateGolfDaySettingsSchema.parse(raw);
   const g = await loadGolfDay(svc, input.competitionId);
   requireOrganiser(g, userId);
+  refuseCancelled(g);
+  if (input.settings.firstTeeAt !== g.golf_settings.firstTeeAt) refusePast(input.settings.firstTeeAt, 'the golf day');
+  checkContestHoles(input.settings.sideContests, (await getCourse(svc, input.settings.courseId)).holes);
   if (input.settings.courseId !== g.golf_settings.courseId) {
     const entries = await entriesOf(svc, g.id);
     const { data } = entries.length ? await svc.from('golf_scores').select('entry_id').in('entry_id', entries.map((e) => e.id)).limit(1) : { data: [] };
@@ -176,6 +191,7 @@ export async function openGolfEntries(svc: SupabaseClient, userId: string, raw: 
   const { competitionId } = publishGolfResultsSchema.parse(raw);
   const g = await loadGolfDay(svc, competitionId);
   requireOrganiser(g, userId);
+  refuseCancelled(g);
   const s = g.golf_settings;
   if (s.entryFee <= 0) return { state: 'free', checkoutUrl: null };
   if (g.waitapp_event_id) return { state: 'open', checkoutUrl: g.waitapp_checkout_url };
@@ -293,7 +309,9 @@ export async function cancelGolfEntry(svc: SupabaseClient, userId: string, raw: 
     const organiser = g.organiser_id === userId;
     if (entry.user_id !== userId && !organiser) throw new ActionError(403, 'Only the player who entered or the organiser can cancel.');
     if (entry.paid_ref && !organiser && entry.status === 'confirmed') throw new ActionError(409, 'This entry is paid. Ask the organiser: refunds are handled on WaitApp under their policy.');
-    return { told: organiser ? { to: [entry.user_id], type: 'golf_entry_cancelled', payload: { competitionId: g.id, title: g.name, player: entry.player_name } } : null };
+    if (!organiser && g.golf_results_published_at) throw new ActionError(409, 'Results are published, so your entry is part of the record.');
+    if (organiser) return { told: { to: [entry.user_id], type: 'golf_entry_cancelled', payload: { competitionId: g.id, title: g.name, player: entry.player_name } } };
+    return { told: entry.status === 'confirmed' ? { to: [g.organiser_id], type: 'entry_pulled_out', payload: { competitionId: g.id, title: g.name, who: entry.player_name, kind: 'golf' } } : null };
   }, { flight_id: null });
 }
 
@@ -305,6 +323,7 @@ export async function buildFlights(svc: SupabaseClient, userId: string, raw: unk
   const version = await versionOf(svc, 'competitions', input.competitionId);
   const g = await loadGolfDay(svc, input.competitionId);
   requireOrganiser(g, userId);
+  refuseCancelled(g);
   if (g.golf_results_published_at) throw new ActionError(409, 'Results are published.');
   const course = await getCourse(svc, g.golf_settings.courseId);
   // Only confirmed (paid or free) players are grouped; a payment still in progress joins when it lands.
@@ -368,6 +387,7 @@ export async function buildFlights(svc: SupabaseClient, userId: string, raw: unk
 export async function claimScorer(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = claimScorerSchema.parse(raw);
   const g = await loadGolfDay(svc, input.competitionId);
+  refuseCancelled(g);
   if (g.golf_results_published_at) throw new ActionError(409, 'Results are published.');
   const flight = (await flightsOf(svc, g.id)).find((f) => f.id === input.flightId);
   if (!flight) throw new ActionError(404, 'Flight not found.');
@@ -386,6 +406,7 @@ export async function claimScorer(svc: SupabaseClient, userId: string, raw: unkn
 export async function saveGolfScores(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const input = saveGolfScoresSchema.parse(raw);
   const g = await loadGolfDay(svc, input.competitionId);
+  refuseCancelled(g);
   if (g.golf_results_published_at) throw new ActionError(409, 'Results are published: scores are locked.');
   // Scoring opens shortly before the first tee time. Earlier, a stray score would mark the day live, close entries
   // and take it off listings days ahead.
@@ -422,6 +443,7 @@ export async function setSideResult(svc: SupabaseClient, userId: string, raw: un
   const input = setSideResultSchema.parse(raw);
   const g = await loadGolfDay(svc, input.competitionId);
   requireOrganiser(g, userId);
+  refuseCancelled(g);
   if (!g.golf_settings.sideContests.some((c) => c.type === input.type && c.hole === input.hole)) throw new ActionError(400, 'That contest is not part of this golf day.');
   if (input.entryId) {
     const e = (await entriesOf(svc, g.id)).find((x) => x.id === input.entryId && x.status === 'confirmed');
@@ -441,6 +463,12 @@ export async function publishGolfResults(svc: SupabaseClient, userId: string, ra
   const at = (deps.now ?? new Date()).toISOString();
   if (g.status === 'cancelled') throw new ActionError(409, 'This golf day was cancelled.');
   const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed');
+  // Publishing ends the day for good, so there has to be something to publish.
+  const { data: anyScore } = confirmed.length ? await svc.from('golf_scores').select('entry_id').in('entry_id', confirmed.map((e) => e.id)).limit(1) : { data: [] };
+  const { data: sideRows } = await svc.from('golf_side_results').select('entry_id').eq('competition_id', g.id);
+  const sideWon = ((sideRows ?? []) as { entry_id: string | null }[]).some((r) => r.entry_id);
+  if (!(anyScore ?? []).length && !sideWon) throw new ActionError(409, 'There are no scores yet. Enter the cards before publishing results.');
+  if (new Date(at).getTime() < new Date(g.golf_settings.firstTeeAt).getTime() - SCORING_OPENS_BEFORE_MS) throw new ActionError(409, 'Results can be published once the golf day has started.');
   const users = [...new Set(confirmed.map((e) => e.user_id).filter((u): u is string => !!u))];
   await commit(svc, {
     event: { entity: 'competitions', entity_id: g.id, type: 'golf_results', actor_id: userId, data: notes(null, [{ to: users, type: 'golf_results', payload: { competitionId: g.id, title: g.name } }]) },

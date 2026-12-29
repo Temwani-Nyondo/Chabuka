@@ -10,6 +10,7 @@ import { Badge, Button, ButtonLink, Card, ErrorNote, ListRow, Section, Segmented
 import { Field, ImageField, fieldCls } from './CompetitionForms';
 import SlotTypesEditor, { slotTypesProblem } from './venue/SlotTypesEditor';
 import { myCurrency } from '../lib/place';
+import ConfirmButton from './ConfirmButton';
 
 // Venue setup: spaces, opening hours, closures, staff and the WaitApp link. Every change goes through the API, which
 // writes to Chabuka for a Chabuka-only venue and to WaitApp for a linked one, so both apps always agree.
@@ -460,9 +461,9 @@ export function StaffCard({ venueId, token, act }: { venueId: string; token: str
             sub="Manager: runs bookings, closures and spaces"
             trailing={
               view.canManageStaff ? (
-                <Button size="sm" variant="ghost" aria-label={`Remove ${s.name}`} onClick={() => void act(() => runAction('remove_venue_staff', { venueId, userId: s.userId }, token), 'Removed.').then(load)}>
+                <ConfirmButton size="sm" variant="ghost" aria-label={`Remove ${s.name}`} question={`Remove ${s.name} as a manager?`} confirmLabel="Remove" onConfirm={() => void act(() => runAction('remove_venue_staff', { venueId, userId: s.userId }, token), 'Removed.').then(load)}>
                   <Trash2 size={16} />
-                </Button>
+                </ConfirmButton>
               ) : null
             }
           />

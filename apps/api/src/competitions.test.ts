@@ -158,6 +158,21 @@ describe('making the fixtures', () => {
     expect(fixtures().every((f) => f['stage'] === 'league' && f['round'])).toBe(true);
   });
 
+  it('refuses a competition that ends before it starts', async () => {
+    const { client } = world();
+    await expect(createCompetitionV2(client, ORG, { ...base, format: 'round_robin', startsOn: '2027-03-01', endsOn: '2027-01-01' } as never)).rejects.toThrow(/before it starts/);
+  });
+
+  it('declines entries still waiting when the draw is made', async () => {
+    const w = world(3);
+    const { competitionId } = await createCompetitionV2(w.client, ORG, { ...base, format: 'round_robin' } as never);
+    for (let n = 1; n <= 3; n += 1) await registerTeam(w.client, captain(n), reg(n, competitionId));
+    for (const n of [1, 2]) await reviewEntry(w.client, ORG, { competitionId, teamId: team(n), decision: 'approve' });
+    await generateFixtures(w.client, ORG, competitionId);
+    const left = [...w.t.competition_entries!.values()].find((e) => e['team_id'] === team(3));
+    expect(left?.['status']).toBe('rejected');
+  });
+
   it('builds a knockout with byes going straight through', async () => {
     const { fixtures } = await liveLeague(5, 'knockout');
     const r1 = fixtures().filter((f) => f['round'] === 1);
@@ -184,6 +199,30 @@ describe('making the fixtures', () => {
     const ko = w.fixtures().filter((f) => f['stage'] === 'knockout');
     expect(ko.filter((f) => f['round'] === 1)).toHaveLength(2);
     expect(ko.filter((f) => f['round'] === 2)).toHaveLength(1);
+  });
+
+  it('moves the right team into the knockout when a group score is corrected, until the knockout starts', async () => {
+    const w = await liveLeague(8, 'groups_knockout', { groupCount: 2, advancePerGroup: 2 });
+    const groupGames = w.fixtures().filter((f) => f['stage'] === 'group');
+    const group = groupGames.filter((f) => f['group_label'] === groupGames[0]!['group_label']);
+    // A clear order in every group: the team with the lower id wins.
+    const lower = (f: Record<string, unknown>) => String(f['home_team_id']) < String(f['away_team_id']);
+    for (const f of groupGames) Object.assign(f, { status: 'finished', home_score: lower(f) ? 1 : 0, away_score: lower(f) ? 0 : 1 });
+    await startKnockout(w.client, ORG, w.competitionId);
+    const inKnockout = () => new Set(w.fixtures().filter((f) => f['stage'] === 'knockout').flatMap((f) => [f['home_team_id'], f['away_team_id']]).filter(Boolean));
+    const ids = [...new Set(group.flatMap((f) => [String(f['home_team_id']), String(f['away_team_id'])]))].sort();
+    const [, second, third] = ids as [string, string, string, string];
+    const decider = group.find((f) => [f['home_team_id'], f['away_team_id']].includes(second) && [f['home_team_id'], f['away_team_id']].includes(third))!;
+    const thirdWins = decider['home_team_id'] === third ? { homeScore: 9, awayScore: 0 } : { homeScore: 0, awayScore: 9 };
+    expect(inKnockout().has(second)).toBe(true);
+    await reportResult(w.client, ORG, { fixtureId: String(decider['id']), ...thirdWins, replace: true });
+    expect(inKnockout().has(third)).toBe(true);
+    expect(inKnockout().has(second)).toBe(false);
+
+    const semi = w.fixtures().find((f) => f['stage'] === 'knockout' && f['home_team_id'] && f['away_team_id'])!;
+    Object.assign(semi, { status: 'finished', home_score: 1, away_score: 0 });
+    const back = decider['home_team_id'] === third ? { homeScore: 0, awayScore: 9 } : { homeScore: 9, awayScore: 0 };
+    await expect(reportResult(w.client, ORG, { fixtureId: String(decider['id']), ...back, replace: true })).rejects.toThrow(/already started/);
   });
 });
 

@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { addDaysYmd, hourCells, openWindowFor, venueYmd } from '@chabuka/shared';
+import { addDaysYmd, hourCells, openWindowFor, venueTime, venueYmd } from '@chabuka/shared';
 import type { CellState, HourCell } from '@chabuka/shared';
 import type { CalendarView } from '../lib/venueBooking';
 import { dayChip } from '../lib/venueBooking';
@@ -43,7 +43,15 @@ export function CalendarLegend() {
 
 /** One space's hours on one day. The range is the venue's opening hours, so every space's rows line up. */
 export function dayCells(cal: CalendarView, s: CalendarView['spaces'][number], date: string): HourCell[] {
-  const window = openWindowFor(date, cal.hours);
+  const open = openWindowFor(date, cal.hours);
+  // A booking made before the hours were narrowed is still there to be opened and cancelled.
+  const starts = open ? [Math.floor(open.open / 60)] : [];
+  const ends = open ? [Math.ceil(open.close / 60)] : [];
+  for (const b of liveOn(cal, date)) {
+    const hour = Number(venueTime(b.startsAt, cal.timeZone).slice(0, 2));
+    starts.push(hour);
+    ends.push(Math.min(24, hour + Math.max(1, Math.ceil((Date.parse(b.endsAt) - Date.parse(b.startsAt)) / 3_600_000))));
+  }
   return hourCells({
     date,
     timeZone: cal.timeZone,
@@ -54,10 +62,12 @@ export function dayCells(cal: CalendarView, s: CalendarView['spaces'][number], d
       .filter((b) => b.spaceId === s.id && (b.status === 'confirmed' || b.status === 'requested'))
       .map((b) => ({ id: b.id, unit_no: b.unitNo, starts_at: b.startsAt, ends_at: b.endsAt, status: b.status })),
     closures: cal.closures.map((c) => ({ space_id: c.space_id, starts_at: c.starts_at, ends_at: c.ends_at })),
-    fromHour: window ? Math.floor(window.open / 60) : 8,
-    toHour: window ? Math.ceil(window.close / 60) : 22,
+    fromHour: starts.length ? Math.min(...starts) : 8,
+    toHour: ends.length ? Math.max(...ends) : 22,
   });
 }
+
+const liveOn = (cal: CalendarView, date: string) => cal.bookings.filter((b) => (b.status === 'confirmed' || b.status === 'requested') && venueYmd(b.startsAt, cal.timeZone) === date);
 
 export default function VenueCalendar({
   cal,
@@ -72,7 +82,10 @@ export default function VenueCalendar({
   onDate: (d: string) => void;
   onCell: (spaceId: string, cell: HourCell) => void;
 }) {
-  const spaces = cal.spaces.filter((s) => s.active);
+  // A space switched off keeps its column on a day it is still booked.
+  const booked = new Set(liveOn(cal, date).map((b) => b.spaceId));
+  const spaces = cal.spaces.filter((s) => s.active || booked.has(s.id));
+  const shut = !openWindowFor(date, cal.hours) && booked.size === 0;
   const days = Array.from({ length: 7 }, (_, i) => addDaysYmd(from, i));
   const today = venueYmd(new Date(), cal.timeZone);
 
@@ -112,14 +125,14 @@ export default function VenueCalendar({
               <span className={on ? '' : 'text-muted'}>{d === today ? 'Today' : c.dow}</span>
               <span className="text-[17px] font-bold leading-none">{c.day}</span>
               <span className={cx('text-[11px]', on ? '' : 'text-muted')}>
-                {n ? `${n.booked} in${n.requested ? `, ${n.requested} ?` : ''}` : ' '}
+                {[n?.booked ? `${n.booked} in` : '', n?.requested ? `${n.requested} ?` : ''].filter(Boolean).join(', ') || ' '}
               </span>
             </button>
           );
         })}
       </div>
 
-      {spaces.length === 0 ? null : !window ? (
+      {spaces.length === 0 ? null : shut ? (
         <p className="m-0 text-[14px] text-muted">Closed all day under your opening hours.</p>
       ) : (
         <div className="overflow-x-auto">
@@ -141,7 +154,7 @@ export default function VenueCalendar({
                   <td className="pr-1 text-right align-top text-[12px] font-semibold text-muted">{h}</td>
                   {columns.map(({ space, cells }) => {
                     const cell = cells[row]!;
-                    const clickable = cell.state !== 'shut';
+                    const clickable = cell.state !== 'shut' || cell.bookingIds.length > 0;
                     return (
                       <td key={space.id} className="p-0">
                         <button
@@ -154,7 +167,7 @@ export default function VenueCalendar({
                           )}
                           aria-label={`${space.name} ${cell.start}: ${LABEL[cell.state] || 'unavailable'}`}
                         >
-                          <span className="truncate">{LABEL[cell.state]}</span>
+                          <span className="truncate">{LABEL[cell.state] || (cell.bookingIds.length ? 'Booked' : '')}</span>
                           {space.unit_count > 1 && (cell.booked > 0 || cell.requested > 0) ? (
                             <span>
                               {cell.booked}/{cell.units}

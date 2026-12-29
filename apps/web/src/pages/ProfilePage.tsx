@@ -286,9 +286,11 @@ export default function ProfilePage() {
                         key={g.key}
                         to={`/venues/${b.venueId}`}
                         leading={<DateBlock iso={b.startsAt} />}
-                        title={`${b.venueName} · ${b.spaceName}`}
+                        title={b.spaceName}
                         sub={[
-                          series ? `${g.items.length} weekly slots from ${timeLabel(b.startsAt)}` : `${timeLabel(b.startsAt)}`,
+                          new Date(b.startsAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }),
+                          b.venueName,
+                          series ? `${g.items.length} weekly slots` : null,
                           g.payable.length > 0 ? `${formatMoney(g.due, g.currency)} due now` : b.status === 'confirmed' ? 'Booked' : 'Waiting for the venue',
                           !series && b.code ? `code ${b.code}` : null,
                         ]

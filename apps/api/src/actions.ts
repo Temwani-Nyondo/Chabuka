@@ -8,6 +8,7 @@ import type { Write } from './lifecycle.js';
 import { notes } from './notes.js';
 import * as games from './games.js';
 import * as races from './races.js';
+import { refusePast } from './pastDates.js';
 import * as social from './social.js';
 import * as records from './records.js';
 import * as handshake from './venueHandshake.js';
@@ -229,6 +230,13 @@ function resultFor(
   };
 }
 
+/** A new game is ahead of now (a few minutes' grace for a phone's clock) and within two years. */
+function refuseOddStart(startsAt: string): void {
+  const at = Date.parse(startsAt);
+  if (at < Date.now() - 10 * 60_000) throw new ActionError(409, 'Pick a time in the future.');
+  if (at > Date.now() + 731 * 86_400_000) throw new ActionError(409, 'Pick a date within the next two years.');
+}
+
 // The organiser counts as the first player, so fill counts are real from
 // the start and one person can host and play at once.
 export async function createMatch(
@@ -236,6 +244,7 @@ export async function createMatch(
   userId: string,
   input: CreateMatchInput,
 ): Promise<ActionResult & { matchId: string }> {
+  refuseOddStart(input.startsAt);
   const crowd = input.crowd ?? 'adults';
   await refuseUnlessCrowd(privilegedClient(db), userId, crowd, "Under-18s don't host open games on Chabuka. They play through their team, school or club.");
   // Sharing a new game to a circle: only into a circle you are in, and not an archived one.
@@ -461,6 +470,7 @@ export async function postChallenge(
   const opponent = input.opponentTeamId ? await loadTeam(db, input.opponentTeamId) : null;
   if (opponent?.id === team.id) throw new ActionError(409, 'A team cannot challenge itself.');
   if (opponent && opponent.sport_id !== team.sport_id) throw new ActionError(409, 'That team plays a different sport.');
+  await refuseSameChallenge(db, team.id, opponent?.id ?? null, input.windowStart, input.windowEnd);
   const { data, error } = await db
     .from('challenges')
     .insert({
@@ -484,6 +494,22 @@ export async function postChallenge(
     await notifyUsers(await leaders(privilegedClient(db), [opponent.id]), 'team_challenged', { teamId: opponent.id, teamName: team.name, venue: input.area, startsAt: input.windowStart });
   }
   return challengeResult(challenge, []);
+}
+
+/** The same opponent and the same time is one challenge, not two games. */
+async function refuseSameChallenge(db: SupabaseClient, teamId: string, opponentId: string | null, start: string, end: string): Promise<void> {
+  const { data, error } = await db.from('challenges').select('status,match_id,target_team_id,opponent_team_id,window_start,window_end').eq('team_id', teamId);
+  if (error) throw dbError(error);
+  const rows = (data ?? []) as { status: string; match_id: string | null; target_team_id?: string | null; opponent_team_id?: string | null; window_start: string; window_end: string }[];
+  for (const c of rows) {
+    if (Date.parse(c.window_start) !== Date.parse(start) || Date.parse(c.window_end) !== Date.parse(end)) continue;
+    if (c.status === 'open' || c.status === 'reschedule_proposed') {
+      if ((c.target_team_id ?? null) === opponentId) throw new ActionError(409, 'You already have this challenge open.');
+    } else if (c.status === 'accepted' && c.match_id && opponentId && c.opponent_team_id === opponentId) {
+      const { data: m } = await db.from('matches').select('status').eq('id', c.match_id).maybeSingle();
+      if ((m as { status?: string } | null)?.status !== 'cancelled') throw new ActionError(409, 'You already have a game with them at this time.');
+    }
+  }
 }
 
 // Writes that must land on rows the caller does not own (an opponent
@@ -768,7 +794,7 @@ export async function updateMatch(
   userId: string,
   input: UpdateMatchInput,
 ): Promise<unknown> {
-  await loadMatch(db, input.matchId);
+  await loadMatch(privilegedClient(db), input.matchId);
   const out = await games.changeMatch(privilegedClient(db), userId, input);
   return { state: out.changed ? 'updated' : 'unchanged', actions: [], match: matchSchema.parse(out.game) };
 }
@@ -1871,7 +1897,8 @@ export async function updateTeam(
   if (input.coverUrl !== undefined) patch.cover_url = input.coverUrl;
   if (input.sportId !== undefined) patch.sport_id = input.sportId;
   if (Object.keys(patch).length === 0) throw new ActionError(400, 'Nothing to update.');
-  const { data, error } = await db
+  // Who may edit is decided above: the database's own rule only knows who first made the team.
+  const { data, error } = await privilegedClient(db)
     .from('teams')
     .update(patch)
     .eq('id', input.teamId)
@@ -1910,6 +1937,8 @@ export async function deleteTeam(
     const { data: entries, error: entriesError } = await svc.from('competition_entries').select('team_id').eq('team_id', teamId).limit(1);
     if (entriesError) throw dbError(entriesError);
     if ((entries ?? []).length > 0) throw new ActionError(409, 'This team has tournament history and cannot be deleted.');
+    // Its links are switched off first: once the team is gone they would read as a plain "join Chabuka".
+    await svc.from('invite_links').update({ revoked_at: new Date().toISOString() }).eq('team_id', teamId).is('revoked_at', null);
     await commit(svc, {
       checks: [{ table: 'teams', id: teamId, version }],
       event: { entity: 'teams', entity_id: teamId, type: 'delete', actor_id: userId },
@@ -2071,6 +2100,7 @@ export async function claimInviteLink(
     throw new ActionError(410, 'This invite link expired.');
   }
   if (row.claimed_by) throw new ActionError(409, 'This invite link was already used.');
+  if (row.team_id) await invites.refuseIfRemoved(privilegedClient(db), row.team_id, userId, link as { created_by?: string; created_at?: string });
   const { error: claimError } = await db
     .from('invite_links')
     .update({ claimed_by: userId, claimed_at: new Date().toISOString() })
@@ -2156,8 +2186,11 @@ export async function runAction(
   body: unknown,
 ): Promise<unknown> {
   switch (name) {
-    case 'create_match':
-      return createMatch(db, userId, createMatchSchema.parse(body));
+    case 'create_match': {
+      const input = createMatchSchema.parse(body);
+      refusePast(input.startsAt, 'a game');
+      return createMatch(db, userId, input);
+    }
     case 'join_match':
       return joinMatch(db, userId, matchIdSchema.parse(body).matchId);
     case 'withdraw_match':
@@ -2213,6 +2246,8 @@ export async function runAction(
       return vb.removeClosure(privilegedClient(db), userId, body);
     case 'walk_in_booking':
       return vb.walkInBooking(privilegedClient(db), userId, body);
+    case 'hold_bookings':
+      return vb.holdBookings(privilegedClient(db), userId, body);
     case 'request_space':
       return vb.requestSpace(privilegedClient(db), userId, body);
     case 'respond_space_booking':
@@ -2227,7 +2262,12 @@ export async function runAction(
       return vb.removeStaff(privilegedClient(db), userId, body);
     // Race events (marathons, fun runs): see races.ts.
     case 'create_race':
+      refusePast((body as { startsOn?: unknown } | null)?.startsOn, 'a race');
       return races.createRace(privilegedClient(db), userId, body);
+    case 'update_race':
+      return races.updateRace(privilegedClient(db), userId, body);
+    case 'delete_route':
+      return races.deleteRoute(privilegedClient(db), userId, body);
     case 'update_race_settings':
       return races.updateRaceSettings(privilegedClient(db), userId, body);
     case 'upsert_distance':

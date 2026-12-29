@@ -9,12 +9,14 @@ import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
 import { fetchVenueById } from '../lib/venues';
 import { fetchCalendar, fetchRequests, fetchStats, fetchToday, longDay } from '../lib/venueBooking';
+import ConfirmButton from '../components/ConfirmButton';
 import type { CalBooking, CalendarView, RequestCard, VenueStats } from '../lib/venueBooking';
 import VenueCalendar, { CalendarLegend, dayCells } from '../components/VenueCalendar';
 import { ClosuresCard, HoursCard, SpacesCard, StaffCard, WaitAppCard } from '../components/VenueSetup';
 import { myCurrency, myZone } from '../lib/place';
 import { sportBackdrop } from '../lib/sportArt';
 import { slotLength } from '../components/venue/SlotTypesEditor';
+import HeldBookings from '../components/venue/HeldBookings';
 import VenueEditor from '../components/VenueEditor';
 import { GolfCoursesCard } from '../components/golf/CourseEditor';
 import { Badge, Button, Card, EmptyState, ErrorNote, ListRow, Meter, PageHeader, Section, Segmented, Sheet, Skeleton, StatTile } from '../components/ui';
@@ -119,10 +121,12 @@ export default function VenueManagePage() {
       {notice ? <p className="m-0 rounded-xl bg-brand-soft px-3 py-2 text-[14px] font-semibold text-brand-text">{notice}</p> : null}
       {error ? <ErrorNote>{error}</ErrorNote> : null}
 
-      {!cal ? (
+      {!cal && error ? (
+        <Button onClick={() => void load()}>Try again</Button>
+      ) : !cal ? (
         <Skeleton className="h-80" />
       ) : tab === 'calendar' ? (
-        <CalendarTab venueId={venueId} cal={cal} from={from} date={date} token={token} act={act} onWeek={(f) => { setFrom(f); setDate(f < today && addDaysYmd(f, 6) >= today ? today : f); }} onDate={setDate} onSetup={() => setTab('setup')} />
+        <CalendarTab venueId={venueId} cal={cal} from={from} date={date} token={token} act={act} onWeek={(f) => { setCal(null); setFrom(f); setDate(f < today && addDaysYmd(f, 6) >= today ? today : f); }} onDate={setDate} onSetup={() => setTab('setup')} />
       ) : tab === 'requests' ? (
         <RequestsTab venueId={venueId} requests={requests ?? []} token={token} act={act} />
       ) : tab === 'today' ? (
@@ -192,6 +196,7 @@ function CalendarTab({
   const wanted = params.get('do') === 'booking';
   const [adding, setAdding] = useState(false);
   const [walkIn, setWalkIn] = useState(false);
+  const [holding, setHolding] = useState(false);
   useEffect(() => {
     if (!wanted) return;
     setAdding(true);
@@ -215,6 +220,22 @@ function CalendarTab({
         <strong className="text-[14px]">Week of {longDay(from)}</strong>
         <Button size="sm" onClick={() => onWeek(addDaysYmd(from, 7))}>Next week</Button>
       </div>
+      {!cal.linked && cal.spaces.some((s) => s.active && s.booking_kind !== 'tee') ? (
+        <Button onClick={() => setHolding(true)}>Add bookings you already have</Button>
+      ) : null}
+      {holding ? (
+        <HeldBookings
+          venueId={venueId}
+          spaces={cal.spaces.filter((s) => s.active && s.booking_kind !== 'tee')}
+          today={venueYmd(new Date(), cal.timeZone)}
+          token={token}
+          onClose={() => setHolding(false)}
+          onSaved={(message) => {
+            setHolding(false);
+            void act(async () => {}, message);
+          }}
+        />
+      ) : null}
       <VenueCalendar cal={cal} from={from} date={date} onDate={onDate} onCell={(spaceId, c) => { setWalkIn(false); setCell({ spaceId, cell: c }); }} />
       {adding ? (
         <PickTime
@@ -247,7 +268,7 @@ function bookingLine(b: CalBooking, teams: Record<string, string>, zone?: string
     b.purpose ? PURPOSE[b.purpose] : null,
     b.unitNo ? `unit ${b.unitNo}` : null,
     b.teamId && teams[b.teamId] ? teams[b.teamId] : null,
-    b.source === 'walk_in' ? 'walk-in' : b.source === 'waitapp' ? 'booked on WaitApp' : null,
+    b.source === 'walk_in' ? (b.groupId ? 'repeats' : 'added by you') : b.source === 'waitapp' ? 'booked on WaitApp' : null,
     b.paid ? 'paid' : b.awaitingPayment ? 'payment due' : b.amount ? `${formatMoney(b.amount, b.currency)} at the venue` : null,
   ]
     .filter(Boolean)
@@ -379,9 +400,9 @@ function CellSheet({
                       <Button size="sm" variant="primary" icon={<Check size={15} />} onClick={() => void run(() => runAction('respond_space_booking', { venueId, ...(b.groupId ? { groupId: b.groupId } : { bookingId: b.id }), decision: 'confirm', mode: 'free_only' }, token), 'Accepted.')}>
                         Accept{b.groupId ? ' all weeks' : ''}
                       </Button>
-                      <Button size="sm" variant="danger" icon={<X size={15} />} onClick={() => void run(() => runAction('respond_space_booking', { venueId, ...(b.groupId ? { groupId: b.groupId } : { bookingId: b.id }), decision: 'decline' }, token), 'Declined.')}>
+                      <ConfirmButton size="sm" variant="danger" icon={<X size={15} />} question={`Decline ${b.who}? They are told.`} confirmLabel="Decline" onConfirm={() => void run(() => runAction('respond_space_booking', { venueId, ...(b.groupId ? { groupId: b.groupId } : { bookingId: b.id }), decision: 'decline' }, token), 'Declined.')}>
                         Decline
-                      </Button>
+                      </ConfirmButton>
                     </>
                   ) : null}
                   {b.status === 'confirmed' && !cal.linked && !b.checkedIn && venueYmd(b.startsAt, cal.timeZone) === venueYmd(new Date(), cal.timeZone) ? (
@@ -390,9 +411,14 @@ function CellSheet({
                     </Button>
                   ) : null}
                   {b.status === 'confirmed' && new Date(b.startsAt) > new Date() ? (
-                    <Button size="sm" variant="danger" onClick={() => void run(() => runAction('cancel_space_booking', { venueId, bookingId: b.id, reason: 'Cancelled by the venue' }, token), 'Booking cancelled. The player was told.')}>
-                      Cancel booking
-                    </Button>
+                    <ConfirmButton size="sm" variant="danger" question={`Cancel ${b.who}'s ${cell.start} booking?${b.source === 'walk_in' ? '' : ' They are told.'}`} confirmLabel="Cancel booking" onConfirm={() => void run(() => runAction('cancel_space_booking', { venueId, bookingId: b.id, reason: 'Cancelled by the venue' }, token), b.source === 'walk_in' ? 'Booking cancelled.' : 'Booking cancelled. The player was told.')}>
+                      {b.source === 'walk_in' && b.groupId ? 'Cancel this day' : 'Cancel booking'}
+                    </ConfirmButton>
+                  ) : null}
+                  {b.status === 'confirmed' && b.source === 'walk_in' && b.groupId ? (
+                    <ConfirmButton size="sm" variant="danger" question={`Cancel every date still to come for ${b.who}?`} confirmLabel="Cancel them all" onConfirm={() => void run(() => runAction('cancel_space_booking', { venueId, groupId: b.groupId, reason: 'Cancelled by the venue' }, token), 'All their coming dates are cancelled.')}>
+                      End the repeat
+                    </ConfirmButton>
                   ) : null}
                 </div>
               </div>
@@ -543,9 +569,9 @@ function RequestsTab({
                   Accept the {free} free
                 </Button>
               ) : null}
-              <Button variant="danger" icon={<X size={16} />} onClick={() => void act(() => runAction('respond_space_booking', { venueId, ...target, decision: 'decline', note: notes[r.key] || undefined }, token), 'Declined.')}>
+              <ConfirmButton variant="danger" icon={<X size={16} />} question={`Decline ${r.who}${block ? ` for all ${r.dates.length} weeks` : ''}? They are told.`} confirmLabel="Decline" onConfirm={() => void act(() => runAction('respond_space_booking', { venueId, ...target, decision: 'decline', note: notes[r.key] || undefined }, token), 'Declined.')}>
                 Decline
-              </Button>
+              </ConfirmButton>
             </div>
           </Card>
         );

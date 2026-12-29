@@ -17,6 +17,7 @@ import { ActionError, joinCircle, joinMatch, notifyUsers } from './actions.js';
 import { isMinor } from './guardians.js';
 import { isYouthSide, YOUTH_NO_LINK } from './roster.js';
 import { requireActiveTeam } from './fees.js';
+import { removedFromTeam } from './teamAdmin.js';
 
 type Deps = { now?: Date };
 
@@ -305,6 +306,7 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
     if (!already) throw new ActionError(403, YOUTH_NO_LINK);
   }
   const own = row.created_by === userId;
+  if (into && !row.captain_claim && !own) await refuseIfRemoved(svc, into, userId, row);
 
   if (!own) {
     if (row.multi_use) {
@@ -488,6 +490,18 @@ export async function groupInviteLink(svc: SupabaseClient, userId: string, raw: 
   }
   const url = inviteUrl(row.code);
   return { code: row.code, url, text: text(url), uses: row.use_count ?? 0 };
+}
+
+/** Removed by a captain: only a link a captain has made since then lets them back. */
+export async function refuseIfRemoved(svc: SupabaseClient, teamId: string, userId: string, link: { created_by?: string | null; created_at?: string | null }): Promise<void> {
+  const removed = await removedFromTeam(svc, teamId, userId);
+  if (!removed) return;
+  const { data: already } = await svc.from('team_members').select('user_id').eq('team_id', teamId).eq('user_id', userId).maybeSingle();
+  if (already) return;
+  const { data: maker } = await svc.from('team_members').select('role').eq('team_id', teamId).eq('user_id', link.created_by ?? '').maybeSingle();
+  const role = (maker as { role?: string } | null)?.role;
+  const since = !!link.created_at && Date.parse(link.created_at) > Date.parse(removed);
+  if (!since || (role !== 'owner' && role !== 'captain')) throw new ActionError(403, 'A captain took you out of this team. Ask them for a new invite link.');
 }
 
 /** A team's captains turn off every reusable link to it (new ones can be made after). */

@@ -73,6 +73,10 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
   const [notice, setNotice] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [picker, setPicker] = useState<Picker>(null);
+  const pickerChanged = useRef(0);
+  useEffect(() => {
+    pickerChanged.current = Date.now();
+  }, [picker === null]);
   const [offset, setOffset] = useState(0);
   const [busy, setBusy] = useState(false);
   const [role, setRole] = useState<Role>('score');
@@ -222,6 +226,8 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
 
   const undo = () => {
     if (!token || !id) return;
+    // The second half of a double tap on "Goal" lands here once the picker has moved the page: it is not an undo.
+    if (picker || Date.now() - pickerChanged.current < 700) return;
     // A tap that has not been sent yet is simply taken back.
     if (pending.length > 0) {
       setPending((q) => q.slice(0, -1));
@@ -655,7 +661,7 @@ export default function ScoreboardControlPage({ court }: { court?: { token: stri
           {picker && care === 'open' ? renderPicker() : controls()}
           {isOfficial && (care === 'open' || (care === 'closed' && canReopen(board))) ? (
             <div className="actions-row">
-              <button className="btn btn-ghost" type="button" disabled={busy || records.length === 0} onClick={undo}>{care === 'closed' ? 'Undo the last tap and reopen' : 'Undo last'}</button>
+              <button className="btn btn-ghost" type="button" disabled={busy || records.length === 0 || picker !== null} onClick={undo}>{care === 'closed' ? 'Undo the last tap and reopen' : 'Undo last'}</button>
             </div>
           ) : null}
         </>

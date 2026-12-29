@@ -535,7 +535,16 @@ export type VenueClosure = z.infer<typeof venueClosureSchema>;
 // --- Inputs ---------------------------------------------------------------------------
 
 const uuid = z.string().uuid();
-const ymdSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date');
+/** True for a date that is on the calendar: 30 February is refused, not moved to March. */
+export function isRealDate(ymd: string): boolean {
+  const t = new Date(`${ymd}T00:00:00Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === ymd;
+}
+const ymdSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date').refine(isRealDate, 'That date does not exist.');
+/** Digits with the usual punctuation: the venue has to be able to ring it. */
+const PHONE = /^\+?[\d\s().-]+$/;
+const isPhone = (v: string) => PHONE.test(v) && v.replace(/\D/g, '').length >= 6;
+const phoneSchema = z.string().trim().min(6, 'Enter a phone number.').max(30).refine(isPhone, 'Enter a phone number.');
 const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Choose a time');
 
 // partialRecord: a venue may list only the days it opens (a missing day is closed, like WaitApp's operatingHours).
@@ -598,7 +607,7 @@ export const walkInBookingSchema = z.object({
   /** Tee times: how many golfers. */
   players: z.number().int().min(1).max(4).optional(),
   guestName: z.string().trim().min(2, 'Who is it for?').max(80),
-  guestPhone: z.string().trim().max(30).optional(),
+  guestPhone: z.string().trim().max(30).refine((v) => !v || isPhone(v), 'Enter a phone number.').optional(),
   note: z.string().trim().max(200).optional(),
 });
 export type WalkInBookingInput = z.infer<typeof walkInBookingSchema>;
@@ -621,7 +630,7 @@ export const requestSpaceSchema = z.object({
   note: z.string().trim().max(300).optional(),
   // Linked (WaitApp) venues need a contact for the venue; native venues use the profile.
   name: z.string().trim().min(2).max(80).optional(),
-  phone: z.string().trim().min(6).max(30).optional(),
+  phone: phoneSchema.optional(),
   // Who it is for. Once the venue confirms: a team hears and says if they are in, an open game goes public, and a
   // private booking stays private.
   purpose: z.enum(['team', 'open', 'private']).optional(),
@@ -702,7 +711,7 @@ export const guestBookingSchema = z.object({
   note: z.string().trim().max(300).optional(),
   email: z.string().trim().toLowerCase().email().max(120),
   name: z.string().trim().min(2).max(80),
-  phone: z.string().trim().min(6).max(30),
+  phone: phoneSchema,
   ageConfirmed: z.literal(true, { message: 'You need to be 13 or older to book.' }),
 });
 export type GuestBookingInput = z.infer<typeof guestBookingSchema>;

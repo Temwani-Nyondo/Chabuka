@@ -85,6 +85,11 @@ describe('groups and brackets', () => {
 });
 
 describe('leagueTable', () => {
+  it('treats head to head as a table between everyone level, then moves on when that is level too', () => {
+    const table = leagueTable([T(1), T(2), T(3)], [f(T(1), T(2), 50, 45), f(T(2), T(3), 60, 20), f(T(3), T(1), 32, 30)], { win: 2, draw: 1, loss: 0 }, ['points', 'head_to_head', 'goal_difference']);
+    expect(table.map((r) => r.teamId)).toEqual([T(2), T(1), T(3)]);
+  });
+
   const f = (h: string, a: string, hs: number, as: number) => ({ home_team_id: h, away_team_id: a, home_score: hs, away_score: as, status: 'finished' });
 
   it('uses the organiser’s points and ignores unplayed games', () => {

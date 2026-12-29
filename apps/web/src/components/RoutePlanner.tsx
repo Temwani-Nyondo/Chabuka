@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, Marker, Polyline, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { Download, MapPin, PenLine, Redo2, Repeat, Route, Trash2, Undo2, Upload } from 'lucide-react';
-import { DEFAULT_MAP_CENTER, POI_LABELS, climb, parseRouteFile, poiTypesFor, routeLength, snapToRoute, thinStroke, toGpx } from '@chabuka/shared';
+import { DEFAULT_MAP_CENTER, POI_LABELS, climb, haversine, parseRouteFile, poiKm, poiTypesFor, routeLength, thinStroke, toGpx, POI_OFF_COURSE_M } from '@chabuka/shared';
 import type { PoiType, RaceDiscipline, RoutePoi, RoutePoint } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
@@ -21,6 +21,22 @@ import 'leaflet/dist/leaflet.css';
 const anchorIcon = L.divIcon({ className: 'route-anchor', iconSize: [14, 14] });
 
 type Mode = 'draw' | PoiType;
+
+/**
+ * Everything Undo puts back. The course is a list of segments; anchors[i] is where segment i ends (the dot you can
+ * drag). A saved or uploaded course comes in as one locked segment: you can carry on drawing from its end, but not
+ * drag inside it.
+ */
+interface Course {
+  segments: RoutePoint[][];
+  anchors: RoutePoint[];
+  locked: number;
+  source: 'drawn' | 'gpx' | 'roads';
+  pois: RoutePoi[];
+}
+
+const oneLine = (points: RoutePoint[]) => ({ segments: points.length ? [points] : [], anchors: points.length ? [points[points.length - 1]!] : [], locked: points.length ? 1 : 0 });
+const repin = (pois: RoutePoi[], points: RoutePoint[]) => pois.map((p) => ({ ...p, km: points.length >= 2 ? poiKm(p.type, p.lat, p.lng, points).km : 0 })).sort((a, b) => a.km - b.km);
 
 function ClickLayer({ onClick, off }: { onClick: (lat: number, lng: number) => void; off: boolean }) {
   useMapEvents({ click: (e) => { if (!off) onClick(Math.round(e.latlng.lat * 1e6) / 1e6, Math.round(e.latlng.lng * 1e6) / 1e6); } });
@@ -111,14 +127,14 @@ export default function RoutePlanner({
 }) {
   const { session } = useAuth();
   const token = session?.access_token ?? '';
-  // The course is a list of segments; anchors[i] is where segment i ends (the dot you can drag). A saved or uploaded
-  // course comes in as one locked segment: you can carry on drawing from its end, but not drag inside it.
-  const [segments, setSegments] = useState<RoutePoint[][]>(initial?.points.length ? [initial.points] : []);
-  const [anchors, setAnchors] = useState<RoutePoint[]>(initial?.points.length ? [initial.points[initial.points.length - 1]!] : []);
-  const [locked, setLocked] = useState(initial?.points.length ? 1 : 0);
-  const [redo, setRedo] = useState<{ anchor: RoutePoint; segment: RoutePoint[] }[]>([]);
-  const [source, setSource] = useState<'drawn' | 'gpx' | 'roads'>((initial?.source as 'drawn' | 'gpx' | 'roads') ?? 'drawn');
-  const [pois, setPois] = useState<RoutePoi[]>(initial?.pois ?? []);
+  // The course and what it was before each change, so Undo and Redo move between whole states.
+  const [history, setHistory] = useState<{ past: Course[]; now: Course; future: Course[] }>(() => ({
+    past: [],
+    now: { ...oneLine(initial?.points ?? []), source: (initial?.source as Course['source']) ?? 'drawn', pois: initial?.pois ?? [] },
+    future: [],
+  }));
+  const { segments, anchors, locked, source, pois } = history.now;
+  const change = (next: (c: Course) => Course) => setHistory((h) => ({ past: [...h.past.slice(-99), h.now], now: next(h.now), future: [] }));
   const [roads, setRoads] = useState(false);
   const [mode, setMode] = useState<Mode>('draw');
   const [freehand, setFreehand] = useState(false);
@@ -129,7 +145,8 @@ export default function RoutePlanner({
 
   const path = useMemo(() => segments.flat(), [segments]);
   const lapM = useMemo(() => routeLength(path), [path]);
-  const totalKm = (lapM * Math.max(1, distance.laps)) / 1000;
+  // Rounded to the metre first, as the API does, so the panel and the saved message agree.
+  const totalKm = Math.round(lapM * Math.max(1, distance.laps)) / 1000;
   const target = distance.distance_km;
   const off = target > 0 ? (totalKm - target) / target : 0;
   const climbM = useMemo(() => climb(path) * Math.max(1, distance.laps), [path, distance.laps]);
@@ -148,7 +165,6 @@ export default function RoutePlanner({
       setNotice(r.message ?? 'Following roads is not available right now, so the line is drawn straight.');
       return [to];
     }
-    setSource('roads');
     return r.points.slice(1);
   };
 
@@ -164,7 +180,6 @@ export default function RoutePlanner({
     setBusy(false);
     let seg: RoutePoint[];
     if (r.points) {
-      setSource('roads');
       seg = r.points;
     } else {
       setNotice(r.message);
@@ -172,16 +187,17 @@ export default function RoutePlanner({
     }
     if (from) seg = seg.slice(1);
     if (seg.length === 0) return;
-    setAnchors((a) => [...a, seg[seg.length - 1]!]);
-    setSegments((s) => [...s, seg]);
-    setRedo([]);
+    const followed = !!r.points;
+    change((c) => ({ ...c, source: followed ? 'roads' : c.source, anchors: [...c.anchors, seg[seg.length - 1]!], segments: [...c.segments, seg] }));
   };
 
   const addPoint = async (lat: number, lng: number) => {
     setError(null);
     if (mode !== 'draw') {
-      const km = path.length >= 2 ? snapToRoute(lat, lng, path).km : 0;
-      setPois((list) => [...list, { type: mode, lat, lng, km }].sort((a, b) => a.km - b.km));
+      const type = mode;
+      const on = path.length >= 2 ? poiKm(type, lat, lng, path) : { km: 0, offM: 0 };
+      setNotice(on.offM > POI_OFF_COURSE_M ? `That ${POI_LABELS[type].toLowerCase()} pin is ${Math.round(on.offM)} m off the course.` : null);
+      change((c) => ({ ...c, pois: [...c.pois, { type, lat, lng, km: on.km }].sort((a, b) => a.km - b.km) }));
       setMode('draw');
       return;
     }
@@ -189,9 +205,8 @@ export default function RoutePlanner({
     setBusy(true);
     const seg = await segmentTo(anchors[anchors.length - 1], p);
     setBusy(false);
-    setAnchors((a) => [...a, p]);
-    setSegments((s) => [...s, seg]);
-    setRedo([]);
+    const followed = seg.length > 1;
+    change((c) => ({ ...c, source: followed ? 'roads' : c.source, anchors: [...c.anchors, p], segments: [...c.segments, seg] }));
   };
 
   const moveAnchor = async (i: number, lat: number, lng: number) => {
@@ -203,38 +218,30 @@ export default function RoutePlanner({
     s[i] = await segmentTo(next[i - 1], next[i]!);
     if (i + 1 < s.length) s[i + 1] = await segmentTo(next[i], next[i + 1]!);
     setBusy(false);
-    setAnchors(next);
-    setSegments(s);
+    change((c) => ({ ...c, anchors: next, segments: s }));
   };
 
-  const undo = () => {
-    if (segments.length === 0) return;
-    setRedo((r) => [...r, { anchor: anchors[anchors.length - 1] ?? path[path.length - 1]!, segment: segments[segments.length - 1]! }]);
-    setSegments((s) => s.slice(0, -1));
-    setAnchors((a) => a.slice(0, -1));
-    setLocked((l) => Math.min(l, segments.length - 1));
-  };
-  const redoOne = () => {
-    const last = redo[redo.length - 1];
-    if (!last) return;
-    setRedo((r) => r.slice(0, -1));
-    setSegments((s) => [...s, last.segment]);
-    setAnchors((a) => [...a, last.anchor]);
-  };
-  const clear = () => {
-    setSegments([]);
-    setAnchors([]);
-    setRedo([]);
-    setPois([]);
-    setLocked(0);
-    setSource('drawn');
-  };
+  const undo = () => setHistory((h) => (h.past.length ? { past: h.past.slice(0, -1), now: h.past[h.past.length - 1]!, future: [...h.future, h.now] } : h));
+  const redoOne = () => setHistory((h) => (h.future.length ? { past: [...h.past, h.now], now: h.future[h.future.length - 1]!, future: h.future.slice(0, -1) } : h));
+  const clear = () => change(() => ({ ...oneLine([]), source: 'drawn', pois: [] }));
   const reverse = () => {
     const rev = path.slice().reverse();
-    setSegments(rev.length ? [rev] : []);
-    setAnchors(rev.length ? [rev[rev.length - 1]!] : []);
-    setLocked(rev.length ? 1 : 0);
-    setPois((list) => list.map((p) => ({ ...p, km: snapToRoute(p.lat, p.lng, rev).km })).sort((a, b) => a.km - b.km));
+    change((c) => ({ ...c, ...oneLine(rev), pois: repin(c.pois, rev) }));
+  };
+  const deleteSaved = async () => {
+    if (!window.confirm(`Delete the saved course for the ${distance.name}? Runners will no longer see it.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await runAction('delete_route', { distanceId: distance.id }, token);
+      setHistory({ past: [], now: { ...oneLine([]), source: 'drawn', pois: [] }, future: [] });
+      setNotice('Course deleted.');
+      onSaved?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not delete the course.');
+    } finally {
+      setBusy(false);
+    }
   };
   const closeLoop = async () => {
     if (path.length < 2) return;
@@ -242,22 +249,18 @@ export default function RoutePlanner({
     setBusy(true);
     const seg = await segmentTo(anchors[anchors.length - 1], first);
     setBusy(false);
-    setSegments((s) => [...s, seg]);
-    setAnchors((a) => [...a, first]);
+    change((c) => ({ ...c, segments: [...c.segments, seg], anchors: [...c.anchors, first] }));
   };
 
   const onGpx = async (file: File) => {
     setError(null);
     try {
       const { points } = parseRouteFile(await file.text());
-      setSegments([points]);
-      setAnchors([points[points.length - 1]!]);
-      setLocked(1);
-      setRedo([]);
-      setSource('gpx');
-      setPois((list) => list.map((p) => ({ ...p, km: snapToRoute(p.lat, p.lng, points).km })));
+      change((c) => ({ ...oneLine(points), source: 'gpx', pois: repin(c.pois, points) }));
       setFitKey((k) => k + 1);
-      setNotice(`Loaded ${points.length} points from ${file.name}.`);
+      // A recording with a gap or a stray fix shows as one very long straight leg.
+      const jump = points.some((p, i) => i > 0 && haversine(points[i - 1]!, p) > 5000);
+      setNotice(`Loaded ${points.length} points from ${file.name}.${jump ? ' It has a straight jump of more than 5 km: check the line before saving, and Undo if it is wrong.' : ''}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not read that file.');
     }
@@ -277,12 +280,19 @@ export default function RoutePlanner({
     }
   };
 
+  const pinChips = poiTypesFor(discipline).map((t) => (
+    <Chip key={t} on={mode === t} onClick={() => setMode(mode === t ? 'draw' : t)}>
+      <span className="mr-1 inline-block h-2.5 w-2.5 rounded-full ring-1 ring-white/40" style={{ background: POI_COLOURS[t] }} />
+      {POI_LABELS[t]}
+    </Chip>
+  ));
+
   return (
     <div className="grid gap-3 lg:grid-cols-[1fr_300px]">
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap gap-1.5">
-          <Button size="sm" icon={<Undo2 size={15} />} onClick={undo} disabled={segments.length === 0}>Undo</Button>
-          <Button size="sm" icon={<Redo2 size={15} />} onClick={redoOne} disabled={redo.length === 0}>Redo</Button>
+          <Button size="sm" icon={<Undo2 size={15} />} onClick={undo} disabled={busy || history.past.length === 0}>Undo</Button>
+          <Button size="sm" icon={<Redo2 size={15} />} onClick={redoOne} disabled={busy || history.future.length === 0}>Redo</Button>
           <Button size="sm" icon={<Repeat size={15} />} onClick={() => void closeLoop()} disabled={path.length < 2}>Close loop</Button>
           <Button size="sm" icon={<Route size={15} />} onClick={reverse} disabled={path.length < 2}>Reverse</Button>
           <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 text-[13px] font-bold hover:bg-surface-2">
@@ -299,7 +309,11 @@ export default function RoutePlanner({
             Taps follow roads
           </label>
         </div>
-        <div className={cx('relative overflow-hidden rounded-2xl border border-line', mode !== 'draw' && 'ring-2 ring-[var(--hl-text)]')} style={{ height: 'min(62vh, 520px)' }}>
+        {/* On a phone the pin types sit above the map, so picking one and placing it needs no scrolling. */}
+        <div className="flex flex-wrap gap-1.5 lg:hidden" role="group" aria-label="Add to the course">
+          {pinChips}
+        </div>
+        <div className={cx('relative isolate overflow-hidden rounded-2xl border border-line', mode !== 'draw' && 'ring-2 ring-[var(--hl-text)]')} style={{ height: 'min(62vh, 520px)' }}>
           <MapContainer center={start} zoom={14} style={{ height: '100%', width: '100%' }}>
             <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
             <ClickLayer off={freehand && mode === 'draw'} onClick={(lat, lng) => void addPoint(lat, lng)} />
@@ -343,14 +357,7 @@ export default function RoutePlanner({
         <ElevationChart points={path} height={80} />
         <Card className="flex flex-col gap-2 p-3.5">
           <span className="inline-flex items-center gap-1.5 text-[13px] font-bold"><MapPin size={15} />Add to the course</span>
-          <div className="flex flex-wrap gap-1.5">
-            {poiTypesFor(discipline).map((t) => (
-              <Chip key={t} on={mode === t} onClick={() => setMode(mode === t ? 'draw' : t)}>
-                <span className="mr-1 inline-block h-2.5 w-2.5 rounded-full ring-1 ring-white/40" style={{ background: POI_COLOURS[t] }} />
-                {POI_LABELS[t]}
-              </Chip>
-            ))}
-          </div>
+          <div className="hidden flex-wrap gap-1.5 lg:flex">{pinChips}</div>
           {pois.length > 0 ? (
             <ul className="m-0 flex list-none flex-col p-0">
               {pois.map((p, i) => (
@@ -358,7 +365,7 @@ export default function RoutePlanner({
                   <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/40" style={{ background: POI_COLOURS[p.type] }} />
                   <span className="flex-1">{POI_LABELS[p.type]}</span>
                   <span className="text-muted">km {p.km}</span>
-                  <button type="button" className="cursor-pointer border-0 bg-transparent p-1 text-muted" aria-label={`Remove ${POI_LABELS[p.type]}`} onClick={() => setPois((l) => l.filter((_, j) => j !== i))}>
+                  <button type="button" className="cursor-pointer border-0 bg-transparent p-1 text-muted" aria-label={`Remove ${POI_LABELS[p.type]}`} onClick={() => change((c) => ({ ...c, pois: c.pois.filter((_, j) => j !== i) }))}>
                     <Trash2 size={14} />
                   </button>
                 </li>
@@ -371,6 +378,11 @@ export default function RoutePlanner({
         <Button variant="primary" block disabled={busy || path.length < 2} onClick={() => void save()}>
           Save course
         </Button>
+        {initial ? (
+          <Button variant="danger" block icon={<Trash2 size={15} />} disabled={busy} onClick={() => void deleteSaved()}>
+            Delete saved course
+          </Button>
+        ) : null}
         {notice ? <p className="m-0 text-[13px] text-brand-text">{notice}</p> : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
       </div>

@@ -16,7 +16,7 @@ import DrawView from '../components/draw/DrawView';
 import DrawSetup from '../components/draw/DrawSetup';
 import DayBoard from '../components/day/DayBoard';
 import { boxesFromPool } from '../lib/draw';
-import { myZone } from '../lib/place';
+import { myZone, myToday } from '../lib/place';
 
 // Pool and billiards: a player's rating and challenges, the rankings, tournaments and their draws.
 
@@ -301,7 +301,7 @@ export function PoolCreatePage() {
       <Field label="Name"><input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Friday night 8-ball" /></Field>
       <PlacePin label="Where (bar or club)" value={place} onChange={(p, near) => { setPlace(p); setArea(near ?? (p.lat == null ? p.location.slice(0, 80) : area || p.location.slice(0, 80))); }} />
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Date"><input className={fieldCls} type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+        <Field label="Date"><input className={fieldCls} type="date" value={date} min={myToday()} onChange={(e) => setDate(e.target.value)} /></Field>
         <Field label="Start"><input className={fieldCls} type="time" value={time} onChange={(e) => setTime(e.target.value)} /></Field>
       </div>
       <Field label="Game">
@@ -408,10 +408,10 @@ export function PoolEventPage() {
         </span>
         <span className="text-muted">{m.status === 'finished' || m.status === 'awaiting_confirmation' ? `${m.framesA}-${m.framesB}` : ''} {m.status !== 'scheduled' && m.status !== 'finished' ? `· ${STATUS[m.status] ?? m.status}` : ''}</span>
       </div>
-      {(v.organiser || m.mine) && m.a !== 'To be decided' && m.b !== 'To be decided' && ['scheduled', 'disputed', 'awaiting_confirmation'].includes(m.status) && !(m.status === 'awaiting_confirmation' && !v.organiser) ? (
+      {v.status !== 'cancelled' && (v.organiser || m.mine) && m.a !== 'To be decided' && m.b !== 'To be decided' && ['scheduled', 'disputed', 'awaiting_confirmation'].includes(m.status) && !(m.status === 'awaiting_confirmation' && !v.organiser) ? (
         <ReportFrames raceTo={s.raceTo} names={[m.a, m.b]} busy={busy} onSave={(a, b, over) => api.reportFrames(token, m.id, a, b, over).then(load)} />
       ) : null}
-      {v.organiser && m.status === 'finished' && m.a !== 'To be decided' && m.b !== 'To be decided' ? (
+      {v.status !== 'cancelled' && v.organiser && m.status === 'finished' && m.a !== 'To be decided' && m.b !== 'To be decided' ? (
         correcting === m.id ? (
           <>
             <ReportFrames
@@ -449,7 +449,13 @@ export function PoolEventPage() {
         back="/pool"
       />
       {error ? <ErrorNote>{error}</ErrorNote> : null}
-      <Card>
+      {v.status === 'cancelled' ? (
+        <Card className="flex flex-col gap-1 p-3.5">
+          <strong className="text-[16px] text-danger">This tournament was cancelled</strong>
+          <span className="text-[13px] text-muted">No more matches will be played.{v.myEntries.length && s.entryFee > 0 ? ' If you paid for an entry, ask the organiser for your refund.' : ''}</span>
+        </Card>
+      ) : null}
+      <Card className="p-3.5">
         <div className="flex flex-wrap gap-2">
           <Badge>{POOL_GAME_LABELS[s.game]}</Badge>
           <Badge>{s.play === 'doubles' ? 'Doubles' : 'Singles'}</Badge>
@@ -467,7 +473,7 @@ export function PoolEventPage() {
           {v.myEntries.length ? (
             <div className="flex items-center justify-between gap-2 text-[14px]">
               <span>You're entered{v.myEntries.some((e) => e.status === 'pending_payment') ? ' (payment pending)' : ''}.</span>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.cancelPoolEntry(token, v.myEntries[0]!.id))}>Withdraw</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (window.confirm('Withdraw your entry?')) void run(() => api.cancelPoolEntry(token, v.myEntries[0]!.id)); }}>Withdraw</Button>
             </div>
           ) : !v.checkoutOpen ? (
             <p className="text-[14px] text-muted">Paid entry opens soon.</p>
@@ -492,7 +498,7 @@ export function PoolEventPage() {
         </Section>
       ) : null}
 
-      {v.organiser ? (
+      {v.organiser && v.status !== 'cancelled' ? (
         <Section title="Organiser">
           <div className="flex flex-wrap gap-2">
             {s.entryFee > 0 && !v.checkoutOpen ? <Button size="sm" disabled={busy} onClick={() => void run(() => api.openPoolEntries(token, v.id))}>Open paid entries</Button> : null}
@@ -501,6 +507,19 @@ export function PoolEventPage() {
             ) : null}
             {s.format === 'groups_knockout' && v.status === 'live' && !v.matches.some((m) => m.stage === 'knockout') ? (
               <Button size="sm" disabled={busy} onClick={() => void run(() => api.startPoolKnockout(token, v.id))}>Start the knockout</Button>
+            ) : null}
+            {v.status !== 'finished' ? (
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm(`Cancel ${v.name}? Entrants are told and it cannot be undone.${s.entryFee > 0 ? ' Paid entries are not refunded automatically: refund them on WaitApp.' : ''}`)) return;
+                  void run(() => api.cancelPool(token, v.id));
+                }}
+              >
+                Cancel the tournament
+              </Button>
             ) : null}
           </div>
           {v.status === 'registration' && s.format !== 'round_robin' ? (

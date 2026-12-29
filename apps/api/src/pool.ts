@@ -39,6 +39,7 @@ import type { Check, Json, LifecycleEvent, Write } from './lifecycle.js';
 import { isMinor } from './guardians.js';
 import { refundStake, settleStake } from './stakes.js';
 import { sellerCall } from './sellers.js';
+import { notes } from './notes.js';
 
 // Competitive pool (phase 3). Tournaments are competitions with kind 'pool': individual entries (a doubles entry names
 // its partner), held 30 minutes while a paid entry is checked out on WaitApp (ref "pool:<entryId>"), then a draw by the
@@ -126,6 +127,9 @@ export async function loadPool(svc: SupabaseClient, id: string): Promise<PoolRow
 const requireOrganiser = (g: PoolRow, userId: string) => {
   if (g.organiser_id !== userId) throw new ActionError(403, 'Only the organiser can do that.');
 };
+function refuseCancelled(g: PoolRow) {
+  if (g.status === 'cancelled') throw new ActionError(409, 'This tournament was cancelled.');
+}
 const holding = (e: EntryRow, now: Date) => e.status === 'confirmed' || (e.status === 'pending_payment' && now.getTime() - new Date(e.created_at).getTime() < PENDING_HOLD_MS);
 
 async function entriesOf(svc: SupabaseClient, id: string): Promise<EntryRow[]> {
@@ -180,6 +184,7 @@ export async function updatePoolSettings(svc: SupabaseClient, userId: string, ra
   const input = updatePoolSettingsSchema.parse(raw);
   const g = await loadPool(svc, input.competitionId);
   requireOrganiser(g, userId);
+  refuseCancelled(g);
   const s = g.pool_settings;
   const drawn = (await matchesOf(svc, g.id)).length > 0;
   const n = input.settings;
@@ -197,6 +202,7 @@ export async function openPoolEntries(svc: SupabaseClient, userId: string, raw: 
   const { competitionId } = poolCompetitionIdSchema.parse(raw);
   const g = await loadPool(svc, competitionId);
   requireOrganiser(g, userId);
+  refuseCancelled(g);
   const s = g.pool_settings;
   if (s.entryFee <= 0) return { state: 'free', checkoutUrl: null };
   if (g.waitapp_event_id) return { state: 'open', checkoutUrl: g.waitapp_checkout_url };
@@ -320,9 +326,34 @@ export async function cancelPoolEntry(svc: SupabaseClient, userId: string, raw: 
     const g = await loadPool(svc, entry.competition_id);
     const organiser = g.organiser_id === userId;
     if (entry.user_id !== userId && !organiser) throw new ActionError(403, 'Only the player who entered or the organiser can cancel.');
-    if (g.status !== 'registration' && entry.status !== 'cancelled' && entry.status !== 'refunded') throw new ActionError(409, 'The draw is made. Ask the organiser.');
+    // A cancelled tournament has no draw left to protect.
+    if (g.status !== 'registration' && g.status !== 'cancelled' && entry.status !== 'cancelled' && entry.status !== 'refunded') throw new ActionError(409, 'The draw is made. Ask the organiser.');
     if (entry.paid_ref && !organiser && entry.status === 'confirmed') throw new ActionError(409, 'This entry is paid. Ask the organiser: refunds are handled on WaitApp under their policy.');
-    return { told: organiser ? { to: [entry.user_id], type: 'pool_entry_cancelled', payload: { competitionId: g.id, title: g.name, player: entry.player_name } } : null };
+    if (organiser) return { told: { to: [entry.user_id], type: 'pool_entry_cancelled', payload: { competitionId: g.id, title: g.name, player: entry.player_name } } };
+    return { told: entry.status === 'confirmed' && g.status !== 'cancelled' ? { to: [g.organiser_id], type: 'entry_pulled_out', payload: { competitionId: g.id, title: g.name, who: entry.player_name, kind: 'pool' } } : null };
+  });
+}
+
+/** The organiser calls the tournament off: unplayed matches close, played results stand, and entrants are told. */
+export async function cancelPool(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { competitionId } = poolCompetitionIdSchema.parse(raw);
+  return change(async () => {
+    const version = await versionOf(svc, 'competitions', competitionId);
+    const g = await loadPool(svc, competitionId);
+    requireOrganiser(g, userId);
+    if (g.status === 'cancelled') return { state: 'cancelled' };
+    if (g.status === 'finished') throw new ActionError(409, 'This tournament is already over.');
+    const open = (await matchesOf(svc, g.id)).filter((m) => ['scheduled', 'awaiting_confirmation', 'disputed'].includes(m.status));
+    const people = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed' || e.status === 'pending_payment').map((e) => e.user_id);
+    await commit(svc, {
+      checks: [{ table: 'competitions', id: g.id, version }],
+      event: { entity: 'competitions', entity_id: g.id, type: 'pool_cancel', actor_id: userId, data: notes(userId, [{ to: people, type: 'competition_cancelled', payload: { competitionId: g.id, name: g.name, kind: 'pool' } }]) },
+      writes: [
+        { op: 'update', table: 'competitions', where: { id: g.id }, set: { status: 'cancelled' }, expect: 1 },
+        ...open.map((m) => ({ op: 'update' as const, table: 'pool_matches', where: { id: m.id }, set: { status: 'cancelled' } })),
+      ],
+    });
+    return { state: 'cancelled' };
   });
 }
 
@@ -428,6 +459,7 @@ export async function setPoolSeeds(svc: SupabaseClient, userId: string, raw: unk
   const input = z.object({ competitionId: z.string().uuid(), order: z.array(z.string().uuid()).max(128) }).parse(raw);
   const g = await loadPool(svc, input.competitionId);
   requireOrganiser(g, userId);
+  refuseCancelled(g);
   if ((await matchesOf(svc, g.id)).length > 0) throw new ActionError(409, 'The draw is made: redo it from the draw screen.');
   const confirmed = (await entriesOf(svc, g.id)).filter((e) => e.status === 'confirmed').map((e) => e.id);
   const order = orderSeeds(confirmed, 'manual', { manual: input.order });

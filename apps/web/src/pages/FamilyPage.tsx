@@ -319,6 +319,8 @@ function ChildSheet({ child, token, onClose, onChanged }: { child: Child; token:
           >
             Add another parent or guardian
           </Button>
+          {/* A child with their own login has no block above to show the link in. */}
+          {child.ownLogin && made ? <div className="mt-3"><CopyLink url={made.url} label={made.label} /></div> : null}
         </Section>
 
         <div className="border-t border-line pt-4">

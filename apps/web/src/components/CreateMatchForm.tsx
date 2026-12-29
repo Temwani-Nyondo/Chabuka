@@ -1,3 +1,4 @@
+import { myToday } from '../lib/place';
 import { useEffect, useState } from 'react';
 import CrowdField from './CrowdField';
 import type { Crowd } from '@chabuka/shared';
@@ -232,6 +233,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
         <input
           className="input"
           type="datetime-local"
+          min={`${myToday()}T00:00`}
           value={startsAt}
           onChange={(e) => setStartsAt(e.target.value)}
         />

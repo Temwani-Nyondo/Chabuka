@@ -88,9 +88,12 @@ export async function startGuestBooking(svc: SupabaseClient, raw: unknown, addre
       groupId?: string | null;
       made?: { id: string }[];
       failed?: string[];
+      taken?: string[];
     };
-    const result = { groupId: sent.groupId ?? null, ids: (sent.made ?? []).map((m) => m.id), failed: sent.failed ?? [] };
-    await svc.from('guest_bookings').update({ status: 'sent', user_id: userId, result }).eq('id', id);
+    const result = { groupId: sent.groupId ?? null, ids: (sent.made ?? []).map((m) => m.id), failed: [...(sent.taken ?? []), ...(sent.failed ?? [])].sort() };
+    const save = () => svc.from('guest_bookings').update({ status: 'sent', user_id: userId, result }).eq('id', id);
+    // The venue already has the booking: without this the guest's link could not show it.
+    if ((await save()).error && (await save()).error) console.error('guest booking made but its link was not saved', id);
   } catch (err) {
     await svc.from('guest_bookings').delete().eq('id', id);
     throw err;
@@ -104,12 +107,15 @@ export async function startGuestBooking(svc: SupabaseClient, raw: unknown, addre
     to: email,
     subject: `Your booking ${booked ? '' : 'request '}at ${view.venueName}`,
     heading: pay ? 'Held for you. Pay to keep it' : booked ? 'Booked' : 'Sent to the venue',
-    paragraphs: [pay ? 'Pay on WaitApp to keep your time.' : booked ? 'It is yours.' : `${view.venueName} will answer. We will email you when they do.`],
+    paragraphs: [
+      pay ? 'Pay on WaitApp to keep your time.' : booked ? 'It is yours.' : `${view.venueName} will answer. We will email you when they do.`,
+      ...(view.failed.length ? [`Not free, so not booked: ${view.failed.map(longDay).join(', ')}.`] : []),
+    ],
     details: [
       ['Venue', view.venueName],
       ['Space', view.spaceName],
       ['When', `${longDay(view.date)}, ${view.startTime}`],
-      ...(input.weeks > 1 ? ([['Every week', `${input.weeks} weeks`]] as [string, string][]) : []),
+      ...(input.weeks > 1 ? ([['Every week', view.failed.length ? `${input.weeks - view.failed.length} of ${input.weeks} weeks` : `${input.weeks} weeks`]] as [string, string][]) : []),
     ],
     button: pay ? { label: 'Pay now', url: pay.checkoutUrl! } : { label: 'View my booking', url: guestLink(id) },
     codes: view.bookings.filter((b) => b.status === 'confirmed' && !b.checkoutUrl && b.code).map((b) => b.code!),
@@ -128,8 +134,11 @@ async function accountFor(svc: SupabaseClient, email: string, name: string, deps
       deps.createUser ??
       (async (address: string) => {
         const { data, error } = await svc.auth.admin.createUser({ email: address, email_confirm: true });
-        if (error || !data.user) throw new ActionError(500, 'Could not save your booking.');
-        return data.user.id;
+        if (!error && data.user) return data.user.id;
+        // The same request sent twice at once: the other one has just made the account.
+        const again = (await svc.rpc('user_id_by_email', { p_email: address })).data as string | null;
+        if (!again) throw new ActionError(500, 'Could not save your booking.');
+        return again;
       });
     userId = await make(email);
   }
@@ -137,7 +146,8 @@ async function accountFor(svc: SupabaseClient, email: string, name: string, deps
   // An existing person keeps their own name.
   if (!profile) {
     const { error } = await svc.from('profiles').insert({ id: userId, name });
-    if (error) throw new ActionError(500, 'Could not save your booking.');
+    // 23505: the other of two identical requests got there first.
+    if (error && (error as { code?: string }).code !== '23505') throw new ActionError(500, 'Could not save your booking.');
   }
   return userId;
 }

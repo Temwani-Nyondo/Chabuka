@@ -1,12 +1,11 @@
 import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Building, Link2, Plus } from 'lucide-react';
+import { Building, Link2, Plus, Trash2 } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import GooglePlacePicker from '../components/GooglePlacePicker';
 import type { GooglePlacePick } from '../components/GooglePlacePicker';
-import { googleMapsKey } from '../lib/googleMaps';
 import { createVenueAction, runAction } from '../lib/api';
 import { fetchMyVenues } from '../lib/venueBooking';
 import { findVenues } from '../lib/venues';
@@ -16,11 +15,21 @@ import { sportLabel } from '../components/GameCard';
 import type { MyVenue } from '../lib/venueBooking';
 import { Badge, Button, Card, Chip, EmptyState, ErrorNote, ListRow, PageHeader, Sheet, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
+import { slotLength } from '../components/venue/SlotTypesEditor';
 
 import { DAY_LABELS } from '@chabuka/shared';
 import type { DayKey } from '@chabuka/shared';
 
 const DAYS: DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const SLOT_MINUTES = [30, 45, 60, 90, 120, 180, 240];
+
+/** A pitch, court or hall as it is first described: its name, how long one booking lasts and what that costs. */
+interface NewSpace {
+  name: string;
+  minutes: number;
+  price: string;
+}
+const newSpace = (): NewSpace => ({ name: '', minutes: 60, price: '' });
 
 // My venues: every venue you own or help run. Each opens its manage screen (calendar, requests, today, setup, numbers).
 export default function VenueDashboardPage() {
@@ -36,6 +45,7 @@ export default function VenueDashboardPage() {
     if (!token) return;
     try {
       setVenues(await fetchMyVenues(token));
+      setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load your venues.');
     }
@@ -126,6 +136,9 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
   const [closes, setCloses] = useState('');
   const [days, setDays] = useState<DayKey[]>([...DAYS]);
   const [busy, setBusy] = useState(false);
+  const [spaces, setSpaces] = useState<NewSpace[]>(() => [newSpace()]);
+  const setSpace = (at: number, patch: Partial<NewSpace>) => setSpaces((cur) => cur.map((s, i) => (i === at ? { ...s, ...patch } : s)));
+  const badPrice = spaces.some((s) => s.price.trim() !== '' && !(Number(s.price) >= 0));
 
   // Already listed? Claim it, or get a manager link from whoever runs it, instead of making a second page.
   const me = useAuth().session?.user.id ?? '';
@@ -169,14 +182,32 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
       if (made.venue?.id) {
         hoursSaved = await runAction('set_hours', { venueId: made.venue.id, hours }, token).then(() => true, () => false);
       }
+      const unsaved: string[] = [];
+      for (const s of spaces.filter((x) => x.name.trim())) {
+        if (!made.venue?.id) break;
+        const price = s.price.trim() ? Number(s.price) : null;
+        // By the hour needs nothing extra. Any other length is a slot type, which Setup can change later.
+        const slot = s.minutes === 60 ? null : { id: crypto.randomUUID().slice(0, 8), name: slotLength(s.minutes), minutes: s.minutes, price, days, from: opens, to: '24:00', everyMin: 0 };
+        await runAction(
+          'upsert_space',
+          { venueId: made.venue.id, name: s.name.trim(), ...(slot ? { sessions: [slot] } : { hourlyPrice: price }) },
+          token,
+        ).catch(() => unsaved.push(s.name.trim()));
+      }
       setName('');
       setArea('');
       setFacilities('');
       setContact('');
+      const added = spaces.some((s) => s.name.trim());
+      setSpaces([newSpace()]);
       onDone(
-        hoursSaved
-          ? 'Venue sent for approval. Open it to add your spaces while you wait.'
-          : 'Venue sent for approval, but the opening hours did not save. Open it and set them before adding spaces.',
+        !hoursSaved
+          ? 'Venue sent for approval, but the opening hours did not save. Open it and set them first.'
+          : unsaved.length
+            ? `Venue sent for approval, but ${unsaved.join(', ')} did not save. Open it and add under Setup.`
+            : added
+              ? 'Venue sent for approval. While you wait, open its Calendar to put in the bookings you already have.'
+              : 'Venue sent for approval. Open it to add your spaces while you wait.',
       );
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Could not list the venue.');
@@ -208,13 +239,11 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
         <div className="flex flex-col gap-1.5 text-[13px] font-semibold">
           Location: search or drop a pin
           <GooglePlacePicker onPick={onPlacePick} />
-          {area ? <span className="font-normal text-muted">Picked: {area}</span> : null}
         </div>
-        {!googleMapsKey() ? (
-          <Field label="Area">
-            <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} maxLength={80} />
-          </Field>
-        ) : null}
+        {/* Always there: a map that will not load must not stop a venue being listed. */}
+        <Field label="Area">
+          <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} maxLength={80} />
+        </Field>
         <div className="flex flex-col gap-2 text-[13px] font-semibold">
           Opening hours
           <div className="flex items-center gap-2">
@@ -234,6 +263,27 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
           </span>
         </div>
         <SportChips sports={sportList} value={sports} onChange={setSports} />
+        <div className="flex flex-col gap-2 text-[13px] font-semibold">
+          What can be booked
+          <span className="font-normal text-muted">Each pitch, court or hall, how long one booking lasts and the price for that long. You can leave this and do it later.</span>
+          {spaces.map((s, i) => (
+            <div key={i} className="flex flex-col gap-2 rounded-xl border border-line p-3">
+              <div className="flex items-center gap-2">
+                <input className={`${fieldCls} flex-1`} value={s.name} onChange={(e) => setSpace(i, { name: e.target.value })} maxLength={60} placeholder="Pitch 1" aria-label={`Name of space ${i + 1}`} />
+                {spaces.length > 1 ? (
+                  <Button size="sm" aria-label={`Remove space ${i + 1}`} onClick={() => setSpaces((cur) => cur.filter((_, at) => at !== i))}><Trash2 size={15} /></Button>
+                ) : null}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <select className={fieldCls} value={s.minutes} onChange={(e) => setSpace(i, { minutes: Number(e.target.value) })} aria-label={`How long one booking of space ${i + 1} lasts`}>
+                  {SLOT_MINUTES.map((m) => <option key={m} value={m}>{slotLength(m)}</option>)}
+                </select>
+                <input className={fieldCls} type="number" min={0} inputMode="decimal" value={s.price} onChange={(e) => setSpace(i, { price: e.target.value })} placeholder="Price" aria-label={`Price of one booking of space ${i + 1}`} />
+              </div>
+            </div>
+          ))}
+          {spaces.length < 8 ? <Button size="sm" icon={<Plus size={15} />} onClick={() => setSpaces((cur) => [...cur, newSpace()])}>Add another</Button> : null}
+        </div>
         <Field label="Facilities" hint="e.g. floodlights, changing rooms, parking">
           <input className={fieldCls} value={facilities} onChange={(e) => setFacilities(e.target.value)} />
         </Field>
@@ -241,7 +291,7 @@ function AddVenueSheet({ open, token, onClose, onDone, onError }: { open: boolea
           <input className={fieldCls} value={contact} onChange={(e) => setContact(e.target.value)} maxLength={120} />
         </Field>
         <p className="m-0 text-[13px] text-muted">Want players to pay online when they book? Once your venue is approved, you can turn it on in one step from its Setup.</p>
-        <Button type="submit" variant="primary" block disabled={busy || !name.trim() || !area.trim() || !sports.length || !opens || !closes || badHours || days.length === 0}>
+        <Button type="submit" variant="primary" block disabled={busy || !name.trim() || !area.trim() || !sports.length || !opens || !closes || badHours || badPrice || days.length === 0}>
           {busy ? 'Sending…' : 'Send for approval'}
         </Button>
       </form>

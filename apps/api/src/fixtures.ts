@@ -53,7 +53,8 @@ function eventOver(c: Competition, all: Fixture[], mine: Fixture): boolean {
   if (c.league_id) return false;
   const rows = all.map((x) => (x.id === mine.id ? mine : x));
   const knockout = rows.filter((x) => x.stage === 'knockout');
-  if (knockout.length) return knockout.some((x) => decidesEvent(x) && x.status === 'finished' && !!knockoutWinner(x));
+  // A third-place match still to be played keeps the event running.
+  if (knockout.length) return knockout.some((x) => decidesEvent(x) && x.status === 'finished' && !!knockoutWinner(x)) && knockout.every((x) => x.bracket !== 'third' || over(x));
   return c.format !== 'groups_knockout' && rows.every(over);
 }
 
@@ -83,6 +84,29 @@ const statusWrite = (c: Competition, isOver: boolean): Write[] => {
 };
 
 export const FROM_BOARD_NOTE = 'From the scoreboard, not confirmed';
+
+/**
+ * A group score changed after the knockout was drawn. If it changes who qualified, the right teams take the same places
+ * (dates and venues stay), as long as the knockout has not started.
+ */
+async function requalify(svc: SupabaseClient, c: Competition, all: (Fixture & { version?: number | null })[], after: Fixture): Promise<{ checks: Check[]; writes: Write[] }> {
+  const seeds = await comps.groupSeeder(svc, c);
+  const was = seeds(all);
+  const now = seeds(all.map((x) => (x.id === after.id ? after : x)));
+  const moved = new Map(was.flatMap((team, i): [string, string][] => (now[i] && now[i] !== team ? [[team, now[i]!]] : [])));
+  if (moved.size === 0) return { checks: [], writes: [] };
+  const knockout = all.filter((x) => x.stage === 'knockout');
+  const affected = knockout.filter((x) => moved.has(x.home_team_id ?? '') || moved.has(x.away_team_id ?? ''));
+  const { data: boards } = await svc.from('scoreboards').select('id').in('fixture_id', affected.map((x) => x.id));
+  if (knockout.some((x) => x.status === 'finished' || x.status === 'disputed' || x.reported_side) || ((boards ?? []) as unknown[]).length > 0) {
+    throw new ActionError(409, 'This score changes who qualified, and the knockout has already started. Withdraw the knockout results first.');
+  }
+  const swap = (team: string | null | undefined) => (team ? (moved.get(team) ?? team) : null);
+  return {
+    checks: affected.map((x): Check => ({ table: 'fixtures', id: x.id, version: x.version })),
+    writes: affected.map((x): Write => ({ op: 'update', table: 'fixtures', where: { id: x.id }, set: { home_team_id: swap(x.home_team_id), away_team_id: swap(x.away_team_id) }, expect: 1 })),
+  };
+}
 
 /** The one way a tournament or league match gets a result. */
 export async function recordFixture(svc: SupabaseClient, actor: string | null, fixtureId: string, r: FixtureResult) {
@@ -120,6 +144,7 @@ export async function recordFixture(svc: SupabaseClient, actor: string | null, f
     const set: Json = { status: 'finished', home_score: r.home, away_score: r.away, winner_team_id: level ? winner : null, result_kind: kind, result_note: r.note ?? null };
     const after: Fixture = { ...f, ...(set as Partial<Fixture>) };
     const places = f.stage === 'knockout' ? await moveTeams(svc, f, all, had ? knockoutWinner(f) : null, winner) : NO_PLACES;
+    const redraw = f.stage === 'group' && all.some((x) => x.stage === 'knockout') ? await requalify(svc, e.c, all, after) : { checks: [], writes: [] };
     const isOver = eventOver(e.c, all, after);
     const close: BoardChange | null = !board
       ? null
@@ -133,8 +158,8 @@ export async function recordFixture(svc: SupabaseClient, actor: string | null, f
       set,
       board: close,
       boardVersion: r.boardVersion,
-      checks: [eventCheck(e), ...places.checks, ...(r.checks ?? [])],
-      writes: [...places.writes, ...statusWrite(e.c, isOver), ...(r.writes ?? [])],
+      checks: [eventCheck(e), ...places.checks, ...redraw.checks, ...(r.checks ?? [])],
+      writes: [...places.writes, ...redraw.writes, ...statusWrite(e.c, isOver), ...(r.writes ?? [])],
       data: {
         home: r.home,
         away: r.away,
@@ -143,6 +168,8 @@ export async function recordFixture(svc: SupabaseClient, actor: string | null, f
         ...(had ? { oldHome: f.home_score, oldAway: f.away_score } : {}),
         next: places.matches,
         ...(isOver && e.c.status === 'live' ? { over: true } : {}),
+        // A correction after the event ended can hand the title to the other side.
+        ...(isOver && had && e.c.status === 'finished' && f.stage === 'knockout' && decidesEvent(f) && knockoutWinner(f) !== winner ? { over: true } : {}),
       },
       result: { over: isOver },
     };

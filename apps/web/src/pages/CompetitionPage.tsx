@@ -1026,6 +1026,11 @@ function Manage({
               ) : null}
               {confirmDraw ? (
                 <div className="flex flex-wrap gap-2">
+                  {view.entries.some((e) => e.status === 'pending') ? (
+                    <p className="m-0 w-full text-[13px] text-muted" role="status">
+                      {view.entries.filter((e) => e.status === 'pending').length} still waiting for approval. Making the draw declines them and tells their captains.
+                    </p>
+                  ) : null}
                   <Button
                     variant="primary"
                     disabled={busy}

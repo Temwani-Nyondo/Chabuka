@@ -136,7 +136,7 @@ export default function DrawSetup({
 
       <div className="flex flex-wrap gap-2">
         <Button size="sm" icon={<Eye size={15} />} disabled={busy || entrants < 2} onClick={() => void refresh()}>
-          {preview ? 'Refresh the preview' : 'Preview the draw'}
+          {busy ? 'Working...' : preview ? 'Refresh the preview' : 'Preview the draw'}
         </Button>
         {preview && value.seedingMethod === 'random' ? (
           <Button size="sm" variant="ghost" icon={<Shuffle size={15} />} disabled={busy} onClick={() => void refresh()}>

@@ -32,6 +32,7 @@ import type { Level } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { downloadMatchIcs, reportScoreAction, updateMatchAction } from '../lib/api';
 import { fetchMatchDetail } from '../lib/matches';
+import { supabase } from '../lib/supabase';
 import type { MatchDetail } from '../lib/matches';
 import { checkoutLink, priceLabel, ticketLookupUrl } from '../lib/waitapp';
 import { useMatchActions } from '../lib/useMatchActions';
@@ -132,6 +133,20 @@ export default function GamePage() {
   }, [params, setParams, detail]);
 
   const { busyId, actionError, onJoin, onWithdraw, celebration, dismissCelebration } = useMatchActions(reload);
+
+  // A captain of either side of a team match can call it off, whoever arranged it.
+  const [leadsSide, setLeadsSide] = useState(false);
+  const homeTeam = detail?.sides?.home.teamId;
+  const awayTeam = detail?.sides?.away.teamId;
+  useEffect(() => {
+    if (!supabase || !user || !homeTeam || !awayTeam) return;
+    void supabase
+      .from('team_members')
+      .select('role')
+      .in('team_id', [homeTeam, awayTeam])
+      .eq('user_id', user.id)
+      .then(({ data }) => setLeadsSide(((data ?? []) as { role: string }[]).some((r) => r.role === 'owner' || r.role === 'captain')));
+  }, [user, homeTeam, awayTeam]);
 
   const run = async (fn: (t: string) => Promise<unknown>) => {
     if (!token) {
@@ -380,9 +395,9 @@ export default function GamePage() {
                 {dayLabel(match.starts_at, match.time_zone)}, {timeLabel(match.starts_at, match.time_zone)}
               </strong>
               <br />
-              <span className="text-[13px] text-muted">Add it to your calendar</span>
+              {cancelled ? null : <span className="text-[13px] text-muted">Add it to your calendar</span>}
             </span>
-            <div className="flex gap-1.5">
+            <div className={cx('gap-1.5', cancelled ? 'hidden' : 'flex')}>
               <Button
                 size="sm"
                 icon={<CalendarPlus size={15} />}
@@ -495,6 +510,14 @@ export default function GamePage() {
           </Section>
         ) : null}
 
+        {!isOrganiser && leadsSide && !cancelled && !over && !started ? (
+          <Section title="Captain">
+            <Card className="overflow-hidden">
+              <ToolRow icon={<Ban size={18} />} title="Call off this game" sub="Both squads are told" onClick={() => setSheet('cancel')} danger />
+            </Card>
+          </Section>
+        ) : null}
+
         {/* Host tools */}
         {isOrganiser && !cancelled ? (
           <Section title="Host tools">
@@ -572,7 +595,7 @@ export default function GamePage() {
               <span className="text-[13px] text-muted">Tickets not on sale yet</span>
             )
           ) : null}
-          {actions.includes('join') && !ticketing ? (
+          {actions.includes('join') && !ticketing && !started ? (
             <Button variant="primary" size="lg" disabled={busyId === match.id} onClick={() => onJoin(match.id, joinedCount, match.title)}>
               {busyId === match.id ? 'Joining…' : `Join ${noun}`}
             </Button>

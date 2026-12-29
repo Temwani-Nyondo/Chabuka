@@ -125,12 +125,12 @@ export interface LineState {
   otherDistances: { id: string; name: string; gunStartedAt: string | null }[];
   finished: number;
   starters: number;
-  marks: { id: string; bib: number | null; position: number | null; runner: string | null; wrongDistance: boolean; time: string | null; recordedAt: string }[];
+  marks: { id: string; bib: number | null; position: number | null; runner: string | null; wrongDistance: boolean; repeated?: boolean; time: string | null; recordedAt: string }[];
 }
 
 export interface MyRace {
   entryId: string;
-  race: { id: string; name: string; starts_on: string; area: string | null; banner_url: string | null } | null;
+  race: { id: string; name: string; starts_on: string; area: string | null; banner_url: string | null; status?: string } | null;
   distance: { id: string; name: string; km: number; startsAt: string } | null;
   runner: string;
   bib: number | null;

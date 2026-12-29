@@ -131,6 +131,7 @@ interface PublicEventLite {
   event: { id: string; name: string; status: string; startsOn: string | null; area: string | null; location: string | null; venue: string | null; bannerUrl: string | null; sport: string | null };
   host: { name: string | null; logoUrl: string | null };
   cause: { name: string | null } | null;
+  distances?: { name: string; km: number }[];
   tickets: { tiers: { name: string; price: number }[]; currency: string | null } | null;
   teams: { id: string; name: string }[];
   fixtures: { id: string; homeTeamId: string | null; awayTeamId: string | null; homeScore: number | null; awayScore: number | null; status: string; startsAt: string | null }[];
@@ -161,7 +162,7 @@ export function PosterPage() {
         <p className="m-0 text-[18px]">{tickets.tiers.map((t) => `${t.name}: ${t.price > 0 ? money(t.price, tickets.currency) : 'Free'}`).join('  ·  ')}</p>
       ) : null}
       {qr ? <img src={qr} alt="QR code for the event page" className="mt-4 h-64 w-64" /> : null}
-      <p className="m-0 text-[16px]">Scan for fixtures, live scores and tickets</p>
+      <p className="m-0 text-[16px]">{data.distances?.length ? 'Scan for distances, start times and entry' : 'Scan for fixtures, live scores and tickets'}</p>
       <p className="m-0 text-[14px]">{url.replace(/^https?:\/\//, '')}</p>
       <p className="mt-auto text-[12px]">Chabuka</p>
     </div>
@@ -198,7 +199,15 @@ export function EmbedPage() {
           </li>
         ))}
       </ul>
-      <a href={`/e/${data.event.id}`} target="_blank" rel="noreferrer" className="text-[12px] text-muted">Full fixtures and results on Chabuka</a>
+      {data.distances?.length ? (
+        <>
+          {data.event.startsOn ? <span className="text-muted">{day(data.event.startsOn)}</span> : null}
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {data.distances.map((d) => <li key={d.name} className="flex justify-between gap-2"><span>{d.name}</span><span className="text-muted">{d.km} km</span></li>)}
+          </ul>
+        </>
+      ) : null}
+      <a href={`/e/${data.event.id}`} target="_blank" rel="noreferrer" className="text-[12px] text-muted">{data.distances?.length ? 'Course and entry on Chabuka' : 'Full fixtures and results on Chabuka'}</a>
     </div>
   );
 }

@@ -453,6 +453,18 @@ code {
   color: var(--muted);
 }
 
+/* What people type can be one long word: it wraps inside its box instead of widening the page. */
+body {
+  overflow-wrap: break-word;
+}
+h1,
+h2,
+h3,
+p,
+strong {
+  overflow-wrap: anywhere;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);

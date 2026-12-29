@@ -10,7 +10,7 @@ import type { CourseView } from '../lib/golf';
 import { CourseCardForm } from '../components/golf/CourseEditor';
 import { Button, Card, ErrorNote, Section, Segmented, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
-import { myCurrency, myZone } from '../lib/place';
+import { myCurrency, myZone, myToday } from '../lib/place';
 
 // Organise a golf day: the course (one on Chabuka, or enter the card for one that isn't), the format, the start and
 // the entry fee. Players enter with their handicap index; the organiser groups them into flights later.
@@ -151,7 +151,7 @@ export default function GolfDayCreatePage() {
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Date">
-              <input className={fieldCls} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+              <input className={fieldCls} type="date" value={date} min={myToday()} onChange={(e) => setDate(e.target.value)} />
             </Field>
             <Field label={startType === 'shotgun' ? 'Shotgun start' : 'First tee time'}>
               <input className={fieldCls} type="time" value={time} onChange={(e) => setTime(e.target.value)} />

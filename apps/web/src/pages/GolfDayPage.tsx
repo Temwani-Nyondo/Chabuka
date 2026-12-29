@@ -6,6 +6,7 @@ import { SIDE_CONTEST_LABELS } from '@chabuka/shared';
 import type { SideContest } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { fetchGolfDay, fetchGolfEntries, golfPost } from '../lib/golf';
+import { runAction } from '../lib/api';
 import type { GolfDayView } from '../lib/golf';
 import PublishToCircle from '../components/PublishToCircle';
 import { Badge, Button, Card, EmptyState, ErrorNote, PageHeader, Section, Segmented, Skeleton } from '../components/ui';
@@ -68,11 +69,12 @@ export default function GolfDayPage() {
 
   if (!view) return <div className="mx-auto max-w-3xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <Skeleton className="h-60" />}</div>;
   const s = view.settings;
+  const cancelled = view.golfDay.status === 'cancelled';
   const tabs: { value: Tab; label: string }[] = [
     { value: 'overview', label: 'Overview' },
     { value: 'field', label: `Field · ${view.entered}` },
     { value: 'leaderboard', label: 'Leaderboard' },
-    ...(view.scorerFlights.length && !view.published ? [{ value: 'card' as Tab, label: 'Scorecard' }] : []),
+    ...(view.scorerFlights.length && !view.published && !cancelled ? [{ value: 'card' as Tab, label: 'Scorecard' }] : []),
     ...(view.isOrganiser ? [{ value: 'manage' as Tab, label: 'Manage' }] : []),
   ];
 
@@ -84,12 +86,18 @@ export default function GolfDayPage() {
         sub={
           <span className="inline-flex flex-wrap items-center gap-2">
             <Badge tone="brand">Golf day</Badge>
-            {view.published ? <Badge tone="muted">Results in</Badge> : live ? <Badge tone="hl">Live</Badge> : null}
+            {cancelled ? <Badge tone="hl">Cancelled</Badge> : view.published ? <Badge tone="muted">Results in</Badge> : live ? <Badge tone="hl">Live</Badge> : null}
             <span className="text-[13px] text-muted">{when(s.firstTeeAt)}</span>
           </span>
         }
       />
       <Segmented label="Golf day" value={tab} onChange={setTab} options={tabs} />
+      {cancelled ? (
+        <Card className="flex flex-col gap-1 p-3.5">
+          <strong className="text-[16px] text-danger">This golf day was cancelled</strong>
+          <span className="text-[13px] text-muted">It will not be played.{view.mine.length && s.entryFee > 0 ? ' If you paid for an entry, ask the organiser for your refund.' : ''}</span>
+        </Card>
+      ) : null}
       {notice ? <p className="m-0 text-[14px] text-muted">{notice}</p> : null}
       {error ? <ErrorNote>{error}</ErrorNote> : null}
       {tab === 'overview' ? <Overview view={view} token={token} defaultName={profile?.name ?? ''} act={act} /> : null}
@@ -130,7 +138,7 @@ function Overview({ view, token, defaultName, act }: { view: GolfDayView; token:
         {view.golfDay.description ? <p className="m-0 whitespace-pre-line">{view.golfDay.description}</p> : null}
       </Card>
 
-      {view.mine.length ? (
+      {view.mine.length && view.golfDay.status !== 'cancelled' ? (
         <Section title="Your entry">
           <Card className="flex flex-col gap-2 p-4">
             {view.mine.map((m) => {
@@ -143,8 +151,8 @@ function Overview({ view, token, defaultName, act }: { view: GolfDayView; token:
                       {m.status === 'pending_payment' ? 'Waiting for payment on WaitApp' : flight ? `${flight.label}, ${s.startType === 'shotgun' ? `starting on hole ${flight.startHole}` : `tees off ${when(flight.teeTime)}`}` : 'Flights not out yet'}
                     </span>
                   </span>
-                  {m.status !== 'refunded' && open ? (
-                    <Button size="sm" variant="ghost" onClick={() => void act(() => golfPost(token, '/cancel-entry', { entryId: m.entryId }), 'Entry cancelled.')}>Cancel</Button>
+                  {m.status !== 'refunded' && !view.published ? (
+                    <Button size="sm" variant="ghost" onClick={() => { if (window.confirm(`Pull ${m.name} out of ${view.golfDay.name}?`)) void act(() => golfPost(token, '/cancel-entry', { entryId: m.entryId }), 'Entry cancelled.'); }}>Pull out</Button>
                   ) : null}
                 </div>
               );
@@ -351,18 +359,21 @@ function Manage({ view, token, act, reload }: { view: GolfDayView; token: string
   const s = view.settings;
   return (
     <div className="flex flex-col gap-4">
-      {s.entryFee > 0 && !view.golfDay.waitapp_checkout_url ? (
+      {view.golfDay.status === 'cancelled' ? <p className="m-0 text-[14px] text-muted">This golf day was cancelled. The entries are kept below.</p> : null}
+      {view.golfDay.status !== 'cancelled' && s.entryFee > 0 && !view.golfDay.waitapp_checkout_url ? (
         <Card className="flex flex-col gap-2 p-4">
           <p className="m-0 text-[14px]">Paid entry runs through WaitApp tickets. Put the golf day on sale so players can pay.</p>
           <Button variant="primary" onClick={() => void act(() => golfPost(token, '/open-entries', { competitionId: gid }), 'Entries are on sale on WaitApp.')}>Open paid entries</Button>
         </Card>
       ) : null}
+      {view.golfDay.status === 'cancelled' ? null : (
       <Section title="Flights">
         <Card className="flex flex-col gap-2 p-4">
           <p className="m-0 text-[14px] text-muted">Group the confirmed players into flights of three or four by handicap{s.startType === 'shotgun' ? ', each starting on its own hole' : ', each with a tee time'}. Players are told their group and time.</p>
           <Button onClick={() => void act(() => golfPost(token, '/flights', { competitionId: gid, mode: 'auto' }), 'Flights are out.')}>{view.flights.length ? 'Rebuild flights' : 'Make flights'}</Button>
         </Card>
       </Section>
+      )}
       <Section title="Entries" count={entries?.length ?? 0}>
         <Card>
           {(entries ?? []).map((e) => (
@@ -374,7 +385,7 @@ function Manage({ view, token, act, reload }: { view: GolfDayView; token: string
           ))}
         </Card>
       </Section>
-      {s.sideContests.length ? (
+      {s.sideContests.length && view.golfDay.status !== 'cancelled' ? (
         <Section title="Side contests">
           <Card className="flex flex-col gap-3 p-4">
             {s.sideContests.map((c) => (
@@ -395,7 +406,23 @@ function Manage({ view, token, act, reload }: { view: GolfDayView; token: string
       <Section title="Circle">
         <PublishToCircle competitionId={gid} circleId={view.golfDay.circle_id} token={token} onChanged={() => void reload()} />
       </Section>
-      {!view.published ? (
+      {!view.published && view.golfDay.status !== 'cancelled' && view.golfDay.status !== 'finished' ? (
+        <Section title="Cancel the golf day">
+          <Card className="flex flex-col gap-2 p-4">
+            <p className="m-0 text-[14px] text-muted">Entries close and everyone entered is told in Chabuka. This cannot be undone.</p>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (!window.confirm(`Cancel ${view.golfDay.name}?${s.entryFee > 0 ? ' Paid entries are not refunded automatically: refund them on WaitApp.' : ''}`)) return;
+                void act(() => runAction('cancel_competition', { competitionId: gid }, token), 'The golf day is cancelled.');
+              }}
+            >
+              Cancel the golf day
+            </Button>
+          </Card>
+        </Section>
+      ) : null}
+      {!view.published && view.golfDay.status !== 'cancelled' ? (
         <Section title="Results">
           <Card className="flex flex-col gap-2 p-4">
             <p className="m-0 text-[14px] text-muted">Publishing locks every card, tells the players and posts to the circle. Correct any card first from the Scorecard tab.</p>

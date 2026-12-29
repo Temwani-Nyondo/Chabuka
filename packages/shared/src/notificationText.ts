@@ -128,6 +128,16 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       };
     case 'race_entry_refunded':
       return { title: 'Your race entry was refunded', body: [text(p.title), text(p.runner)].filter(Boolean).join(' - '), href: text(p.competitionId) ? `/races/${text(p.competitionId)}` : '/competitions' };
+    case 'entry_pulled_out': {
+      const at = text(p.kind) === 'golf' ? 'golf' : text(p.kind) === 'pool' ? 'pool' : 'races';
+      return {
+        title: `${text(p.who) || 'Someone'} pulled out`,
+        body: text(p.title),
+        href: text(p.competitionId) ? `/${at}/${text(p.competitionId)}` : '/competitions',
+      };
+    }
+    case 'race_date_changed':
+      return { title: `${text(p.title)} has a new date`, body: `Now on ${text(p.date)}. Check your start time.`, href: text(p.competitionId) ? `/races/${text(p.competitionId)}` : '/competitions' };
     case 'race_entry_cancelled':
       return { title: 'The organiser cancelled a race entry', body: [text(p.title), text(p.runner)].filter(Boolean).join(' - '), href: text(p.competitionId) ? `/races/${text(p.competitionId)}` : '/competitions' };
     case 'race_entry_moved':
@@ -322,6 +332,12 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
         body: `${text(p.title)}: their taps arrived after the result and would make it ${text(p.home)}-${text(p.away)}. The result has not changed.`,
         href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : null,
       };
+    case 'host_left':
+      return {
+        title: 'The host is no longer playing',
+        body: text(p.title),
+        href: text(p.matchId) ? `/games/${encodeURIComponent(text(p.matchId))}` : '/explore',
+      };
     case 'player_left':
       return {
         title: text(p.playerName) ? `${text(p.playerName)} dropped out` : 'A player dropped out',
@@ -468,7 +484,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
     case 'knockout_drawn':
       return { title: `${text(p.name)}: the knockout is drawn`, body: '', href: `/competitions/${text(p.competitionId)}?tab=table` };
     case 'competition_cancelled':
-      return { title: `${text(p.name)} was cancelled`, body: '', href: `/competitions/${text(p.competitionId)}` };
+      return { title: `${text(p.name)} was cancelled`, body: '', href: `/${text(p.kind) === 'pool' ? 'pool' : 'competitions'}/${text(p.competitionId)}` };
     case 'competition_won':
       return { title: `Champions of ${text(p.name)}`, body: 'Your team won it.', href: `/competitions/${text(p.competitionId)}?tab=table` };
     case 'fixture_scheduled':
@@ -584,7 +600,7 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: `${text(p.winner)} won`, body: text(p.title), href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
     case 'season_registration':
       return {
-        title: text(p.status) === 'approved' ? `${text(p.org)} joined your season` : `${text(p.org)} asks to join your season`,
+        title: text(p.status) === 'approved' ? `${text(p.org)} joined your season` : text(p.status) === 'withdrawn' ? `${text(p.org)} withdrew from your season` : `${text(p.org)} asks to join your season`,
         body: text(p.season),
         href: text(p.seasonId) ? `/seasons/${text(p.seasonId)}` : '/seasons',
       };

@@ -25,7 +25,7 @@ export default function TiePanel({ token, fixtureId, onChanged }: { token: strin
       const out = r as { state?: string; note?: string } | undefined;
       if (out?.note) setNote(out.note);
       load();
-      if (out?.state === 'finished') onChanged?.();
+      if (out?.state && out.state !== 'game_saved') onChanged?.();
     } catch (e) {
       setNote(e instanceof Error ? e.message : 'That did not work.');
     } finally {
