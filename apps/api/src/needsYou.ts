@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
-import { RESULT_WAIT_MS, gamePhase } from '@chabuka/shared';
+import { hasSides, RESULT_WAIT_MS, gamePhase } from '@chabuka/shared';
 import type { NeedsItem, NoteNow } from '@chabuka/shared';
 import { leadersOf } from './competitions.js';
 import type { GameBoard } from './games.js';
@@ -59,6 +59,8 @@ async function hosted(svc: SupabaseClient, userId: string, now: number): Promise
       continue;
     }
     if (phaseOf(m, b, now) !== 'needs_result') continue;
+    // A run or a ride has no score to ask for.
+    if (!b && m['kind'] !== 'team-vs-team' && !hasSides(base.sport)) continue;
     // Nobody but the host came forward and nothing was scored: there was no game to ask about.
     if (!b && m['kind'] !== 'team-vs-team' && joined.filter((p) => p.match_id === m.id).length < 2) continue;
     out.push({

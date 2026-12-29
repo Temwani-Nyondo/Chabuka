@@ -51,59 +51,6 @@ function golf(): string {
   );
 }
 
-function run(): string {
-  const loop = 'M26 48C14 44 18 24 28 17C38 9 50 16 60 11C74 4 88 14 84 27C81 37 72 36 70 44C66 55 40 53 26 48Z';
-  return (
-    '<path d="M-2 34C12 30 18 58 30 62H-2Z" fill="#356a3c"/>' +
-    water('M40 27C46 21 60 24 62 31C64 39 52 42 45 40C36 38 34 33 40 27Z') +
-    line(loop, '#d9c9a3', 6) + line(loop, '#FFD60A', 1.5, 'stroke-dasharray="3.6 2.8"') +
-    line('M-4 14C10 16 18 18 26 19M84 27C92 30 96 34 104 33', '#d9c9a3', 3) +
-    '<g transform="rotate(14 27 48)"><rect x="24.6" y="43" width="4.8" height="10" fill="#fff"/><path d="M24.6 43h2.4v2.5h-2.4zM27 45.5h2.4V48H27zM24.6 48h2.4v2.5h-2.4zM27 50.5h2.4V53H27z" fill="#141414"/></g>' +
-    [[28, 17], [60, 11], [84, 27]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.6" fill="#fff"/><circle cx="${x}" cy="${y}" r="1.2" fill="#141414"/>`).join('') +
-    trees([[10, 8, 4.5], [17, 4, 3.5], [44, 4, 3], [38, 45, 2.6], [52, 45, 3.2], [58, 44, 2.4], [72, 27, 3.4], [68, 21, 2.6], [93, 12, 5], [88, 50, 4.5], [80, 55, 3.6], [95, 46, 3], [8, 27, 3.2], [33, 27, 2.4]])
-  );
-}
-
-function walk(): string {
-  const path = 'M-4 46C14 52 26 40 36 33S52 20 62 27S72 46 86 42S98 24 106 22';
-  const bench = (x: number, y: number, turn: number) => `<g transform="rotate(${turn} ${x} ${y})"><rect x="${x - 3.2}" y="${y - 1}" width="6.4" height="2.2" rx=".4" fill="#8a5a35"/><rect x="${x - 3.2}" y="${y - 2.3}" width="6.4" height=".8" fill="#a97446"/></g>`;
-  return (
-    water('M58 42C66 37 76 46 72 53C68 60 52 59 50 52C49 47 52 45 58 42Z') +
-    line(path, '#b7a57f', 8) + line(path, '#d8c79f', 6) + line('M36 33C34 22 38 12 32 -4', '#b7a57f', 5.6) + line('M36 33C34 22 38 12 32 -4', '#d8c79f', 4) +
-    bench(47, 17.5, -28) + bench(76, 33.5, 12) + bench(24, 49, -18) +
-    [[44, 46], [46, 49], [42, 50], [66, 17], [69, 15], [68, 19]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="1" fill="#f2b8c6"/><circle cx="${x}" cy="${y}" r=".4" fill="#FFD60A"/>`).join('') +
-    '<ellipse cx="61" cy="50" rx="1.8" ry="1.1" fill="#f4f4f0"/><ellipse cx="66" cy="53" rx="1.5" ry=".9" fill="#f4f4f0"/>' +
-    trees([[12, 12, 7], [22, 22, 4.5], [8, 30, 4], [48, 6, 4], [56, 10, 5.5], [78, 9, 6.5], [90, 14, 4], [84, 55, 5.5], [95, 50, 4], [14, 57, 4], [36, 56, 5], [26, 6, 3]])
-  );
-}
-
-function ride(): string {
-  const road = 'M-4 52C18 56 30 44 36 36S46 20 58 20S72 34 82 32S96 14 106 8';
-  const house = (x: number, y: number) => `<rect x="${x + 1}" y="${y + 1.2}" width="7" height="5" fill="#000" opacity=".22"/><rect x="${x}" y="${y}" width="7" height="2.5" fill="#c5603f"/><rect x="${x}" y="${y + 2.5}" width="7" height="2.5" fill="#a54a2d"/>`;
-  return (
-    '<path d="M-2 -2H34L22 30L-2 36Z" fill="#6c8b3c"/><path d="M34 -2H70L64 14L46 14L30 12Z" fill="#8d9046"/><path d="M70 -2H102V6L84 24L66 14Z" fill="#4f7c37"/>' +
-    '<path d="M-2 56L30 46L44 62H-2Z" fill="#8d9046"/><path d="M38 40L70 36L78 62H46Z" fill="#6c8b3c"/><path d="M76 40L102 22V62H84Z" fill="#a08c47"/>' +
-    `<g stroke="#000" stroke-opacity=".12" stroke-width=".8">${[2, 7, 12, 17].map((y) => `<path d="M36 ${y}H62"/>`).join('')}${[46, 50, 54, 58].map((y) => `<path d="M88 ${y}H102"/>`).join('')}</g>` +
-    line(road, '#e9e6da', 9.4) + line(road, '#41454b', 8) + line(road, '#FFD60A', 0.8, 'stroke-dasharray="3 3"') +
-    house(17, 18) + house(27, 23) + house(16, 29) + house(62, 45) +
-    trees([[8, 10, 3.5], [44, 45, 3], [49, 50, 4], [70, 10, 3], [75, 6, 3.8], [90, 34, 3.4], [56, 33, 2.6], [96, 40, 2.8]])
-  );
-}
-
-function hike(): string {
-  const contour = (cx: number, cy: number, s: number) => `M${cx - 22 * s} ${cy}C${cx - 24 * s} ${cy - 14 * s} ${cx - 6 * s} ${cy - 20 * s} ${cx + 5 * s} ${cy - 15 * s}S${cx + 25 * s} ${cy - 6 * s} ${cx + 21 * s} ${cy + 6 * s}S${cx + 4 * s} ${cy + 19 * s} ${cx - 8 * s} ${cy + 14 * s}S${cx - 20 * s} ${cy + 10 * s} ${cx - 22 * s} ${cy}Z`;
-  return (
-    `<path d="${contour(66, 22, 1.5)}" fill="#4a5b37"/><path d="${contour(66, 21, 1.05)}" fill="#5f6b3e"/><path d="${contour(66, 20, 0.68)}" fill="#77764a"/><path d="${contour(66, 19, 0.36)}" fill="#928560"/>` +
-    [1.85, 1.27, 0.86, 0.52].map((s) => line(contour(66, 21, s), '#e9e2c6', 0.35, 'opacity=".35"')).join('') +
-    line(contour(8, 56, 0.9), '#e9e2c6', 0.35, 'opacity=".35"') + line(contour(8, 56, 1.4), '#e9e2c6', 0.35, 'opacity=".35"') +
-    line('M-4 12C10 14 16 26 30 30S38 50 52 52S72 60 86 62', '#5d9cc0', 1.8) +
-    line('M24 54C34 52 30 44 40 42S56 46 58 38S46 30 52 24S64 26 66 19', '#fff', 1.3, 'stroke-dasharray="2.6 2.2"') +
-    '<circle cx="24" cy="54" r="2.8" fill="#FFD60A"/><circle cx="24" cy="54" r="1.1" fill="#141414"/>' +
-    '<path d="M66 18.5V7" stroke="#fff" stroke-width=".9" stroke-linecap="round"/><path d="M66.4 7L74 9.6L66.4 12.4Z" fill="#FFD60A"/>' +
-    trees([[14, 34, 3], [19, 38, 3.6], [12, 41, 2.8], [88, 46, 4], [93, 41, 3], [82, 50, 3.2], [40, 8, 2.8], [34, 12, 3.4], [45, 13, 2.4]])
-  );
-}
-
 function swim(): string {
   const lanes = [10, 20, 30, 40, 50];
   const beads = (y: number) => line(`M4 ${y}H96`, '#eaf4f8', 0.5) + line(`M4 ${y}H96`, '#d64545', 1.7, 'stroke-dasharray=".1 2.4" stroke-dashoffset="0"') + line(`M24 ${y}H76`, '#f4f4f0', 1.7, 'stroke-dasharray=".1 2.4"');
@@ -140,14 +87,31 @@ function chess(): string {
   );
 }
 
+// Running, walking, riding and hiking are a single solid figure, the way a road sign says it: white on the sport's colour,
+// and bib yellow on black in dark mode. Thick round-ended limbs on a 100 x 100 grid.
+const limb = (d: string, width: number) => `<path d="${d}" fill="none" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`;
+const head = (x: number, y: number) => `<circle cx="${x}" cy="${y}" r="8" stroke="none"/>`;
+const wheel = (x: number) => limb(`M${x - 17} 71a17 17 0 1 0 34 0a17 17 0 1 0-34 0`, 5);
+const FIGURES: [RegExp, string, string][] = [
+  [/cycl|bike|ride/i, '#0B6672', wheel(24) + wheel(76) + limb('M24 71L40 49H66L50 71H24M50 71L38 44M33 44H43M76 71L65 42H73', 4.5) + head(66, 16) + limb('M57 27L40 43', 12) + limb('M57 29L63 40L72 43', 6.5) + limb('M40 43L57 54L50 70', 8.5)],
+  [/hik|trail/i, '#4a5b37', head(58, 13) + limb('M52 29L47 53', 13) + limb('M43 30C34 30 31 39 34 49', 12) + limb('M54 33L64 46L74 46', 7.5) + limb('M74 40L82 89', 4) + limb('M47 53L60 69L62 89', 10) + limb('M47 53L40 70L27 87', 10)],
+  [/walk/i, '#17713F', head(53, 13) + limb('M50 29L48 53', 13) + limb('M48 32L38 44L34 55', 7.5) + limb('M52 32L60 45L70 51', 7.5) + limb('M48 53L60 68L66 88', 10) + limb('M48 53L43 70L30 88', 10)],
+  [/run|marathon|10k|5k/i, '#AD431C', head(64, 14) + limb('M55 30L43 52', 13) + limb('M53 32L38 33L30 46', 7.5) + limb('M56 33L66 46L80 42', 7.5) + limb('M43 52L60 63L56 86', 10) + limb('M43 52L32 70L12 72', 10)],
+];
+
+const figureFor = (sport: string | null | undefined) => FIGURES.find(([re]) => re.test(sport ?? ''));
+const isDark = () => typeof document !== 'undefined' && document.documentElement.dataset['theme'] === 'dark';
+
+/** No viewBox of its own, so it takes the shape of its box and the figure is never cropped, however wide the banner. */
+function figureSvg(colour: string, figure: string, behindText: boolean): string {
+  const [ground, ink] = isDark() ? [INK, BIB_YELLOW] : [colour, '#fff'];
+  return `<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="${ground}"/><svg y="12%" width="96%" x="2%" height="76%" viewBox="0 0 100 100" preserveAspectRatio="${behindText ? 'xMaxYMid' : 'xMidYMid'} meet"><g fill="${ink}" stroke="${ink}"${behindText ? ' opacity=".4"' : ''}>${figure}</g></svg></svg>`;
+}
+
 /** Name test, ground colour (dark enough for white text) and the drawing. */
 const OPEN_AIR: [RegExp, string, () => string][] = [
   [/swim/i, '#0b4a6b', swim],
   [/athlet|track|sprint/i, '#1f5233', athletics],
-  [/cycl|bike|ride/i, '#3f6330', ride],
-  [/hik|trail/i, '#33442c', hike],
-  [/walk/i, '#31603a', walk],
-  [/run|marathon|10k|5k/i, '#285434', run],
   [/golf/i, '#1f4d2b', golf],
   [/chess/i, '#2b211a', chess],
 ];
@@ -188,7 +152,10 @@ export function courtFor(sport: string | null | undefined, format?: string | nul
 
 export function floorFor(sport: string | null | undefined, format?: string | null): string {
   const court = courtFor(sport, format);
-  return court ? FLOOR[court] : (openAirFor(sport)?.[1] ?? INK);
+  if (court) return FLOOR[court];
+  const figure = figureFor(sport);
+  if (figure) return isDark() ? INK : figure[1];
+  return openAirFor(sport)?.[1] ?? INK;
 }
 
 const openAirFor = (sport: string | null | undefined) => OPEN_AIR.find(([re]) => re.test(sport ?? ''));
@@ -197,20 +164,24 @@ const made = new Map<string, string>();
 
 /** How a wide banner shows the drawing: a court or a place may be cropped, the bib is shown whole on black. */
 export function bannerFit(sport: string | null | undefined, format?: string | null): string {
-  return courtFor(sport, format) || openAirFor(sport) ? 'object-cover' : 'bg-[#141414] object-contain';
+  return courtFor(sport, format) || figureFor(sport) || openAirFor(sport) ? 'object-cover' : 'bg-[#141414] object-contain';
 }
 
 /**
  * The sport's drawing as an image address. `fill` stretches the whole court into the box (thumbnails);
- * otherwise it covers the box without distorting, cropping the edges (banners).
+ * otherwise it covers the box without distorting, cropping the edges (banners). `behindText` is for a banner with a
+ * title written on it: a figure stands to the right and faded, out of the words' way.
  */
-export function sportBackdrop(sport: string | null | undefined, format?: string | null, fill = false): string {
+export function sportBackdrop(sport: string | null | undefined, format?: string | null, fill = false, behindText = false): string {
   const court = courtFor(sport, format);
-  const open = court ? undefined : openAirFor(sport);
-  const key = `${court ?? open?.[0].source ?? 'bib'}:${fill}`;
+  const figure = court ? undefined : figureFor(sport);
+  const open = court || figure ? undefined : openAirFor(sport);
+  const key = `${court ?? figure?.[0].source ?? open?.[0].source ?? 'bib'}:${fill}:${figure ? `${isDark()}:${behindText}` : ''}`;
   let url = made.get(key);
   if (!url) {
-    const svg = court
+    const svg = figure
+      ? figureSvg(figure[1], figure[2], behindText)
+      : court
       ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" width="1000" height="600" preserveAspectRatio="${fill ? 'none' : 'xMidYMid slice'}"><rect x="-50" y="-50" width="200" height="160" fill="${FLOOR[court]}"/><g fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="2">${COURTS[court].replace(/<(rect|path|circle|ellipse)/g, '<$1 vector-effect="non-scaling-stroke"')}</g></svg>`
       : open
       ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" width="1000" height="600" preserveAspectRatio="xMidYMid slice"><rect x="-50" y="-50" width="200" height="160" fill="${open[1]}"/>${open[2]()}</svg>`

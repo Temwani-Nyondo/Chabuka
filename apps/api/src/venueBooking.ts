@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  slotRun,
+  sportsForSpace,
   addClosureSchema,
   beyondDaysAhead,
   daySlots,
@@ -960,9 +962,9 @@ function slotFor(av: AvailabilityView, startTime: string, sessionId?: string): S
   return av.slots.find((s) => s.start === startTime && (!av.typed || s.sessionId === sessionId));
 }
 
-function fits(av: AvailabilityView, startTime: string, hours: number, players = 1, sessionId?: string): boolean {
+function fits(av: AvailabilityView, startTime: string, hours: number, players = 1, sessionId?: string, count = 1): boolean {
   if (av.closed) return false;
-  if (av.typed) return !!slotFor(av, startTime, sessionId);
+  if (av.typed) return slotRun(av.slots, slotFor(av, startTime, sessionId)?.sessionId, startTime, count).length === count;
   const slot = av.slots.find((s) => s.start === startTime);
   if (!slot) return false;
   return av.tee ? slot.unitsFree >= players : slot.maxHours >= hours;
@@ -1286,6 +1288,21 @@ async function planFor(svc: SupabaseClient, userId: string, input: ReturnType<ty
   return { purpose: input.purpose, plan: { kind, sportId: g.sportId, ...(g.capacity ? { capacity: g.capacity } : {}), ...(kind === 'open' && g.circleId ? { circleId: g.circleId } : {}), ...(kind === 'open' && g.crowd ? { crowd: g.crowd } : {}), ...common } };
 }
 
+/** A padel court is not booked for football: the game's or the team's sport must be one the space is for. */
+async function refuseWrongSport(svc: SupabaseClient, venue: VenueRow, spaceId: string, plan: BookingPlan, deps: Deps): Promise<void> {
+  let sportId = plan.sportId;
+  if (!sportId && plan.teamId) {
+    const { data } = await svc.from('teams').select('sport_id').eq('id', plan.teamId).maybeSingle();
+    sportId = (data as { sport_id?: string } | null)?.sport_id;
+  }
+  if (!sportId) return;
+  const space = (await listSpaces(svc, venue.id, deps)).spaces.find((s) => s.id === spaceId);
+  const { data } = await svc.from('sports').select('id,name');
+  const catalogue = (data ?? []) as { id: string; name: string }[];
+  if (!space || !catalogue.length) return;
+  if (!sportsForSpace(catalogue, space.sports, venue.sports).some((s) => s.id === sportId)) throw new ActionError(409, `${space.name} is not for that sport.`);
+}
+
 /**
  * A player asks for a space, once or every week for N weeks. Weeks that are taken or closed are reported back first;
  * the player sends again with skipTaken to request only the free weeks.
@@ -1296,6 +1313,7 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
   if (venue.status !== 'approved') throw new ActionError(409, 'This venue is not open for bookings yet.');
   await checkLinks(svc, userId, input);
   const who = await planFor(svc, userId, input);
+  if (who?.plan) await refuseWrongSport(svc, venue, input.spaceId, who.plan, deps);
   const teamId = who?.purpose === 'team' || !who ? (input.teamId ?? null) : null;
   const dates = weeklyDates(input.date, input.weeks);
   const free: string[] = [];
@@ -1306,11 +1324,13 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
     const av = await getAvailability(svc, venue.id, input.spaceId, d, deps);
     if (av.tee && !input.players) throw new ActionError(400, 'How many golfers?');
     if (av.typed && !input.sessionId) throw new ActionError(400, 'Choose what you are booking.');
-    (fits(av, input.startTime, input.hours, input.players ?? 1, input.sessionId) ? free : taken).push(d);
+    if (av.typed && input.count > 1 && isLinked(venue)) throw new ActionError(400, 'At this venue, book one slot at a time.');
+    (fits(av, input.startTime, input.hours, input.players ?? 1, input.sessionId, input.count) ? free : taken).push(d);
   }
   if (free.length === 0) {
     if (dates.length > 1) throw new ActionError(409, 'None of those weeks are free at that time.');
     const av = await getAvailability(svc, venue.id, input.spaceId, input.date, deps);
+    if (av.typed && input.count > 1) throw new ActionError(409, `${input.count} slots in a row are not free from ${input.startTime}. Pick fewer, or another time.`);
     throw new ActionError(409, whyNotFree(av, venue, input.date, input.startTime, input.hours, deps.now ?? new Date()));
   }
   if (taken.length > 0 && !input.skipTaken) return { state: 'needs_confirm', free, taken };
@@ -1408,8 +1428,8 @@ export async function requestSpace(svc: SupabaseClient, userId: string, raw: unk
   // The price and length come from the venue's slot type, never from the request.
   const type = !tee && space.sessions.length ? space.sessions.find((t) => t.id === input.sessionId) : undefined;
   if (!tee && space.sessions.length && !type) throw new ActionError(409, 'That slot type has changed. Refresh and choose again.');
-  const hours = type ? type.minutes / 60 : input.hours;
-  const price = tee ? teePrice : type ? type.price || null : space.hourly_price != null && space.hourly_price > 0 ? space.hourly_price * hours : null;
+  const hours = type ? (type.minutes * input.count) / 60 : input.hours;
+  const price = tee ? teePrice : type ? (type.price ?? 0) * input.count || null : space.hourly_price != null && space.hourly_price > 0 ? space.hourly_price * hours : null;
   const rows = free.map((d) => {
     const { startsAt, endsAt } = tee ? teeWindow(d, input.startTime, tee, zoneOf(venue)) : windowFor(d, input.startTime, hours, zoneOf(venue));
     return {

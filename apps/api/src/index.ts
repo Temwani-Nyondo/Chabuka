@@ -10,7 +10,7 @@ import * as push from './push.js';
 import * as courts from './courts.js';
 import * as courtScoring from './courtScoring.js';
 import { matchCentre, topPerformers } from './matchCentre.js';
-import { tvView } from './tv.js';
+import { tvChannels, tvView } from './tv.js';
 import * as ties from './ties.js';
 import * as leagues from './leagues.js';
 import * as teamClaims from './teamClaims.js';
@@ -40,6 +40,8 @@ import * as alumni from './alumni.js';
 import * as billing from './billing.js';
 import * as stakes from './stakes.js';
 import * as races from './races.js';
+import { getBroadcastSetup } from './broadcast.js';
+import { listScoreLinks, openScoreLink, scoreWrite } from './scoreLinks.js';
 import { refusePast } from './pastDates.js';
 import * as social from './social.js';
 import * as records from './records.js';
@@ -1138,6 +1140,27 @@ app.get('/api/public/activities/:id', async (req, res) => {
   }
 });
 
+// Scorekeeper links: no sign-in; the link and the phone that first opened it are the credentials.
+for (const [path, run] of [['/api/public/score/open', openScoreLink], ['/api/public/score/write', scoreWrite]] as const) {
+  app.post(path, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await run(createServiceClient(), req.body));
+    } catch (err) {
+      sendError(res, err, 'score link');
+    }
+  });
+}
+
+app.get('/api/public/tv', async (_req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await tvChannels(createServiceClient()));
+  } catch (err) {
+    sendError(res, err, 'tv channels');
+  }
+});
+
 app.get('/api/public/tv/:id', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
@@ -1477,6 +1500,8 @@ socialGet('/api/my/race-details', 'my race details', (u) => races.myRaceDetails(
 raceGet('/api/races/:id', 'race view', (u, id) => races.getRaceView(createServiceClient(), u, id));
 raceGet('/api/races/:id/entries', 'race entries', (u, id) => races.getRaceEntries(createServiceClient(), u, id));
 raceGet('/api/races/:id/results', 'race results', (u, id) => races.getRaceResults(createServiceClient(), u, id));
+raceGet('/api/score-links/:id', 'score links', (u, id) => listScoreLinks(createServiceClient(), u, id));
+raceGet('/api/broadcast/:id', 'broadcast setup', (u, id) => getBroadcastSetup(createServiceClient(), u, id));
 raceGet('/api/race-distances/:id/line', 'finish line', (u, id) => races.getLineState(createServiceClient(), u, id));
 // --- Phase 5: circles as channels, creators, following, player profiles ------------------------
 function socialGet<T>(path: string, label: string, run: (userId: string, params: Record<string, string>, q: Record<string, string>) => Promise<T>): void {

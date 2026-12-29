@@ -9,7 +9,7 @@ import { fetchGolfDay, fetchGolfEntries, golfPost } from '../lib/golf';
 import { runAction } from '../lib/api';
 import type { GolfDayView } from '../lib/golf';
 import PublishToCircle from '../components/PublishToCircle';
-import { Badge, Button, Card, EmptyState, ErrorNote, PageHeader, Section, Segmented, Skeleton } from '../components/ui';
+import { Badge, Button, ButtonLink, Card, EmptyState, ErrorNote, PageHeader, Section, Segmented, Skeleton } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
 import { formatMoney } from '@chabuka/shared';
 import { myCurrency } from '../lib/place';
@@ -373,6 +373,23 @@ function Manage({ view, token, act, reload }: { view: GolfDayView; token: string
           <Button onClick={() => void act(() => golfPost(token, '/flights', { competitionId: gid, mode: 'auto' }), 'Flights are out.')}>{view.flights.length ? 'Rebuild flights' : 'Make flights'}</Button>
         </Card>
       </Section>
+      )}
+      {view.golfDay.status === 'cancelled' ? null : (
+        <Section title="Chabuka TV">
+          <Card className="flex flex-col gap-3 p-4">
+            <label className="flex items-center gap-2 text-[14px]">
+              <input
+                type="checkbox"
+                checked={s.tvLive !== false}
+                onChange={(e) => void act(() => golfPost(token, '/settings', { competitionId: gid, settings: { ...s, tvLive: e.target.checked } }), 'Saved.')}
+                className="h-5 w-5"
+              />
+              Show the leaderboard while the round is being played, marked provisional
+            </label>
+            <ButtonLink to={`/broadcast/${gid}`} className="self-start">Set up the broadcast</ButtonLink>
+            <ButtonLink to={`/tv/${gid}`} className="self-start">Open the TV screen</ButtonLink>
+          </Card>
+        </Section>
       )}
       <Section title="Entries" count={entries?.length ?? 0}>
         <Card>

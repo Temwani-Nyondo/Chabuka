@@ -1,9 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { GAME_LENGTH_MS, RESULT_WAIT_MS, poolWinner } from '@chabuka/shared';
+import { GAME_LENGTH_MS, RESULT_WAIT_MS, hasSides, poolWinner } from '@chabuka/shared';
 import { ActionError, expireBooking, expireChallenge, notifyUsers } from './actions.js';
 import { loadCompetitionV2, organisersOf } from './competitions.js';
 import { FROM_BOARD_NOTE, recordFixture } from './fixtures.js';
-import { closeWithoutResult, loadGame, recordMatchResult } from './games.js';
+import { closeWithoutResult, finishUnscored, loadGame, recordMatchResult } from './games.js';
 import type { GameBoard, GameRow, GameTable } from './games.js';
 import { commit, follows, settleWaiting } from './lifecycle.js';
 import { phaseOf } from './needsYou.js';
@@ -112,12 +112,21 @@ async function needResult(svc: SupabaseClient, table: Extract<GameTable, 'matche
 
 /** Ask once: a host about each game, a competition's organisers once a day while new results are missing. */
 export async function askForResults(svc: SupabaseClient, now: Date = new Date()): Promise<{ asked: number }> {
-  let asked = await each(await needResult(svc, 'matches', now), 'reminder', async ({ g, board }) => {
+  const due = await needResult(svc, 'matches', now);
+  const ids = [...new Set(due.map(({ g }) => String(g['sport_id'])))];
+  const { data: named } = ids.length ? await svc.from('sports').select('id,name').in('id', ids) : { data: [] };
+  const sportName = new Map(((named ?? []) as { id: string; name: string }[]).map((s) => [s.id, s.name]));
+  let asked = await each(due, 'reminder', async ({ g, board }) => {
     // Teams playing a friendly don't join one by one; a pickup game needs someone besides the host.
     if (!board && g['kind'] !== 'team-vs-team') {
       const { data } = await svc.from('match_participants').select('user_id').eq('match_id', g.id).eq('status', 'joined');
       // Nobody but the host came forward: there was no game to ask about.
       if ((data ?? []).length < 2) return false;
+    }
+    // A run or a ride has no score to ask for: it happened, so it goes into everyone's record.
+    if (!board && g['kind'] !== 'team-vs-team' && !hasSides(sportName.get(String(g['sport_id'])))) {
+      await finishUnscored(svc, null, g.id);
+      return false;
     }
     const score = board && board.status !== 'setup' ? { home: board.home_score, away: board.away_score } : {};
     const out = await commit(svc, { event: { entity: 'matches', entity_id: g.id, type: 'needs_result', key: `ask:${g.id}:${String(g['starts_at'])}`, data: score }, writes: [] });

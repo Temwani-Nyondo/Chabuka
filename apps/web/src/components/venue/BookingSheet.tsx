@@ -4,7 +4,7 @@ import type { Crowd } from '@chabuka/shared';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Check, Globe, Lock, Repeat, Users } from 'lucide-react';
-import { LEVEL_LABELS, addDaysYmd, formatMoney, priceLine } from '@chabuka/shared';
+import { LEVEL_LABELS, addDaysYmd, formatMoney, priceLine, sportsForSpace } from '@chabuka/shared';
 import { runAction } from '../../lib/api';
 import { fetchCircles } from '../../lib/circles';
 import type { CircleListing } from '../../lib/circles';
@@ -60,6 +60,19 @@ function Choice({ on, icon, title, body, onClick, children }: { on: boolean; ico
   );
 }
 
+function SportPick({ list, value, onChange }: { list: { id: string; name: string }[]; value: string; onChange: (id: string) => void }) {
+  return (
+    <Field label="Sport">
+      <select className={fieldCls} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Choose</option>
+        {list.map((s) => (
+          <option key={s.id} value={s.id}>{s.name}</option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
 export default function BookingSheet({
   token,
   userId,
@@ -67,6 +80,7 @@ export default function BookingSheet({
   space,
   date,
   slot,
+  run = [slot],
   linked,
   sports,
   fixed,
@@ -81,8 +95,10 @@ export default function BookingSheet({
   space: PublicSpace;
   date: string;
   slot: PublicSlot;
+  /** Slot-type spaces: the picked slot and the free ones straight after it. */
+  run?: PublicSlot[];
   linked: boolean;
-  /** The venue's sport names, to start the sport choice on the likely one. */
+  /** The venue's sport names, for a space that names none. */
   sports: string[];
   fixed?: BookingFixed;
   onClose: () => void;
@@ -100,6 +116,7 @@ export default function BookingSheet({
   const current = steps[step]!;
 
   const [hours, setHours] = useState(1);
+  const [count, setCount] = useState(1);
   const [players, setPlayers] = useState(1);
   const [repeat, setRepeat] = useState(false);
   const [weeks, setWeeks] = useState(4);
@@ -127,6 +144,8 @@ export default function BookingSheet({
   const [circles, setCircles] = useState<CircleListing[]>([]);
   const [games, setGames] = useState<{ id: string; title: string }[]>([]);
   const [sportList, setSportList] = useState<{ id: string; name: string }[]>([]);
+  // Only teams that play what this space is for. Until the sports have loaded, all of them.
+  const fitting = sportList.length ? teams.filter((t) => sportList.some((s) => s.id === t.team.sport_id)) : teams;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
@@ -144,15 +163,14 @@ export default function BookingSheet({
       .catch(() => setGames([]));
     fetchSports()
       .then((list) => {
-        setSportList(list);
-        const wanted = [...space.sports, ...sports].map((s) => s.toLowerCase());
-        const likely = list.find((s) => wanted.includes(s.name.toLowerCase()));
-        setSportId((cur) => cur || likely?.id || '');
+        const played = sportsForSpace(list, space.sports, sports);
+        setSportList(played);
+        setSportId((cur) => (played.some((s) => s.id === cur) ? cur : played.length < list.length ? played[0]!.id : ''));
       })
       .catch(() => setSportList([]));
   }, [asksWho, userId, space, sports]);
 
-  const team = teams.find((t) => t.team.id === teamId)?.team;
+  const team = fitting.find((t) => t.team.id === teamId)?.team;
 
   // Teams to challenge: same sport, found by name.
   useEffect(() => {
@@ -176,25 +194,39 @@ export default function BookingSheet({
     };
   }, [team, opponentQuery]);
 
-  const maxHours = tee || typed ? 0 : Math.min(3, slot.maxHours ?? 1);
+  const maxHours = tee || typed ? 0 : Math.min(8, slot.maxHours ?? 1);
+  // A venue on WaitApp takes one slot type booking at a time.
+  const maxCount = typed && !linked ? run.length : 1;
   const price = tee
     ? tee.pricePerPlayer
       ? `${formatMoney(tee.pricePerPlayer * players, space.currency)}, paid at the course`
       : 'Free'
-    : priceLine({ hourly_price: typed ? slot.price : space.hourly_price, currency: space.currency }, typed ? 1 : hours, linked);
-  const end = tee || typed ? slot.end : (() => {
+    : priceLine({ hourly_price: typed ? slot.price : space.hourly_price, currency: space.currency }, typed ? count : hours, linked);
+  const end = typed ? run[count - 1]?.end : tee ? slot.end : (() => {
     const [h, m] = slot.start.split(':').map(Number) as [number, number];
     return `${String((h + hours) % 24).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   })();
+  // A slot named after its own length ("30 min") adds nothing next to the total.
+  const length = slotLength((slot.minutes ?? 0) * count);
+  const booked = !slot.name || slot.name === slotLength(slot.minutes ?? 0) ? length : `${slot.name}, ${length}`;
   const time = tee ? slot.start : `${slot.start} to ${end}`;
   const instant = space.booking_mode === 'instant';
   const lastDate = addDaysYmd(date, (weeks - 1) * 7);
 
   const whoReady =
-    purpose === 'team' ? !!teamId : purpose === 'open' ? !!sportId && capacity >= 2 && !!crowd : purpose === 'private' ? !invite || !!sportId : false;
+    purpose === 'team' ? !!team : purpose === 'open' ? !!sportId && capacity >= 2 && !!crowd : purpose === 'private' ? !invite || !!sportId : false;
   const named = name.trim().length >= 2 && phone.trim().length >= 6;
   const contactReady = guest ? named && /^\S+@\S+\.\S+$/.test(email.trim()) && adult : !linked || named;
   const ready = current === "Who's playing?" ? whoReady || !!gameId : current === 'Check and send' ? contactReady : true;
+
+  // A greyed button always says what it is waiting for.
+  const missing = ready
+    ? ''
+    : current !== "Who's playing?"
+      ? guest ? 'Add your name, phone and email, and tick the box.' : 'Add your name and phone for the venue.'
+      : purpose === 'team' ? 'Choose a team you run.'
+        : purpose === 'open' ? (!crowd ? 'Answer "Who is it for?".' : !sportId ? 'Choose the sport.' : 'Say how many people, 2 or more.')
+          : purpose === 'private' ? 'Choose the sport.' : 'Choose who it is for.';
 
   const game = () => {
     if (purpose === 'team') return { kind, ...(kind === 'match' && opponent ? { opponentTeamId: opponent.id } : {}) };
@@ -213,7 +245,7 @@ export default function BookingSheet({
           date,
           startTime: slot.start,
           hours: tee || typed ? 1 : hours,
-          ...(typed ? { sessionId: slot.sessionId } : {}),
+          ...(typed ? { sessionId: slot.sessionId, count } : {}),
           ...(tee ? { players } : {}),
           weeks: repeat ? weeks : 1,
           ...(note.trim() ? { note: note.trim() } : {}),
@@ -235,7 +267,7 @@ export default function BookingSheet({
           date,
           startTime: slot.start,
           hours: tee || typed ? 1 : hours,
-          ...(typed ? { sessionId: slot.sessionId } : {}),
+          ...(typed ? { sessionId: slot.sessionId, count } : {}),
           ...(tee ? { players } : {}),
           weeks: repeat ? weeks : 1,
           ...(gameId ? { matchId: gameId } : purpose ? { purpose, game: game(), ...(purpose === 'team' ? { teamId } : {}) } : {}),
@@ -261,7 +293,7 @@ export default function BookingSheet({
   /** Who hears what, and when, in the player's words. */
   const whoHears = (): string => {
     const once = instant && !linked && !slot.price ? 'As soon as you book' : 'Once the venue confirms (or you have paid, if it asks first)';
-    if (gameId) return 'This is added to your game.';
+    if (gameId) return 'This is added to what you are already hosting.';
     if (purpose === 'team') {
       const extra = kind === 'match' && opponent ? ` ${opponent.name} get your challenge for this time.` : '';
       return `${once}, everyone in ${team?.name ?? 'the team'} is asked if they are in.${extra}`;
@@ -327,7 +359,7 @@ export default function BookingSheet({
             <div>
               <p className="m-0 text-[13px] font-semibold text-muted">{space.name}, {longDay(date)}</p>
               <p className="m-0 text-[28px] font-extrabold leading-tight tabular-nums">{time}</p>
-              {typed ? <p className="m-0 text-[14px] font-semibold">{slot.name}, {slotLength(slot.minutes)}</p> : null}
+              {typed ? <p className="m-0 text-[14px] font-semibold">{booked}</p> : null}
             </div>
             {tee ? (
               <div className="flex flex-wrap gap-2" role="group" aria-label="Golfers">
@@ -336,8 +368,18 @@ export default function BookingSheet({
                 ))}
               </div>
             ) : null}
+            {maxCount > 1 ? (
+              <div>
+                <p className="m-0 mb-1.5 text-[13px] font-semibold text-muted">How long? Each slot is {slotLength(slot.minutes)}.</p>
+                <div className="flex flex-wrap gap-2" role="group" aria-label="How long">
+                  {Array.from({ length: maxCount }, (_, i) => i + 1).map((n) => (
+                    <Chip key={n} on={n === count} onClick={() => setCount(n)}>{slotLength((slot.minutes ?? 0) * n)}</Chip>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             {maxHours > 1 ? (
-              <div className="flex gap-2" role="group" aria-label="How long">
+              <div className="flex flex-wrap gap-2" role="group" aria-label="How long">
                 {Array.from({ length: maxHours }, (_, i) => i + 1).map((h) => (
                   <Chip key={h} on={h === hours} onClick={() => setHours(h)}>{h} hour{h === 1 ? '' : 's'}</Chip>
                 ))}
@@ -363,14 +405,14 @@ export default function BookingSheet({
 
         {current === "Who's playing?" ? (
           <div className="flex flex-col gap-2.5">
-            <Choice on={purpose === 'team' && !gameId} icon={<Users size={19} />} title="My team" body="Everyone in the team is asked if they are in." onClick={() => { setPurpose('team'); setGameId(''); setTeamId((t) => t || teams[0]?.team.id || ''); }}>
-              {teams.length === 0 ? (
-                <p className="m-0 text-[13px] text-muted">Only a team's owner or captain can book for it. You do not run a team yet.</p>
+            <Choice on={purpose === 'team' && !gameId} icon={<Users size={19} />} title="My team" body="Everyone in the team is asked if they are in." onClick={() => { setPurpose('team'); setGameId(''); setTeamId((t) => (fitting.some((x) => x.team.id === t) ? t : fitting[0]?.team.id || '')); }}>
+              {fitting.length === 0 ? (
+                <p className="m-0 text-[13px] text-muted">Only a team's owner or captain can book for it. You do not run a team that plays here yet.</p>
               ) : (
                 <>
                   <Field label="Team">
                     <select className={fieldCls} value={teamId} onChange={(e) => { setTeamId(e.target.value); setOpponent(null); }}>
-                      {teams.map((t) => (
+                      {fitting.map((t) => (
                         <option key={t.team.id} value={t.team.id}>{t.team.name}</option>
                       ))}
                     </select>
@@ -402,18 +444,11 @@ export default function BookingSheet({
                 </>
               )}
             </Choice>
-            <Choice on={purpose === 'open' && !gameId} icon={<Globe size={19} />} title="Open to players" body="Adults it is for can join. People who follow this venue are told." onClick={() => { setPurpose('open'); setGameId(''); }}>
+            <Choice on={purpose === 'open' && !gameId} icon={<Globe size={19} />} title="Open to others" body="Adults it is for can join. People who follow this venue are told." onClick={() => { setPurpose('open'); setGameId(''); }}>
               <CrowdField value={crowd} onChange={setCrowd} />
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Sport">
-                  <select className={fieldCls} value={sportId} onChange={(e) => setSportId(e.target.value)}>
-                    <option value="">Choose</option>
-                    {sportList.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="Players in all">
+                {sportList.length > 1 ? <SportPick list={sportList} value={sportId} onChange={setSportId} /> : null}
+                <Field label="People in all">
                   <input className={fieldCls} type="number" min={2} max={100} value={capacity} onChange={(e) => setCapacity(Number(e.target.value))} />
                 </Field>
                 <Field label="Level (optional)">
@@ -441,21 +476,12 @@ export default function BookingSheet({
                 <input type="checkbox" checked={invite} onChange={(e) => setInvite(e.target.checked)} className="h-5 w-5 accent-[var(--brand)]" />
                 I want to invite people
               </label>
-              {invite ? (
-                <Field label="Sport">
-                  <select className={fieldCls} value={sportId} onChange={(e) => setSportId(e.target.value)}>
-                    <option value="">Choose</option>
-                    {sportList.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
-                    ))}
-                  </select>
-                </Field>
-              ) : null}
+              {invite && sportList.length > 1 ? <SportPick list={sportList} value={sportId} onChange={setSportId} /> : null}
             </Choice>
             {games.length ? (
-              <Field label="Or add it to a game you already host">
+              <Field label="Or add it to something you already host">
                 <select className={fieldCls} value={gameId} onChange={(e) => { setGameId(e.target.value); if (e.target.value) setPurpose(null); }}>
-                  <option value="">Choose a game</option>
+                  <option value="">Choose</option>
                   {games.map((g) => (
                     <option key={g.id} value={g.id}>{g.title}</option>
                   ))}
@@ -470,11 +496,11 @@ export default function BookingSheet({
             <div className="divide-y divide-line rounded-2xl border border-line px-3">
               {row('Where', space.name)}
               {row('When', `${longDay(date)}, ${time}`)}
-              {typed ? row('Booking', `${slot.name}, ${slotLength(slot.minutes)}`) : null}
+              {typed ? row('Booking', booked) : null}
               {repeat ? row('Every week', `${weeks} weeks, until ${longDay(lastDate)}`) : null}
               {tee ? row('Golfers', String(players)) : null}
               {purpose === 'team' && team ? row('For', `${team.name}, ${kind === 'match' ? (opponent ? `match against ${opponent.name}` : 'a match') : 'training'}`) : null}
-              {purpose === 'open' ? row('For', `Open to ${capacity} players`) : null}
+              {purpose === 'open' ? row('For', `Open to ${capacity} people`) : null}
               {purpose === 'private' ? row('For', 'Private') : null}
               {row(repeat ? 'Price each week' : 'Price', price ?? 'Free')}
             </div>
@@ -524,6 +550,7 @@ export default function BookingSheet({
           </div>
         ) : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
+        {missing ? <p className="m-0 text-[13px] font-semibold text-muted" role="status">{missing}</p> : null}
 
         <div className="sticky -bottom-5 -mx-4 -mb-5 flex items-center gap-3 border-t border-line bg-surface px-4 py-3">
           {step > 0 ? (

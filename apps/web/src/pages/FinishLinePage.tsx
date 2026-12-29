@@ -13,6 +13,8 @@ import { Button, ButtonLink, ErrorNote, cx } from '../components/ui';
 // queued on the phone with the time they were tapped and sent in order when the signal returns.
 
 interface Queued {
+  /** Set when recorded at a timing point rather than the line. */
+  km?: number;
   distanceId: string;
   bib: number | null;
   clientId: string;
@@ -50,6 +52,8 @@ export default function FinishLinePage() {
   const [fix, setFix] = useState<{ markId: string; bib: string } | null>(null);
   const [now, setNow] = useState(Date.now());
   const sending = useRef(false);
+  const wanted = Number(params.get('km')) || null;
+  const km = wanted && state?.splitPoints.includes(wanted) ? wanted : null;
 
   const load = useCallback(async () => {
     if (!token || !distanceId) return;
@@ -80,8 +84,10 @@ export default function FinishLinePage() {
       while (q.length > 0) {
         const m = q[0]!;
         try {
-          const r = await runAction<{ position?: number; runner?: string | null; time?: string | null; warning?: string | null; state: string }>('finish_mark', m, token);
-          if (r.state === 'recorded') {
+          const r = await runAction<{ position?: number; runner?: string | null; time?: string | null; warning?: string | null; state: string }>(m.km ? 'split_mark' : 'finish_mark', m, token);
+          if (r.state === 'recorded' && m.km) {
+            setLast({ text: r.warning ?? `${m.bib}${r.runner ? `, ${r.runner}` : ''} passed ${m.km} km`, warn: !!r.warning });
+          } else if (r.state === 'recorded') {
             setLast({
               text: r.warning ? r.warning : `${m.bib ?? 'No bib'}${r.runner ? `, ${r.runner}` : ''}: ${r.time ?? ''} (${r.position ?? ''})`,
               warn: !!r.warning,
@@ -111,7 +117,7 @@ export default function FinishLinePage() {
   const record = (withBib: boolean) => {
     const n = withBib ? Number(bib) : null;
     if (withBib && (!Number.isInteger(n) || (n ?? 0) <= 0)) return;
-    const mark: Queued = { distanceId, bib: n, clientId: newId(), deviceAt: new Date().toISOString() };
+    const mark: Queued = { distanceId, ...(km ? { km } : {}), bib: n, clientId: newId(), deviceAt: new Date().toISOString() };
     const q = [...readQueue(), mark];
     writeQueue(q);
     setQueue(q);
@@ -150,9 +156,22 @@ export default function FinishLinePage() {
           ) : (
             <p className="m-0 text-[12px] text-muted">{state?.distance.name}</p>
           )}
+          {state?.splitPoints.length ? (
+            <select
+              className="ml-1 h-7 rounded-md border border-line bg-surface px-1 text-[13px] font-bold"
+              value={km ?? ''}
+              onChange={(e) => setParams((p) => { if (e.target.value) p.set('km', e.target.value); else p.delete('km'); return p; })}
+              aria-label="Where you are standing"
+            >
+              <option value="">At the finish</option>
+              {state.splitPoints.map((k) => (
+                <option key={k} value={k}>At {k} km</option>
+              ))}
+            </select>
+          ) : null}
         </div>
         <span className="text-right text-[12px] text-muted">
-          <strong className="block text-[16px] text-ink">{state?.finished ?? '-'}</strong>of {state?.starters ?? '-'}
+          <strong className="block text-[16px] text-ink">{km ? new Set(state!.splits.filter((s) => s.km === km).map((s) => s.bib)).size : (state?.finished ?? '-')}</strong>of {state?.starters ?? '-'}
         </span>
       </header>
 
@@ -178,7 +197,7 @@ export default function FinishLinePage() {
               {k}
             </button>
           ))}
-          <button type="button" onClick={() => record(false)} disabled={!gun} className="h-14 cursor-pointer rounded-2xl border border-line bg-surface-2 text-[14px] font-bold disabled:opacity-40">
+          <button type="button" onClick={() => record(false)} disabled={!gun || !!km} className="h-14 cursor-pointer rounded-2xl border border-line bg-surface-2 text-[14px] font-bold disabled:opacity-40">
             No bib
           </button>
           <button type="button" onClick={() => press('0')} className="h-14 cursor-pointer rounded-2xl border border-line bg-surface text-[26px] font-bold active:bg-surface-2">
@@ -193,7 +212,24 @@ export default function FinishLinePage() {
         </Button>
 
         <div className="max-h-[28vh] overflow-y-auto rounded-2xl border border-line">
-          {(state?.marks ?? []).slice(0, 12).map((m) => (
+          {km
+            ? state!.splits.filter((s) => s.km === km).slice(0, 12).map((s) => (
+                <div key={s.id} className="flex items-center gap-2 border-line px-3 py-2 text-[14px] [&+&]:border-t">
+                  <span className="w-16 font-mono font-bold">{s.bib}</span>
+                  <span className="min-w-0 flex-1 truncate">{s.runner ?? 'Unknown bib'}</span>
+                  <span className="font-mono">{s.time}</span>
+                  <button
+                    type="button"
+                    aria-label={`Undo ${s.bib}`}
+                    className="cursor-pointer border-0 bg-transparent p-1 text-muted"
+                    onClick={() => void runAction('void_split', { markId: s.id }, token).then(load).catch((e: unknown) => setLast({ text: e instanceof Error ? e.message : 'Could not undo.', warn: true }))}
+                  >
+                    <Undo2 size={16} />
+                  </button>
+                </div>
+              ))
+            : null}
+          {(km ? [] : (state?.marks ?? [])).slice(0, 12).map((m) => (
             <div key={m.id} className="flex items-center gap-2 border-line px-3 py-2 text-[14px] [&+&]:border-t">
               <span className="w-8 text-muted">{m.position}</span>
               <span className="w-16 font-mono font-bold">{m.bib ?? '?'}</span>

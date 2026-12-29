@@ -1116,6 +1116,12 @@ export const ACTION_NAMES = [
   'cancel_race_entry',
   'move_race_entry',
   'check_in_runner',
+  'self_start_race',
+  'save_broadcast',
+  'create_score_link',
+  'revoke_score_link',
+  'split_mark',
+  'void_split',
   'start_gun',
   'finish_mark',
   'void_mark',
@@ -1654,6 +1660,7 @@ export * from './ties.js';
 export * from './venueSpaces.js';
 export * from './venueHolds.js';
 export * from './races.js';
+export * from './broadcast.js';
 export * from './social.js';
 export * from './errorScrub.js';
 export * from './records.js';
@@ -1679,6 +1686,11 @@ export function activityNoun(sport: string | null | undefined): 'run' | 'walk' |
   if (/swim/.test(n)) return 'swim';
   if (/athlet|yoga|fitness|gym/.test(n)) return 'session';
   return 'game';
+}
+
+/** Sides, line-ups and a score: true for a game, false for a run, walk, hike, ride, swim or gym session. */
+export function hasSides(sport: string | null | undefined): boolean {
+  return activityNoun(sport) === 'game';
 }
 
 /**

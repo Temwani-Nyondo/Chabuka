@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { addDaysYmd, isBookable, venueYmd } from '@chabuka/shared';
+import { addDaysYmd, isBookable, slotRun, venueYmd } from '@chabuka/shared';
 import { useAuth } from '../../auth/AuthContext';
 import { longDay } from '../../lib/venueBooking';
 import { stashPendingNext } from '../../lib/pendingInvite';
@@ -149,6 +149,7 @@ export default function VenueBooker({ view, fixed, narrow, onBooked }: { view: P
           space={space}
           date={date}
           slot={pick}
+          run={pick.sessionId && day ? slotRun(day.slots.filter(isBookable), pick.sessionId, pick.start) : undefined}
           linked={view.linked}
           sports={view.venue.sports}
           fixed={fixed}

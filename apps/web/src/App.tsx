@@ -44,6 +44,8 @@ const CourtPage = lazy(() => import('./pages/CourtPage'));
 const MatchCentrePage = lazy(() => import('./pages/MatchCentrePage'));
 const QuickScorePage = lazy(() => import('./pages/QuickScorePage'));
 const TvPage = lazy(() => import('./pages/TvPage'));
+const TvGuidePage = lazy(() => import('./pages/TvGuidePage'));
+const TvWallPage = lazy(() => import('./pages/TvWallPage'));
 const PrintPage = lazy(() => import('./pages/PrintPage'));
 const PublicEventPage = lazy(() => import('./pages/PublicEventPage'));
 const ActivityPublicPage = lazy(() => import('./pages/ActivityPublicPage'));
@@ -71,6 +73,8 @@ const RacePage = lazy(() => import('./pages/RacePage'));
 const RacePostersPage = lazy(() => import('./pages/RacePostersPage'));
 const RaceEnterPage = lazy(() => import('./pages/RaceEnterPage'));
 const FinishLinePage = lazy(() => import('./pages/FinishLinePage'));
+const BroadcastPage = lazy(() => import('./pages/BroadcastPage'));
+const ScorePage = lazy(() => import('./pages/ScorePage'));
 const CompetitionRegisterPage = lazy(() => import('./pages/CompetitionRegisterPage'));
 const LeaguesPage = lazy(() => import('./pages/LeaguesPage'));
 const LeagueCreatePage = lazy(() => import('./pages/LeagueCreatePage'));
@@ -114,12 +118,16 @@ export default function App() {
       <Route path="/s/:code" element={<ScoreboardViewPage />} />
       <Route path="/match/:kind/:id" element={<MatchCentrePage />} />
       <Route path="/score" element={<QuickScorePage />} />
+      <Route path="/tv" element={<TvGuidePage />} />
+      <Route path="/tv/wall" element={<TvWallPage />} />
+      <Route path="/tv/rotate" element={<TvPage />} />
       <Route path="/tv/:id" element={<TvPage />} />
       <Route path="/print/:id" element={<PrintPage />} />
       <Route path="/c" element={<CourtPage />} />
       <Route path="/c/:code" element={<CourtPage />} />
       <Route path="/e/:id" element={<PublicEventPage />} />
       <Route path="/a/:id" element={<ActivityPublicPage />} />
+      <Route path="/scorekeeper" element={<ScorePage />} />
       <Route path="/e/:id/report" element={<ImpactReportPage />} />
       <Route path="/e/:id/poster" element={<PosterPage />} />
       <Route path="/e/:id/embed" element={<EmbedPage />} />
@@ -175,6 +183,7 @@ export default function App() {
           <Route path="golf/:id" element={<GolfDayPage />} />
           <Route path="races/:id/enter" element={<RaceEnterPage />} />
           <Route path="races/:id/line" element={<FinishLinePage />} />
+          <Route path="broadcast/:id" element={<BroadcastPage />} />
           <Route path="competitions/:id" element={<CompetitionPage />} />
           <Route path="competitions/:id/register" element={<CompetitionRegisterPage />} />
           <Route path="circles" element={<CirclesPage />} />

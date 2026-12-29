@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Clock, DoorOpen, Image as ImageIcon, Package, Timer } from 'lucide-react';
-import { POSTER_SCHEMES, defaultScheme, packLine, venueTime } from '@chabuka/shared';
+import { POSTER_SCHEMES, defaultScheme, packLine, packPoints, venueTime } from '@chabuka/shared';
+import { PackEditor, PackList, fromDrafts, toDraft } from './PackPoints';
 import type { RaceSettings } from '@chabuka/shared';
 import { runAction } from '../lib/api';
 import type { RaceView } from '../lib/races';
@@ -47,6 +48,7 @@ export function SchemeSwatches({ primary, accent, onPick }: { primary: string; a
 export function RaceDayPanel({ view }: { view: RaceView }) {
   const s = view.settings as RaceSettings;
   const pack = packLine(s);
+  const points = packPoints(s);
   const distances = [...view.distances].sort((a, b) => a.starts_at.localeCompare(b.starts_at));
   if (!s.gatesOpenAt && !pack && !s.lateStartMinutes && distances.length < 2) return null;
   return (
@@ -66,7 +68,12 @@ export function RaceDayPanel({ view }: { view: RaceView }) {
         {s.lateStartMinutes ? (
           <p className="m-0 flex items-center gap-2 text-[14px] text-muted"><Timer size={16} /> Be on time: no joining a race more than {s.lateStartMinutes} minutes after its start.</p>
         ) : null}
-        {pack ? (
+        {points.length ? (
+          <div className="flex flex-col gap-2">
+            <p className="m-0 flex items-center gap-2 text-[14px] font-bold"><Package size={16} className="text-muted" /> Race-pack collection{points.length > 1 ? `: any of ${points.length} places` : ''}</p>
+            <PackList points={points} zone={view.race.time_zone} />
+          </div>
+        ) : pack ? (
           <p className="m-0 flex items-start gap-2 text-[14px]"><Package size={16} className="mt-0.5 shrink-0 text-muted" /> <span><strong>Race-pack collection:</strong> {pack}</span></p>
         ) : null}
       </Card>
@@ -79,11 +86,8 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
   const [gates, setGates] = useState(s.gatesOpenAt ?? '');
   const [late, setLate] = useState(s.lateStartMinutes ? String(s.lateStartMinutes) : '');
   const [ageGroups, setAgeGroups] = useState(!!s.ageGroups);
-  const [packDate, setPackDate] = useState(s.pack?.date ?? '');
-  const [packFrom, setPackFrom] = useState(s.pack?.from ?? '');
-  const [packTo, setPackTo] = useState(s.pack?.to ?? '');
-  const [packPlace, setPackPlace] = useState(s.pack?.place ?? '');
-  const [packNote, setPackNote] = useState(s.pack?.note ?? '');
+  const [tvLive, setTvLive] = useState(s.tvLive !== false);
+  const [packs, setPacks] = useState(() => packPoints(s).map(toDraft));
   const [primary, setPrimary] = useState(s.brand?.primary ?? defaultBrand(view).primary);
   const [accent, setAccent] = useState(s.brand?.accent ?? defaultBrand(view).accent);
   const [logo, setLogo] = useState<string | null>(s.brand?.logoUrl ?? view.race.host_logo_url ?? null);
@@ -92,9 +96,9 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
   const [saved, setSaved] = useState(false);
 
   const save = async () => {
-    const anyPack = packDate || packFrom || packTo || packPlace;
-    if (anyPack && !(packDate && packFrom && packTo && packPlace.trim())) {
-      setError('For race-pack collection, give the day, the start and end times, and the place.');
+    const pack = fromDrafts(packs);
+    if ('error' in pack) {
+      setError(pack.error);
       return;
     }
     setBusy(true);
@@ -109,7 +113,9 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
             gatesOpenAt: gates || null,
             lateStartMinutes: late ? Number(late) : null,
             ageGroups,
-            pack: anyPack ? { date: packDate, from: packFrom, to: packTo, place: packPlace.trim(), ...(packNote.trim() ? { note: packNote.trim() } : {}) } : null,
+            tvLive,
+            pack: pack.points[0] ?? null,
+            packPoints: pack.points,
             brand: { primary, accent, logoUrl: logo },
           },
         },
@@ -141,14 +147,12 @@ export function RaceDayEditor({ view, token, onSaved }: { view: RaceView; token:
           <input type="checkbox" checked={ageGroups} onChange={(e) => setAgeGroups(e.target.checked)} className="h-5 w-5" />
           Results by age group (entrants pick their group; no date of birth asked)
         </label>
+        <label className="flex items-center gap-2 text-[14px]">
+          <input type="checkbox" checked={tvLive} onChange={(e) => setTvLive(e.target.checked)} className="h-5 w-5" />
+          Show finish times on Chabuka TV before you publish them, marked provisional
+        </label>
         <strong className="text-[14px]">Race-pack collection</strong>
-        <div className="grid grid-cols-3 gap-3">
-          <Field label="Day"><input type="date" className={fieldCls} value={packDate} onChange={(e) => setPackDate(e.target.value)} /></Field>
-          <Field label="From"><input type="time" className={fieldCls} value={packFrom} onChange={(e) => setPackFrom(e.target.value)} /></Field>
-          <Field label="To"><input type="time" className={fieldCls} value={packTo} onChange={(e) => setPackTo(e.target.value)} /></Field>
-        </div>
-        <Field label="Place"><input className={fieldCls} value={packPlace} maxLength={120} onChange={(e) => setPackPlace(e.target.value)} placeholder="East Park Mall, main entrance" /></Field>
-        <Field label="What to bring (optional)"><input className={fieldCls} value={packNote} maxLength={300} onChange={(e) => setPackNote(e.target.value)} placeholder="Your ID and entry confirmation" /></Field>
+        <PackEditor value={packs} onChange={setPacks} />
         <strong className="text-[14px]">Look of your posters</strong>
         <SchemeSwatches primary={primary} accent={accent} onPick={(p, a) => { setPrimary(p); setAccent(a); }} />
         <div className="flex flex-wrap items-end gap-4">

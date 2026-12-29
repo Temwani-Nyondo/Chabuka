@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   POSTER_SCHEMES,
+  packLine,
+  packPoints,
+  raceSettingsSchema,
   chunkPath,
   defaultScheme,
   poiTypesFor,
@@ -235,5 +238,16 @@ describe('poster colour schemes', () => {
     expect(defaultScheme('ride').key).toBe('road');
     expect(defaultScheme('run').key).toBe('chabuka');
     expect(defaultScheme(null).key).toBe('chabuka');
+  });
+});
+
+describe('several places to collect from', () => {
+  const at = (date: string, place: string) => ({ date, from: '10:00', to: '17:00', place });
+  it('lists them earliest first, and still reads a race saved with one', () => {
+    const s = raceSettingsSchema.parse({ packPoints: [at('2027-02-05', 'Msasa'), at('2027-02-04', 'East Park')] });
+    expect(packPoints(s).map((p) => p.place)).toEqual(['East Park', 'Msasa']);
+    expect(packLine(s)).toContain('East Park; or Friday');
+    expect(packPoints(raceSettingsSchema.parse({ pack: at('2027-02-05', 'Msasa') }))).toHaveLength(1);
+    expect(packPoints(raceSettingsSchema.parse({}))).toEqual([]);
   });
 });

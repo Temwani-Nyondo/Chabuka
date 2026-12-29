@@ -12,6 +12,9 @@ vi.mock('./waitapp.js', () => ({
 }));
 
 const r = await import('./races.js');
+const { raceBoard } = await import('./tvEvents.js');
+const bc = await import('./broadcast.js');
+const sl = await import('./scoreLinks.js');
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const ORG = id(1);
@@ -31,6 +34,9 @@ function world() {
     race_results: new Map(),
     race_finish_marks: new Map(),
     race_officials: new Map(),
+    race_split_marks: new Map(),
+    score_links: new Map(),
+    score_link_log: new Map(),
     competition_sponsors: new Map(),
     profiles: new Map(),
     sports: new Map(),
@@ -387,5 +393,147 @@ describe('following roads (Google, capped)', () => {
     await expect(r.snapRoute(w.client, STRANGER, { competitionId: w.competitionId, mode: 'tap', points: line(2) }, { fetch: google().f, key: 'k', now: NOW })).rejects.toThrow(/organiser/);
     const out = await r.snapRoute(w.client, ORG, { competitionId: w.competitionId, mode: 'tap', points: line(2) }, { fetch: google().f, key: '', now: NOW });
     expect(out).toMatchObject({ points: null, reason: 'unavailable' });
+  });
+});
+
+describe('"I have started" and the race TV', () => {
+  const START = new Date('2026-12-06T05:31:00+02:00');
+  const enter = async (w: Awaited<ReturnType<typeof race>>, extra: Record<string, unknown> = {}) =>
+    ((await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!, extra), { now: NOW })) as { entryId: string }).entryId;
+  const board = async (w: Awaited<ReturnType<typeof race>>, now = new Date(START.getTime() + 600_000)) =>
+    raceBoard(w.client, w.t.competitions!.get(w.competitionId) as never, now);
+
+  it('only the entrant, only around the start; it can be taken back; no finish time comes of it', async () => {
+    const w = await race();
+    const entryId = await enter(w);
+    await expect(r.selfStart(w.client, STRANGER, { entryId }, { now: START })).rejects.toThrow(/not found/);
+    await expect(r.selfStart(w.client, RUNNER, { entryId }, { now: NOW })).rejects.toThrow(/an hour before/);
+    await r.selfStart(w.client, RUNNER, { entryId }, { now: START });
+    await r.selfStart(w.client, RUNNER, { entryId }, { now: new Date(START.getTime() + 60_000) });
+    expect((await board(w)).distances[0]!.onCourse).toEqual([expect.objectContaining({ name: 'Ann Banda', startedAt: START.toISOString() })]);
+    expect((await board(w)).distances[0]!.finishers).toEqual([]);
+    await r.selfStart(w.client, RUNNER, { entryId, undo: true }, { now: START });
+    expect((await board(w)).distances[0]!.onCourse).toEqual([]);
+  });
+
+  it('unpublished finishes show as provisional unless the organiser turns that off; young bands are shortened', async () => {
+    const w = await race();
+    const settings = { ...(w.t.competitions!.get(w.competitionId)!['race_settings'] as object), ageGroups: true };
+    await r.updateRaceSettings(w.client, ORG, { competitionId: w.competitionId, settings });
+    const entryId = await enter(w, { ageGroup: 'U20' });
+    await r.startGun(w.client, ORG, { distanceId: w.distanceIds[0], at: START.toISOString() });
+    await r.finishMark(w.client, ORG, { distanceId: w.distanceIds[0], bib: 1, clientId: 'a-mark-0001', deviceAt: new Date(START.getTime() + 1_500_000).toISOString() }, { now: new Date(START.getTime() + 1_500_000) });
+    await expect(r.selfStart(w.client, RUNNER, { entryId }, { now: START })).rejects.toThrow(/already recorded/);
+    const shown = await board(w);
+    expect(shown.provisional).toBe(true);
+    expect(shown.distances[0]!.finishers).toEqual([expect.objectContaining({ name: 'Ann B.', seconds: 1500 })]);
+    await r.updateRaceSettings(w.client, ORG, { competitionId: w.competitionId, settings: { ...settings, tvLive: false } });
+    const hidden = await board(w);
+    expect(hidden.distances[0]).toMatchObject({ finished: 1, finishers: [] });
+    expect(hidden.provisional).toBe(false);
+  });
+});
+
+describe('the broadcast and timing points', () => {
+  const START = new Date('2026-12-06T05:31:00+02:00');
+  const after = (s: number) => new Date(START.getTime() + s * 1000);
+  const tap = (distanceId: string, km: number, bib: number, s: number) => ({ distanceId, km, bib, clientId: `tap-${km}-${bib}-${s}`, deviceAt: after(s).toISOString() });
+
+  const setPoints = (w: Awaited<ReturnType<typeof race>>, who: string, distanceId: string, km: number[], extra: Record<string, unknown> = {}) =>
+    bc.saveBroadcast(w.client, who, { competitionId: w.competitionId, broadcast: {}, splitPoints: [{ distanceId, km }], ...extra });
+
+  it('only the organiser sets timing points, and only the line crew records at them', async () => {
+    const w = await race();
+    const ten = w.distanceIds[1]!;
+    await expect(setPoints(w, STRANGER, ten, [5])).rejects.toThrow(/organiser/);
+    await expect(setPoints(w, ORG, ten, [10])).rejects.toThrow(/before the finish/);
+    await setPoints(w, ORG, ten, [5, 2.5, 5]);
+    await expect(bc.splitMark(w.client, ORG, tap(ten, 5, 500, 1400), { now: after(1400) })).rejects.toThrow(/Start the clock/);
+    await r.startGun(w.client, ORG, { distanceId: ten, at: START.toISOString() });
+    await expect(bc.splitMark(w.client, STRANGER, tap(ten, 5, 500, 1400), { now: after(1400) })).rejects.toThrow(/officials/);
+    await expect(bc.splitMark(w.client, ORG, tap(ten, 7, 500, 1400), { now: after(1400) })).rejects.toThrow(/no longer set up/);
+  });
+
+  it('the screen ranks each point, works out the section time, and a second tap or an undo does not move the finish', async () => {
+    const w = await race();
+    const ten = w.distanceIds[1]!;
+    await r.enterRace(w.client, RUNNER, runner(w.competitionId, ten), { now: NOW });
+    await setPoints(w, ORG, ten, [2.5, 5]);
+    await r.startGun(w.client, ORG, { distanceId: ten, at: START.toISOString() });
+    await bc.splitMark(w.client, ORG, tap(ten, 2.5, 500, 700), { now: after(700) });
+    const five = tap(ten, 5, 500, 1400);
+    await bc.splitMark(w.client, ORG, five, { now: after(1400) });
+    expect(await bc.splitMark(w.client, ORG, five, { now: after(1401) })).toMatchObject({ state: 'duplicate' });
+    const again = await bc.splitMark(w.client, ORG, tap(ten, 5, 500, 1500), { now: after(1500) });
+    expect(again).toMatchObject({ warning: expect.stringMatching(/already/) });
+    const d = (await raceBoard(w.client, w.t.competitions!.get(w.competitionId) as never, after(1600))).distances[1]!;
+    expect(d.checkpoints.map((c) => c.km)).toEqual([2.5, 5]);
+    expect(d.checkpoints[1]!.runners).toEqual([expect.objectContaining({ bib: 500, seconds: 1400, sectionKm: 2.5, sectionSeconds: 700 })]);
+    expect(d.finishers).toEqual([]);
+    expect(w.t.race_results!.size).toBe(0);
+  });
+
+  it('only the organiser changes the broadcast, and junk links are refused', async () => {
+    const w = await race();
+    const broadcast = { message: 'Prizes at 11:00', hidden: ['map'] };
+    await expect(bc.saveBroadcast(w.client, STRANGER, { competitionId: w.competitionId, broadcast })).rejects.toThrow(/organiser/);
+    await expect(bc.saveBroadcast(w.client, ORG, { competitionId: w.competitionId, broadcast: { slides: [{ id: 'a', kind: 'image', url: 'javascript:alert(1)' }] } })).rejects.toThrow();
+    await bc.saveBroadcast(w.client, ORG, { competitionId: w.competitionId, broadcast, tvLive: false });
+    const setup = await bc.getBroadcastSetup(w.client, ORG, w.competitionId);
+    expect(setup).toMatchObject({ tvLive: false, broadcast: { message: 'Prizes at 11:00', hidden: ['map'], sponsorBadge: true } });
+    await expect(bc.getBroadcastSetup(w.client, STRANGER, w.competitionId)).rejects.toThrow(/organiser/);
+  });
+});
+
+describe('one save, or none', () => {
+  it('a refused video link or timing point leaves everything as it was', async () => {
+    const w = await race();
+    const before = structuredClone(w.t.competitions!.get(w.competitionId));
+    const broadcast = { message: 'New message' };
+    await expect(bc.saveBroadcast(w.client, ORG, { competitionId: w.competitionId, broadcast, streamUrl: 'not a link' })).rejects.toThrow(/live stream/);
+    await expect(bc.saveBroadcast(w.client, ORG, { competitionId: w.competitionId, broadcast, splitPoints: [{ distanceId: w.distanceIds[1], km: [50] }] })).rejects.toThrow(/before the finish/);
+    expect(w.t.competitions!.get(w.competitionId)).toEqual(before);
+  });
+});
+
+describe('scorekeeper links', () => {
+  const START = new Date('2026-12-06T05:31:00+02:00');
+  const after = (s: number) => new Date(START.getTime() + s * 1000);
+  const PHONE = 'device-aaaaaaaaaaaaaaaa';
+  const OTHER = 'device-bbbbbbbbbbbbbbbb';
+  const make = async (w: Awaited<ReturnType<typeof race>>) => (await sl.createScoreLink(w.client, ORG, { eventId: w.competitionId, forName: 'Joseph Phiri' }, { now: START })).token;
+  const finish = (distanceId: string, clientId: string) => ({ distanceId, bib: 1, clientId, deviceAt: after(1500).toISOString() });
+
+  it('only the organiser makes one; the first phone keeps it; it can be switched off and it runs out', async () => {
+    const w = await race();
+    await expect(sl.createScoreLink(w.client, STRANGER, { eventId: w.competitionId, forName: 'Me' })).rejects.toThrow(/organiser/);
+    const token = await make(w);
+    expect([...w.t.score_links!.values()][0]!['token_hash']).not.toBe(token);
+    expect(await sl.openScoreLink(w.client, { token, device: PHONE }, { now: START })).toMatchObject({ state: 'who', forName: 'Joseph Phiri' });
+    await sl.openScoreLink(w.client, { token, device: PHONE, name: 'Joe P', phone: '0977 000 111' }, { now: START });
+    await expect(sl.openScoreLink(w.client, { token, device: OTHER, name: 'Someone', phone: '0977000222' }, { now: START })).rejects.toThrow(/another phone/);
+    await expect(sl.openScoreLink(w.client, { token, device: PHONE }, { now: after(10 * 86400) })).rejects.toThrow(/run out/);
+    const list = await sl.listScoreLinks(w.client, ORG, w.competitionId);
+    expect(list.links[0]).toMatchObject({ forName: 'Joseph Phiri', openedBy: 'Joe P', openedPhone: '0977 000 111' });
+    await sl.revokeScoreLink(w.client, ORG, { linkId: list.links[0]!.id });
+    await expect(sl.openScoreLink(w.client, { token, device: PHONE }, { now: START })).rejects.toThrow(/switched this link off/);
+  });
+
+  it('records for its own race only, keeps a log, and cannot touch another race or kind of event', async () => {
+    const w = await race();
+    const token = await make(w);
+    await sl.openScoreLink(w.client, { token, device: PHONE, name: 'Joe P', phone: '0977000111' }, { now: START });
+    await r.enterRace(w.client, RUNNER, runner(w.competitionId, w.distanceIds[0]!), { now: NOW });
+    await r.startGun(w.client, ORG, { distanceId: w.distanceIds[0], at: START.toISOString() });
+    const write = (action: string, input: Record<string, unknown>, device = PHONE) => sl.scoreWrite(w.client, { token, device, action, input }, { now: after(1500) });
+    await expect(write('finish', finish(w.distanceIds[0]!, 'link-0001'), OTHER)).rejects.toThrow(/another phone/);
+    await write('finish', finish(w.distanceIds[0]!, 'link-0002'));
+    expect(w.t.race_results!.size).toBe(1);
+    w.t.race_distances!.set(id(90), { id: id(90), competition_id: id(91), name: 'Elsewhere', gun_started_at: START.toISOString() });
+    w.t.race_finish_marks!.set(id(92), { id: id(92), distance_id: id(90), bib: 1, voided: false });
+    await expect(write('finish', finish(id(90), 'link-0003'))).rejects.toThrow(/not part/);
+    await expect(write('void_finish', { markId: id(92) })).rejects.toThrow(/not part/);
+    await expect(write('golf', { scores: [] })).rejects.toThrow(/not part/);
+    expect((await sl.listScoreLinks(w.client, ORG, w.competitionId)).links[0]!.entries.map((e) => e.what)).toEqual(['Finish: bib 1']);
   });
 });

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { CTA_LABELS, LEVEL_LABELS } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import { TeamBadge } from './ui/sport';
+import { sportLabel } from './GameCard';
 import { acceptChallengeAction, declineChallengeAction, proposeTimeAction } from '../lib/api';
 import type { ChallengeListing } from '../lib/teams';
 
@@ -58,11 +60,12 @@ export default function ChallengeCard({
   return (
     <div className="card">
       <div className="row">
-        <strong>{challenge.target_team_id ? `${team?.name ?? 'A team'} sent a challenge` : `${team?.name ?? 'A team'} is looking for an opponent`}</strong>
+        {team ? <TeamBadge team={team} sportName={sport?.name} /> : null}
+        <strong style={{ flex: 1, minWidth: 0 }}>{challenge.target_team_id ? `${team?.name ?? 'A team'} sent a challenge` : `${team?.name ?? 'A team'} is looking for an opponent`}</strong>
         <span className="tag">{challenge.status === 'open' ? 'Open' : 'New time proposed'}</span>
       </div>
       <p className="muted">
-        {sport?.name ?? 'Sport'}
+        {sport ? sportLabel(sport.name) : 'Sport'}
         {challenge.format ? ` · ${challenge.format}` : ''}
         {challenge.level ? ` · ${LEVEL_LABELS[challenge.level]}` : ''}
         {challenge.area ? ` · ${challenge.area}` : ''}

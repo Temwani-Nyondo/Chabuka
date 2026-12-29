@@ -1213,6 +1213,12 @@ function Manage({
           ) : null}
           <ManageRow title="Edit details, banner, host and cause" sub="Everything on the Overview tab" onClick={() => setEditOpen(true)} />
           <ManageRow title={`Sponsors (${view.sponsors.length})`} sub="Logos and links by level" onClick={() => setSponsorsOpen(true)} />
+          <Link to={`/broadcast/${c.id}`} className="flex items-center gap-3 px-3.5 py-3 text-ink no-underline hover:bg-surface-2 [&+&]:border-t [&+&]:border-line">
+            <span className="flex-1">
+              <strong className="block">Chabuka TV broadcast</strong>
+              <span className="text-[13px] text-muted">Sponsors, adverts, message and which screens show</span>
+            </span>
+          </Link>
           <Link to={`/rules/competition/${c.id}`} className="flex items-center gap-3 px-3.5 py-3 text-ink no-underline hover:bg-surface-2 [&+&]:border-t [&+&]:border-line">
             <span className="flex-1">
               <strong className="block">Rule book</strong>

@@ -436,6 +436,32 @@ export function openSlots(slots: DaySlot[]): SpaceSlot[] {
     .map((s) => ({ start: s.start, startsAt: s.startsAt, maxHours: 0, unitsFree: s.unitsFree, sessionId: s.sessionId, name: s.name, minutes: s.minutes, price: s.price, end: s.end }));
 }
 
+/** Slot-type spaces: the free slots that follow on from `startTime` back to back, that one included. */
+export function slotRun<T extends { start: string; end?: string; sessionId?: string }>(free: T[], sessionId: string | undefined, startTime: string, max = 8): T[] {
+  const run: T[] = [];
+  let next: string | undefined = startTime;
+  while (run.length < max) {
+    const slot: T | undefined = free.find((s) => s.sessionId === sessionId && s.start === next);
+    if (!slot) break;
+    run.push(slot);
+    next = slot.end;
+  }
+  return run;
+}
+
+/**
+ * The sports that can be played on a space: the ones it names, else the venue's. A name that matches nothing in the
+ * catalogue counts for nothing, so a typing slip never leaves nothing to choose.
+ */
+export function sportsForSpace<T extends { name: string }>(catalogue: T[], spaceSports: string[] | null | undefined, venueSports: string[] | null | undefined): T[] {
+  for (const names of [spaceSports, venueSports]) {
+    const wanted = new Set((names ?? []).map((n) => n.trim().toLowerCase()));
+    const found = catalogue.filter((s) => wanted.has(s.name.toLowerCase()));
+    if (found.length) return found;
+  }
+  return catalogue;
+}
+
 /** A space without slot types, shown as one-hour slots at its hourly price. */
 export function hourlySlotType(window: { open: number; close: number }, hourlyPrice: number | null): SlotType {
   return { id: 'hour', name: '', minutes: 60, price: hourlyPrice, days: [...DAY_KEYS], from: hhmm(window.open), to: window.close >= 1440 ? '24:00' : hhmm(window.close), everyMin: 60 };
@@ -643,6 +669,8 @@ export const requestSpaceSchema = z.object({
   startTime: timeSchema,
   hours: z.number().int().min(1).max(8).default(1),
   sessionId: z.string().min(1).max(40).optional(),
+  /** Slot types: how many back-to-back slots, so two hours of a 30-minute slot is 4. */
+  count: z.number().int().min(1).max(8).default(1),
   /** Tee times: how many golfers (the tee time's length is the venue's interval, so `hours` is ignored). */
   players: z.number().int().min(1).max(4).optional(),
   weeks: z.number().int().min(1).max(12).default(1),
@@ -730,6 +758,8 @@ export const guestBookingSchema = z.object({
   startTime: timeSchema,
   hours: z.number().int().min(1).max(8).default(1),
   sessionId: z.string().min(1).max(40).optional(),
+  /** Slot types: how many back-to-back slots, so two hours of a 30-minute slot is 4. */
+  count: z.number().int().min(1).max(8).default(1),
   players: z.number().int().min(1).max(4).optional(),
   weeks: z.number().int().min(1).max(12).default(1),
   note: z.string().trim().max(300).optional(),

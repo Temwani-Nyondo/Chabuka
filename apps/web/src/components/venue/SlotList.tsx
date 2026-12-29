@@ -52,7 +52,7 @@ function Slot({ slot, space, onPick }: { slot: PublicSlot; space: PublicSpace; o
     soon: 'Too soon to book',
     far: 'Not open yet',
     mine: 'Yours',
-    game: 'Open game',
+    game: 'Open to join',
   };
   const time = (
     <span className="flex w-[64px] shrink-0 flex-col">

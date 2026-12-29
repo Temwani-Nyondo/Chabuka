@@ -318,6 +318,12 @@ function Points({ view, busy, act }: { view: ActivityView; busy: boolean; act: A
       >
         Save points
       </Button>
+      {view.canManage ? (
+        <Section title="Chabuka TV">
+          <p className="m-0 text-[13px] text-muted">A screen for families and supporters, with your sponsors, and links for the people keeping score.</p>
+          <Link to={`/broadcast/${view.id}`} className="btn self-start"><Tv size={15} /> Set up the broadcast</Link>
+        </Section>
+      ) : null}
       <Section title="Public page">
         <label className="flex items-center gap-2 text-[14px]">
           <input type="checkbox" className="h-5 w-5" checked={view.isPublic} disabled={busy} onChange={(e) => void act('update', { seasonId: view.id, isPublic: e.target.checked })} /> Anyone with the link can see the table and results (never pupils' names)

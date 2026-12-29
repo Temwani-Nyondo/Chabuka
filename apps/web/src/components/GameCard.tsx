@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { CROWD_LABELS } from '@chabuka/shared';
 import { Link } from 'react-router-dom';
 import { MapPin, Repeat } from 'lucide-react';
-import { LEVEL_LABELS, dayIn, turnout } from '@chabuka/shared';
+import { LEVEL_LABELS, dayIn, hasSides, turnout } from '@chabuka/shared';
 import { fetchMatchPeople, type MatchListing, type MatchPerson } from '../lib/matches';
 import { priceLabel } from '../lib/waitapp';
 import { WhatsAppInvite } from './ShareInvite';
@@ -57,6 +57,9 @@ export function statusBadge(l: MatchListing): { label: string; tone: 'live' | 'h
   const m = l.match;
   if (m.status === 'cancelled') return { label: 'Cancelled', tone: 'live' };
   if (m.status === 'postponed') return { label: 'Postponed', tone: 'hl' };
+  // A run has no result to wait for: once it is over it is done.
+  const outing = m.kind === 'players' && !hasSides(l.sport?.name);
+  if (outing && (m.status === 'finished' || m.status === 'no_result' || Date.now() - new Date(m.starts_at).getTime() > 4 * 3600 * 1000)) return { label: 'Done', tone: 'muted' };
   if (m.status === 'finished') return { label: 'Finished', tone: 'muted' };
   if (m.status === 'no_result') return { label: 'No result', tone: 'muted' };
   const startedAgo = Date.now() - new Date(m.starts_at).getTime();
@@ -209,7 +212,7 @@ export function NextGameHero({ listing, laterDates = [] }: { listing: MatchListi
   return (
     <article className="overflow-hidden rounded-[20px] border border-line bg-surface shadow-[var(--shadow-lg)]">
       <Link to={`/games/${match.id}`} className="relative block h-[150px] text-white no-underline">
-        <img src={backdropFor(sport?.name, match.format)} alt="" className="h-full w-full object-cover" />
+        <img src={backdropFor(sport?.name, match.format, false, true)} alt="" className="h-full w-full object-cover" />
         <span className="absolute inset-0 bg-black/40" aria-hidden="true" />
         <span className="absolute left-3.5 top-3 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[12px] font-bold text-[#1b3fd8]">
           <SportIcon name={sport?.name} size={13} strokeWidth={2.2} />

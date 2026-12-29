@@ -5,6 +5,8 @@ import {
   daySlots,
   fromPrice,
   openSlots,
+  slotRun,
+  sportsForSpace,
   openStatus,
   slotTypeSchema,
   closuresAsBookings,
@@ -254,5 +256,27 @@ describe('openStatus', () => {
     const closure = { space_id: null, starts_at: venueInstant(DATE, '08:00').toISOString(), ends_at: venueInstant(DATE, '12:00').toISOString() };
     expect(openStatus(hours, [closure], venueInstant(DATE, '10:00')).next).toEqual({ ymd: DATE, time: '12:00' });
     expect(openStatus(hours, [{ ...closure, space_id: 's' }], venueInstant(DATE, '10:00')).open).toBe(true);
+  });
+});
+
+describe('back-to-back slots', () => {
+  const at = (start: string, end: string, sessionId = 'a') => ({ start, end, sessionId });
+  const free = [at('17:00', '17:30'), at('17:30', '18:00'), at('17:30', '18:00', 'b'), at('18:00', '18:30'), at('19:00', '19:30')];
+  it('runs on only while the same slot type follows straight after', () => {
+    expect(slotRun(free, 'a', '17:00').map((s) => s.start)).toEqual(['17:00', '17:30', '18:00']);
+    expect(slotRun(free, 'a', '17:00', 2)).toHaveLength(2);
+    expect(slotRun(free, 'b', '17:30')).toHaveLength(1);
+    expect(slotRun(free, 'a', '18:30')).toEqual([]);
+  });
+});
+
+describe('the sports a space is for', () => {
+  const all = [{ name: 'Football' }, { name: 'padel' }, { name: 'tennis' }];
+  const names = (space: string[], venue: string[]) => sportsForSpace(all, space, venue).map((s) => s.name);
+  it('is what the space names, else the venue, else anything', () => {
+    expect(names(['Padel'], ['Football', 'padel'])).toEqual(['padel']);
+    expect(names([], ['Football', 'Tennis'])).toEqual(['Football', 'tennis']);
+    expect(names(['5-a-side'], ['Football'])).toEqual(['Football']);
+    expect(names([], [])).toHaveLength(3);
   });
 });

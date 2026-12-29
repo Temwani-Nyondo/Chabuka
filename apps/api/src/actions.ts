@@ -122,6 +122,8 @@ import {
   withdrawEntry,
   withdrawResult,
 } from './competitions.js';
+import { saveBroadcast, splitMark, voidSplit } from './broadcast.js';
+import { createScoreLink, revokeScoreLink } from './scoreLinks.js';
 import type {
   UpdateMatchInput,
   ActionResult,
@@ -2294,8 +2296,20 @@ export async function runAction(
       return races.moveRaceEntry(privilegedClient(db), userId, body);
     case 'check_in_runner':
       return races.checkInRunner(privilegedClient(db), userId, body);
+    case 'self_start_race':
+      return races.selfStart(privilegedClient(db), userId, body);
     case 'start_gun':
       return races.startGun(privilegedClient(db), userId, body);
+    case 'save_broadcast':
+      return saveBroadcast(privilegedClient(db), userId, body);
+    case 'create_score_link':
+      return createScoreLink(privilegedClient(db), userId, body);
+    case 'revoke_score_link':
+      return revokeScoreLink(privilegedClient(db), userId, body);
+    case 'split_mark':
+      return splitMark(privilegedClient(db), userId, body);
+    case 'void_split':
+      return voidSplit(privilegedClient(db), userId, body);
     case 'finish_mark':
       return races.finishMark(privilegedClient(db), userId, body);
     case 'void_mark':

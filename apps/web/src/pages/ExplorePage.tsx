@@ -23,6 +23,7 @@ import type { ChallengeListing } from '../lib/teams';
 import { fetchVenues } from '../lib/venues';
 import { fetchCompetitions } from '../lib/competitions';
 import { sportBackdrop } from '../lib/sportArt';
+import { SportThumb } from '../components/ui/sport';
 import { fetchCircles } from '../lib/circles';
 import type { CircleListing } from '../lib/circles';
 import { useMatchActions } from '../lib/useMatchActions';
@@ -370,11 +371,7 @@ export default function ExplorePage() {
               <ListRow
                 key={competition.id}
                 to={competitionPath(competition)}
-                leading={
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
-                    <Trophy size={20} />
-                  </span>
-                }
+                leading={<SportThumb name={nameOfSport(competition.sport_id)} size={48} />}
                 title={competition.name}
                 sub={compSub(competition, entryTeamIds.length, sports)}
                 trailing={<Badge tone={competition.status === 'registration' ? 'hl' : competition.status === 'live' ? 'brand' : 'muted'}>{competitionStatusLabel(competition.status, competition.starts_on, new Date(), competition.kind)}</Badge>}
@@ -456,5 +453,5 @@ function competitionPath(c: Competition): string {
 
 function compSub(c: Competition, entries: number, sports: Sport[]): string {
   const sport = sportLabel(sports.find((s) => s.id === c.sport_id)?.name) || null;
-  return [CATEGORY_LABELS[c.category], sport, c.kind === 'golf_day' ? 'Golf day' : formatLabel(c.format), c.kind === 'race' || c.kind === 'golf_day' ? null : `${entries}/${c.max_entries} teams`, c.area].filter(Boolean).join(' · ');
+  return [sport, CATEGORY_LABELS[c.category], c.kind === 'golf_day' ? 'Golf day' : formatLabel(c.format), c.kind === 'race' || c.kind === 'golf_day' ? null : `${entries}/${c.max_entries} teams`, c.area].filter(Boolean).join(' · ');
 }

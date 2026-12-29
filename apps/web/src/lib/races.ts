@@ -53,6 +53,7 @@ export interface RaceEntry {
   status: 'pending_payment' | 'confirmed' | 'cancelled' | 'refunded';
   bib: number | null;
   paid_ref: string | null;
+  self_started_at?: string | null;
   checked_in_at: string | null;
   result?: { gun_seconds: number | null; chip_seconds: number | null; status: ResultStatus; overall_pos: number | null } | null;
   private?: { phone: string; emergency_name: string; emergency_phone: string; medical_note: string | null } | null;
@@ -120,6 +121,8 @@ export interface ResultRow {
 }
 
 export interface LineState {
+  splitPoints: number[];
+  splits: { id: string; km: number; bib: number; runner: string | null; time: string | null }[];
   race: { id: string; name: string };
   distance: { id: string; name: string; gunStartedAt: string | null; km: number };
   otherDistances: { id: string; name: string; gunStartedAt: string | null }[];
@@ -190,7 +193,7 @@ export async function geocodeArea(area: string): Promise<{ lat: number; lng: num
 
 /** What a race shows when the organiser hasn't uploaded a banner: no court for running or riding, so the bib. */
 export function raceBannerFallback(view: Pick<RaceView, 'discipline' | 'sportName'>): string {
-  return sportBackdrop(view.discipline === 'ride' ? 'cycling' : (view.sportName ?? 'running'));
+  return sportBackdrop(view.discipline === 'ride' ? 'cycling' : (view.sportName ?? 'running'), null, false, true);
 }
 
 /** Saves a text file (GPX route, CSV): to Downloads in the app, a browser download on the web. Failures show in the saved bar. */

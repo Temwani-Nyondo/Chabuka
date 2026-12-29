@@ -6,7 +6,7 @@ import { tvView } from './tv.js';
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 function world(visibility = 'public') {
-  const t: Record<string, Map<string, Row>> = Object.fromEntries(['competitions', 'sports', 'competition_courts', 'fixtures', 'teams', 'scoreboards'].map((n) => [n, new Map<string, Row>()]));
+  const t: Record<string, Map<string, Row>> = Object.fromEntries(['competitions', 'sports', 'competition_courts', 'competition_sponsors', 'fixtures', 'teams', 'scoreboards'].map((n) => [n, new Map<string, Row>()]));
   const svc = { from: (n: string) => new FakeQuery(t[n]!, (x) => String(x['id'] ?? Math.random())) } as never;
   t['sports']!.set(id(40), { id: id(40), name: 'Football' });
   t['competitions']!.set(id(10), { id: id(10), name: 'Cup', kind: 'tournament', sport_id: id(40), status: 'live', stream_url: 'https://youtu.be/abc123XYZ_-', visibility });

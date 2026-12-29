@@ -2,7 +2,7 @@ import { useDataChanged } from '../lib/dataChanged';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, Download, EyeOff, Flag, HandHeart, MapPin, Search, Timer, Upload, Users } from 'lucide-react';
-import { CATEGORY_LABELS, POI_LABELS, packLine, RESULT_STATUS_LABELS, formatDuration, parseResultsCsv, raceWords, toGpx, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
+import { CATEGORY_LABELS, POI_LABELS, RESULT_STATUS_LABELS, formatDuration, parseResultsCsv, raceWords, toGpx, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
 import type { CompetitionCategory, CsvResultRow } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { runAction } from '../lib/api';
@@ -19,6 +19,7 @@ import { Badge, Button, ButtonLink, Card, Chip, EmptyState, ErrorNote, ListRow, 
 import PublishToCircle from '../components/PublishToCircle';
 import { RaceDayEditor, RaceDayPanel } from '../components/RaceDay';
 import { RaceSetup } from '../components/RaceSetup';
+import { SelfStart } from '../components/SelfStart';
 import { fieldCls } from '../components/CompetitionForms';
 
 // A race: the event page runners see (distances, course maps, start list, results) and, for the organiser, everything
@@ -170,7 +171,7 @@ export default function RacePage() {
 // --- Overview ---------------------------------------------------------------------------------
 
 function Overview({ view, token, act }: { view: RaceView; token: string; act: Act }) {
-  const { race, settings } = view;
+  const { race } = view;
   const cancelled = race.status === 'cancelled';
   const pullOut = (e: RaceView['mine'][number]) => {
     if (!window.confirm(`Pull ${e.runner_name} out of ${race.name}? The place is freed and the bib number is not given back.`)) return;
@@ -213,12 +214,22 @@ function Overview({ view, token, act }: { view: RaceView; token: string; act: Ac
               );
             })}
           </Card>
+          {cancelled
+            ? null
+            : view.mine.map((e) => {
+                const d = view.distances.find((x) => x.id === e.distance_id);
+                return d && e.status === 'confirmed' && !e.result ? (
+                  <SelfStart key={e.id} token={token} raceId={view.race.id} entry={e} startsAt={d.starts_at} gunStarted={!!d.gun_started_at} act={act} />
+                ) : null;
+              })}
           {view.mine.some((e) => e.paid_ref && e.status === 'confirmed') && !view.isOrganiser && !cancelled ? <p className="m-0 text-[13px] text-muted">To pull out of a paid entry, ask the organiser: refunds are handled on WaitApp under their policy.</p> : null}
-          {packLine(settings) && !cancelled ? <p className="m-0 text-[13px] text-muted">Race-pack collection: {packLine(settings)}</p> : null}
         </Section>
       ) : null}
 
       {cancelled ? null : <RaceDayPanel view={view} />}
+      {cancelled || race.visibility === 'private' ? null : (
+        <ButtonLink to={`/tv/${race.id}`} className="self-start">Watch on Chabuka TV</ButtonLink>
+      )}
 
       <Section title="Distances">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -781,6 +792,12 @@ function SalesStaff({ view, token, act, reload }: { view: RaceView; token: strin
         <p className="muted">Anyone can see the distances and pick a sponsor package here, without signing in.</p>
         <ButtonLink to={`/e/${view.race.id}`} size="sm" variant="secondary">
           Open the public page
+        </ButtonLink>
+      </Section>
+      <Section title="Chabuka TV">
+        <p className="m-0 text-[13px] text-muted">Sponsors, adverts, the message, which screens show and where runners are timed along the way.</p>
+        <ButtonLink to={`/broadcast/${view.race.id}`} className="self-start">
+          Set up the broadcast
         </ButtonLink>
       </Section>
       <Section title="Sponsors">

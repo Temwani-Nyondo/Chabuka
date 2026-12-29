@@ -215,6 +215,8 @@ export const SIDE_CONTEST_LABELS: Record<SideContest, string> = { longest_drive:
 export const golfDaySettingsSchema = z.object({
   courseId: golfUuid,
   scoring: z.enum(['stroke', 'stableford']).default('stableford'),
+  /** Show the leaderboard on the TV while the round is still being played, marked provisional. */
+  tvLive: z.boolean().default(true),
   /** Handicap allowance, % of the playing handicap (95 for individual stroke play, 100 for Stableford is common). */
   allowancePct: z.number().int().min(0).max(100).default(100),
   startType: z.enum(['tee_times', 'shotgun']).default('tee_times'),

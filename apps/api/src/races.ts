@@ -30,6 +30,7 @@ import {
   POI_OFF_COURSE_M,
   deleteRouteSchema,
   updateRaceSchema,
+  selfStartSchema,
   startGunSchema,
   updateRaceSettingsSchema,
   upsertDistanceSchema,
@@ -49,6 +50,7 @@ import { ENTRY_TRIES, cancelEntry, entriesRefunded, entryNow, entryPaid, saveEnt
 import { notes } from './notes.js';
 import type { Told } from './notes.js';
 import { ActionError, notifyUsers } from './actions.js';
+import { splitPointsOf } from './broadcast.js';
 import { detailColumns } from './competitions.js';
 import { sellerCall } from './sellers.js';
 import { eventNewsToCircle } from './social.js';
@@ -778,6 +780,32 @@ export async function startGun(svc: SupabaseClient, userId: string, raw: unknown
   return { state: 'started', at };
 }
 
+/** A runner says they have set off. It only drives the "running for" clock on screens: official times come from the line. */
+export async function selfStart(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
+  const input = selfStartSchema.parse(raw);
+  const now = deps.now ?? new Date();
+  const { data } = await svc.from('race_entries').select('*').eq('id', input.entryId).maybeSingle();
+  const entry = data as (EntryRow & { self_started_at?: string | null }) | null;
+  if (!entry || entry.user_id !== userId) throw new ActionError(404, 'Entry not found.');
+  if (input.undo) {
+    await svc.from('race_entries').update({ self_started_at: null }).eq('id', entry.id);
+    return { state: 'cleared' };
+  }
+  const { distance, race } = await loadDistance(svc, entry.distance_id);
+  refuseCancelled(race);
+  if (entry.status !== 'confirmed') throw new ActionError(409, 'This entry is not confirmed yet.');
+  const planned = new Date(distance.starts_at).getTime();
+  if (!distance.gun_started_at && (now.getTime() < planned - 60 * 60_000 || now.getTime() > planned + 24 * 60 * 60_000)) {
+    throw new ActionError(409, 'You can do this from an hour before your start.');
+  }
+  const { data: done } = await svc.from('race_results').select('entry_id').eq('entry_id', entry.id).maybeSingle();
+  if (done) throw new ActionError(409, 'Your finish is already recorded.');
+  if (entry.self_started_at) return { state: 'started', at: entry.self_started_at };
+  const at = now.toISOString();
+  await svc.from('race_entries').update({ self_started_at: at }).eq('id', entry.id);
+  return { state: 'started', at };
+}
+
 async function retimeDistance(svc: SupabaseClient, distance: DistanceRow) {
   if (!distance.gun_started_at) return;
   const { data } = await svc.from('race_results').select('entry_id,source').eq('distance_id', distance.id);
@@ -1130,7 +1158,17 @@ export async function getLineState(svc: SupabaseClient, userId: string, distance
   const byBib = new Map(entries.map((e) => [e.bib, e]));
   const { position, repeated } = placeMarks(marks, entries, distance.id);
   const gun = distance.gun_started_at ? new Date(distance.gun_started_at).getTime() : null;
+  const points = splitPointsOf((distance as { split_points?: unknown }).split_points);
+  const { data: splitRows } = points.length ? await svc.from('race_split_marks').select('*').eq('distance_id', distance.id).eq('voided', false).order('recorded_at', { ascending: false }) : { data: [] };
   return {
+    splitPoints: points,
+    splits: ((splitRows ?? []) as { id: string; km: number | string; bib: number; recorded_at: string }[]).slice(0, 120).map((m) => ({
+      id: m.id,
+      km: Number(m.km),
+      bib: m.bib,
+      runner: byBib.get(m.bib)?.runner_name ?? null,
+      time: gun ? formatDuration((new Date(m.recorded_at).getTime() - gun) / 1000) : null,
+    })),
     race: { id: race.id, name: race.name },
     distance: { id: distance.id, name: distance.name, gunStartedAt: distance.gun_started_at, km: distance.distance_km },
     otherDistances: (await distancesOf(svc, race.id)).map((d) => ({ id: d.id, name: d.name, gunStartedAt: d.gun_started_at })),

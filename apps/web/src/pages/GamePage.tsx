@@ -27,6 +27,7 @@ import {
   isoIn,
   scoreboardSportFor,
   activityNoun,
+  hasSides,
 } from '@chabuka/shared';
 import type { Level } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
@@ -237,8 +238,10 @@ export default function GamePage() {
   const spotsLeft = match.capacity == null ? Infinity : Math.max(0, match.capacity - joinedCount);
   // A run is not a "game". Team fixtures are.
   const noun = match.kind === 'team-vs-team' ? 'game' : activityNoun(sport?.name);
+  // A run, walk or ride has no sides, line-ups, score or rule book.
+  const outing = !sides && match.kind === 'players' && !hasSides(sport?.name);
   const sideNames = sides ? [sides.home.name, sides.away.name] : ['Bibs', 'No bibs'];
-  const backdrop = sportBackdrop(sport?.name, match.format);
+  const backdrop = sportBackdrop(sport?.name, match.format, false, true);
 
   return (
     <div className="mx-auto flex max-w-[720px] flex-col gap-5 pb-6">
@@ -335,7 +338,7 @@ export default function GamePage() {
         ) : null}
         {cancelled ? (
           <Card className="border-live p-3.5 text-[14px]">
-            <strong className="text-danger">This game was cancelled.</strong>
+            <strong className="text-danger">This {noun} was cancelled.</strong>
             {ticketing ? <span className="text-muted"> Ticket holders are refunded by WaitApp.</span> : null}
           </Card>
         ) : null}
@@ -452,7 +455,7 @@ export default function GamePage() {
         {!cancelled ? (
           <>
             {(sides || match.team_id) && !finished ? <AvailabilityCard type="match" id={match.id} title="Availability" /> : null}
-            <LineupsPanel type="match" id={match.id} title={sides ? 'Lineups' : 'Sides'} compactWhenEmpty={!sides} />
+            {outing ? null : <LineupsPanel type="match" id={match.id} title={sides ? 'Lineups' : 'Sides'} compactWhenEmpty={!sides} />}
           </>
         ) : null}
 
@@ -464,14 +467,16 @@ export default function GamePage() {
             {match.level ? <InfoRow k="Level" v={LEVEL_LABELS[match.level]} /> : null}
             <InfoRow k="Type" v={match.kind === 'team-vs-team' ? 'Team vs team' : 'Open to join'} />
             <InfoRow k="Entry" v={ticketing ? priceLabel(ticketing) : 'Free'} />
-            <InfoRow
-              k="Rules"
-              v={
-                <Link to={`/rules/match/${match.id}`} className="text-brand-text">
-                  {isOrganiser ? 'View and edit' : 'Read the rule book'}
-                </Link>
-              }
-            />
+            {outing ? null : (
+              <InfoRow
+                k="Rules"
+                v={
+                  <Link to={`/rules/match/${match.id}`} className="text-brand-text">
+                    {isOrganiser ? 'View and edit' : 'Read the rule book'}
+                  </Link>
+                }
+              />
+            )}
             {match.notes ? (
               <div className="border-t border-line px-3.5 py-3 text-[14px]">
                 <span className="mb-1 block text-[13px] text-muted">Notes from the host</span>
@@ -523,7 +528,7 @@ export default function GamePage() {
           <Section title="Host tools">
             <Card className="overflow-hidden">
               {!over ? <ToolRow icon={<Pencil size={18} />} title={`Edit ${noun}`} sub="Time, limit, level and notes" onClick={() => setSheet('edit')} /> : null}
-              {started ? (
+              {started && !outing ? (
                 <ToolRow
                   icon={<Trophy size={18} />}
                   title={hasScore ? 'Correct the score' : over ? 'Add a score' : 'Record the result'}
@@ -566,6 +571,8 @@ export default function GamePage() {
             <strong className="truncate">
               {cancelled
                 ? 'Cancelled'
+                : outing && over
+                  ? 'Done'
                 : finished
                   ? 'Full time'
                   : noResult
@@ -605,7 +612,7 @@ export default function GamePage() {
               Leave
             </Button>
           ) : null}
-          {isOrganiser && started && !over && !cancelled ? (
+          {isOrganiser && started && !over && !cancelled && !outing ? (
             <Button variant="primary" size="lg" onClick={() => setSheet('result')}>
               Add result
             </Button>

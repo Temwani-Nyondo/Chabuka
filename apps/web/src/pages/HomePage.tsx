@@ -6,7 +6,7 @@ import GameCard, { NextGameHero, dayLabel, dayShort, seriesLine, sportLabel, tim
 import MatchFoundOverlay from '../components/MatchFoundOverlay';
 import { requestCreate } from '../components/AppShell';
 import { Button, ButtonLink, Card, Crest, EmptyState, ErrorNote, ListRow, Section, SectionLink, Skeleton } from '../components/ui';
-import { collapseSeries } from '@chabuka/shared';
+import { activityNoun, collapseSeries } from '@chabuka/shared';
 import { useSportNames } from '../lib/useSports';
 import { useAuth } from '../auth/AuthContext';
 import { fetchMyMatches, fetchOpenMatches } from '../lib/matches';
@@ -227,7 +227,7 @@ export default function HomePage() {
           const [first, ...rest] = rows;
           return (
             <>
-              <Section title="Your next game" action={<SectionLink to="/you#schedule">Schedule</SectionLink>}>
+              <Section title={`Your next ${first && first.item.match.kind === 'players' ? activityNoun(first.item.sport?.name) : 'game'}`} action={<SectionLink to="/you#schedule">Schedule</SectionLink>}>
                 {first ? <NextGameHero listing={first.item} laterDates={first.laterDates} /> : null}
               </Section>
               {rest.length > 0 ? (

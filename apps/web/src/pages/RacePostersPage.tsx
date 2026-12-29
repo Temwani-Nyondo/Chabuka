@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Download } from 'lucide-react';
-import { SPONSOR_TIERS, venueTime } from '@chabuka/shared';
+import { packPoints, SPONSOR_TIERS, venueTime } from '@chabuka/shared';
 import type { RaceSettings } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { fetchRace } from '../lib/races';
@@ -98,7 +98,9 @@ export default function RacePostersPage() {
       });
     const yearMatch = /\b(20\d\d)\b/.exec(view.race.name);
     const raceName = yearMatch ? view.race.name.replace(yearMatch[0], '').trim() : view.race.name;
-    const pd = s.pack ? new Date(`${s.pack.date}T12:00:00Z`) : null;
+    const points = packPoints(s);
+    const first = points[0];
+    const pd = first ? new Date(`${first.date}T12:00:00Z`) : null;
     return {
       raceName,
       year: yearMatch?.[1] ?? view.race.starts_on.slice(0, 4),
@@ -110,15 +112,15 @@ export default function RacePostersPage() {
       gatesOpen: edits.gates || s.gatesOpenAt || null,
       lateNote: edits.late || (s.lateStartMinutes ? `Be on time: no joining ${view?.discipline === 'ride' ? 'the ride' : 'a race'} after ${s.lateStartMinutes} minutes.` : null),
       pack:
-        s.pack && pd
+        first && pd
           ? {
               weekday: pd.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' }),
               day: pd.toLocaleDateString('en-GB', { day: '2-digit', timeZone: 'UTC' }),
               month: pd.toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' }),
-              from: s.pack.from,
-              to: s.pack.to,
-              place: edits.place || s.pack.place,
-              note: edits.note || s.pack.note || null,
+              from: first.from,
+              to: first.to,
+              place: edits.place || first.place,
+              note: edits.note || (points.length > 1 ? `Or ${points.length - 1} other place${points.length > 2 ? 's' : ''}: see the race page` : first.note || null),
             }
           : null,
       headline: kind === 'start' ? { script: edits.script || 'Start', block: edits.block || 'Times' } : kind === 'route' ? { script: edits.script || 'Route', block: '' } : { script: edits.script || 'Collect your', block: edits.block || 'Race pack' },
@@ -282,8 +284,8 @@ export default function RacePostersPage() {
               </>
             ) : (
               <>
-                <Field label="Place"><input className={fieldCls} value={edits.place} placeholder={s.pack?.place ?? ''} maxLength={60} onChange={(e) => setEdits({ ...edits, place: e.target.value })} /></Field>
-                <Field label="What to bring"><input className={fieldCls} value={edits.note} placeholder={s.pack?.note ?? 'Bring your ID and entry confirmation'} maxLength={90} onChange={(e) => setEdits({ ...edits, note: e.target.value })} /></Field>
+                <Field label="Place"><input className={fieldCls} value={edits.place} placeholder={packPoints(s)[0]?.place ?? ''} maxLength={60} onChange={(e) => setEdits({ ...edits, place: e.target.value })} /></Field>
+                <Field label="What to bring"><input className={fieldCls} value={edits.note} placeholder={packPoints(s)[0]?.note ?? 'Bring your ID and entry confirmation'} maxLength={90} onChange={(e) => setEdits({ ...edits, note: e.target.value })} /></Field>
               </>
             )}
             <Field label="Bottom line (optional)"><input className={fieldCls} value={edits.footer} placeholder="chabuka.waitapp.online" maxLength={70} onChange={(e) => setEdits({ ...edits, footer: e.target.value })} /></Field>

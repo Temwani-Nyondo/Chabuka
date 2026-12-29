@@ -1,6 +1,6 @@
 import { addDaysYmd, instantIn, zoneOr } from '@chabuka/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { packLine, raceSettingsSchema, venueTime } from '@chabuka/shared';
+import { packLine, packPoints, raceSettingsSchema, venueTime } from '@chabuka/shared';
 import { notifyUsers } from './actions.js';
 
 // Race reminders (race kit, phase 5), run by an hourly scheduled job (every window below is at least an hour long). Confirmed runners with a Chabuka account get, once each:
@@ -22,9 +22,10 @@ export function dueReminders(
   const s = race.settings;
   const zone = zoneOr(race.time_zone);
   const out: Kind[] = [];
-  if (s.pack) {
-    const from = at(dayBefore(s.pack.date), '18:00', zone);
-    const until = at(s.pack.date, s.pack.from, zone);
+  const pack = packPoints(s)[0];
+  if (pack) {
+    const from = at(dayBefore(pack.date), '18:00', zone);
+    const until = at(pack.date, pack.from, zone);
     if (now >= from && now < until) out.push('pack_eve');
   }
   const gates = s.gatesOpenAt ? at(race.starts_on, s.gatesOpenAt, zone) : null;

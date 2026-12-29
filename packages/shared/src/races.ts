@@ -662,8 +662,21 @@ export const raceDistanceInputSchema = z
   .refine((d) => d.bibTo - d.bibFrom + 1 >= d.fieldLimit, { message: 'The bib range is smaller than the field limit', path: ['bibTo'] });
 export type RaceDistanceInput = z.infer<typeof raceDistanceInputSchema>;
 
+const packPointSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  from: z.string().regex(/^\d{2}:\d{2}$/),
+  to: z.string().regex(/^\d{2}:\d{2}$/),
+  place: z.string().trim().min(1).max(120),
+  lat: z.number().min(-90).max(90).nullable().optional(),
+  lng: z.number().min(-180).max(180).nullable().optional(),
+  note: z.string().trim().max(300).optional(),
+});
+export type PackPoint = z.infer<typeof packPointSchema>;
+
 export const raceSettingsSchema = z.object({
   waiverText: z.string().trim().max(5000).default(''),
+  /** Show finish times on the race TV before they are published, marked provisional. */
+  tvLive: z.boolean().default(true),
   /** Results by age group. When on, entrants pick their band from `ageBands`; no date of birth is asked. */
   ageGroups: z.boolean().default(false),
   ageBands: z.array(z.object({ label: z.string().trim().min(1).max(20), min: z.number().int().min(0), max: z.number().int().max(150) })).max(20).default(DEFAULT_AGE_BANDS),
@@ -671,17 +684,10 @@ export const raceSettingsSchema = z.object({
   tshirts: z.boolean().default(true),
   /** Free-text pack note (older races). New races use `pack` below. */
   packCollection: z.string().trim().max(500).default(''),
-  /** Race-pack collection: its own day, time window and place. */
-  pack: z
-    .object({
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      from: z.string().regex(/^\d{2}:\d{2}$/),
-      to: z.string().regex(/^\d{2}:\d{2}$/),
-      place: z.string().trim().min(1).max(120),
-      note: z.string().trim().max(300).optional(),
-    })
-    .nullable()
-    .optional(),
+  /** Race-pack collection: the first of `packPoints`, kept for races saved with one place. */
+  pack: packPointSchema.nullable().optional(),
+  /** Every place packs are collected from, each with its own day, hours and pin. */
+  packPoints: z.array(packPointSchema).max(10).optional(),
   /** Race day: when the gates open (HH:MM, race day) and how late a runner may still start. */
   gatesOpenAt: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
   lateStartMinutes: z.number().int().min(1).max(120).nullable().optional(),
@@ -701,12 +707,19 @@ export const raceSettingsSchema = z.object({
 });
 export type RaceSettings = z.infer<typeof raceSettingsSchema>;
 
-/** One line for the pack collection: structured if set, else the old free text. */
-export function packLine(s: Pick<RaceSettings, 'pack' | 'packCollection'>, zone: string = DEFAULT_ZONE): string | null {
-  if (s.pack) {
-    const d = instantIn(s.pack.date, '12:00', zone).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: zoneOr(zone) });
-    return `${d}, ${s.pack.from} to ${s.pack.to}, ${s.pack.place}${s.pack.note ? `. ${s.pack.note}` : ''}`;
-  }
+/** Where packs are collected, earliest first. */
+export function packPoints(s: Pick<RaceSettings, 'pack' | 'packPoints'>): PackPoint[] {
+  const list = s.packPoints?.length ? s.packPoints : s.pack ? [s.pack] : [];
+  return [...list].sort((a, b) => `${a.date} ${a.from}`.localeCompare(`${b.date} ${b.from}`));
+}
+
+/** One line for the pack collection: every point if set, else the old free text. */
+export function packLine(s: Pick<RaceSettings, 'pack' | 'packPoints' | 'packCollection'>, zone: string = DEFAULT_ZONE): string | null {
+  const lines = packPoints(s).map((p) => {
+    const d = instantIn(p.date, '12:00', zone).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: zoneOr(zone) });
+    return `${d}, ${p.from} to ${p.to}, ${p.place}${p.note ? `. ${p.note}` : ''}`;
+  });
+  if (lines.length) return lines.join('; or ');
   return s.packCollection ? s.packCollection : null;
 }
 
@@ -787,6 +800,8 @@ export type EnterRaceInput = z.infer<typeof enterRaceSchema>;
 export const raceEntryIdSchema = z.object({ entryId: uuid });
 export const moveRaceEntrySchema = z.object({ entryId: uuid, distanceId: uuid });
 export const checkInRunnerSchema = z.object({ entryId: uuid, undo: z.boolean().default(false) });
+/** A runner saying "I have started" (or taking it back). */
+export const selfStartSchema = z.object({ entryId: uuid, undo: z.boolean().default(false) });
 export const startGunSchema = z.object({
   distanceId: uuid,
   at: z.iso.datetime({ offset: true }).optional(),

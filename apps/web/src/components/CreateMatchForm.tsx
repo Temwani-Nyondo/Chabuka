@@ -119,7 +119,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
       return;
     }
     if (!crowd) {
-      setError('Say who the game is for.');
+      setError(`Say who the ${noun} is for.`);
       return;
     }
     const parsed = createMatchSchema.safeParse({
@@ -189,7 +189,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
       onDone();
       navigate(res.matchId ? `/games/${res.matchId}` : '/explore');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create the match.');
+      setError(err instanceof Error ? err.message : `Could not create the ${noun}.`);
     } finally {
       setBusy(false);
     }
@@ -333,7 +333,7 @@ export default function CreateMatchForm({ onDone }: { onDone: () => void }) {
           className="input"
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
-          placeholder="e.g. Bring a dark and a light shirt"
+          placeholder={noun === 'game' ? 'e.g. Bring a dark and a light shirt' : 'e.g. Meeting point, pace, what to bring'}
           maxLength={500}
         />
       </label>

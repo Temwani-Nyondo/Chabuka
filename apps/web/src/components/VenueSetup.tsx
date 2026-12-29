@@ -42,7 +42,8 @@ interface SpaceForm {
 
 const blankSpace = (sports: string[]): SpaceForm => ({
   name: '',
-  sports: sports.join(', '),
+  // One sport: it goes without saying. Several: each space says which of them it is for.
+  sports: sports.length === 1 ? sports[0]! : '',
   surface: '',
   sizeNote: '',
   unitCount: 1,
@@ -163,7 +164,7 @@ export function SpacesCard({ venueId, cal, token, act, venueSports }: { venueId:
           <Field label="Name">
             <input className={fieldCls} value={form.name} maxLength={60} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Pitch 1, Court A, Main hall" />
           </Field>
-          <Field label="Sports" hint="Separate with commas">
+          <Field label="Sports on this space" hint="Only what can be played here. Players choose from these. Separate with commas.">
             <input className={fieldCls} value={form.sports} onChange={(e) => setForm({ ...form, sports: e.target.value })} />
           </Field>
           <div className="grid grid-cols-2 gap-3">

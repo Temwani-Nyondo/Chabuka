@@ -233,8 +233,8 @@ export async function closeWithoutResult(svc: SupabaseClient, actor: string | nu
   });
 }
 
-/** It was played but nobody kept score: it counts as played, with no winner. */
-async function finishUnscored(svc: SupabaseClient, actor: string, matchId: string) {
+/** It was played but nobody kept score, or there is none to keep (a run): it counts as played, with no winner. */
+export async function finishUnscored(svc: SupabaseClient, actor: string | null, matchId: string) {
   return moveGame(svc, { table: 'matches', id: matchId, actor }, (g, board) => {
     if (g.status === 'finished') return null;
     if (g.status === 'cancelled') throw new ActionError(409, REFUSED['cancelled']!);

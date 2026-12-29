@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
-import { TSHIRT_SIZES, ageGroupFromYear, packLine, formatDuration, raceWords, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
+import { TSHIRT_SIZES, ageGroupFromYear, packLine, packPoints, formatDuration, raceWords, venueTime, venueYmd, formatMoney } from '@chabuka/shared';
+import { PackList } from '../components/PackPoints';
 import { useAuth } from '../auth/AuthContext';
 import { API_BASE, runAction } from '../lib/api';
 import { fetchRace } from '../lib/races';
@@ -147,7 +148,13 @@ export default function RaceEnterPage() {
           {view.race.name}, {d?.name}
         </p>
         <span className="rounded-2xl bg-ink px-6 py-3 font-mono text-[40px] font-extrabold text-bg">{done.bib}</span>
-        <p className="m-0 text-[14px] text-muted">Bib number{packLine(view.settings) ? `. Collect your race pack: ${packLine(view.settings)}` : ''}{view.settings.gatesOpenAt ? `. Gates open at ${view.settings.gatesOpenAt} on race day` : ''}</p>
+        <p className="m-0 text-[14px] text-muted">Bib number{!packPoints(view.settings).length && packLine(view.settings) ? `. Collect your race pack: ${packLine(view.settings)}` : ''}{view.settings.gatesOpenAt ? `. Gates open at ${view.settings.gatesOpenAt} on race day` : ''}</p>
+        {packPoints(view.settings).length ? (
+          <div className="w-full text-left">
+            <p className="m-0 mb-1.5 text-[14px] font-bold">Collect your race pack</p>
+            <PackList points={packPoints(view.settings)} zone={view.race.time_zone} />
+          </div>
+        ) : null}
         <div className="flex gap-2">
           <ButtonLink to={`/races/${view.race.id}?tab=route`} variant="primary">See the course</ButtonLink>
           <Button onClick={() => { setDone(null); setForMe('other'); setWaiver(false); }}>Enter someone else</Button>

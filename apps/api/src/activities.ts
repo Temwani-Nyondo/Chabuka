@@ -74,6 +74,14 @@ async function sharedOf(svc: SupabaseClient, seasonId: string) {
 }
 
 /** Whoever can score in this activity. */
+/** For a broadcast or a scorekeeper link: the same right as managing the activity. */
+export const manageActivity = manage;
+
+/** The board whether or not it is public yet, for someone already allowed to score it. */
+export async function staffBoard(svc: SupabaseClient, seasonId: string) {
+  return board(svc, await load(svc, seasonId));
+}
+
 async function unitsOf(svc: SupabaseClient, a: Activity): Promise<Unit[]> {
   if (a.between_units === 'houses') {
     if (!a.set_id) return [];
