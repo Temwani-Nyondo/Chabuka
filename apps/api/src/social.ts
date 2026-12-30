@@ -523,7 +523,7 @@ export async function listCircles(svc: SupabaseClient, userId: string) {
 export async function orgNames(svc: SupabaseClient, ids: (string | null)[]): Promise<Map<string, { id: string; name: string; kind: string }>> {
   const want = [...new Set(ids.filter((x): x is string => !!x))];
   if (!want.length) return new Map();
-  const { data } = await svc.from('organisations').select('id,name,kind').in('id', want);
+  const { data } = await svc.from('organisations').select('id,name,kind').in('id', want).eq('review_status', 'approved');
   return new Map(((data ?? []) as { id: string; name: string; kind: string }[]).map((o) => [o.id, o]));
 }
 

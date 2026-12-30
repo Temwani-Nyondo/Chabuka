@@ -19,7 +19,7 @@ const TEAM = id(40);
 const CAPTAIN = id(12);
 
 function world() {
-  const names = ['seasons', 'season_members', 'org_staff', 'competitions', 'competition_entries', 'team_members'];
+  const names = ['seasons', 'season_members', 'org_staff', 'competitions', 'competition_entries', 'team_members', 'waitapp_sale_status'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = {
     season_members: (x) => `${String(x['season_id'])}:${String(x['org_id'])}`,
@@ -36,6 +36,19 @@ function world() {
   t['team_members']!.set(`${TEAM}:${CAPTAIN}`, { team_id: TEAM, user_id: CAPTAIN, role: 'captain' });
   return { t, svc: withRpc(client) as never };
 }
+
+describe('a sale still being checked', () => {
+  it('gives no pay link until WaitApp says it is live, and none once cancelled', async () => {
+    const w = world();
+    const ask = () => b.seasonPayLink(w.svc, HEAD, { seasonId: SEASON, orgId: SCHOOL });
+    w.t['waitapp_sale_status']!.set('x', { id: 'x', waitapp_event_id: 'ev-season', status: 'pending' });
+    await expect(ask()).rejects.toThrow(/still checking/);
+    w.t['waitapp_sale_status']!.set('x', { id: 'x', waitapp_event_id: 'ev-season', status: 'cancelled' });
+    await expect(ask()).rejects.toThrow(/cancelled/);
+    w.t['waitapp_sale_status']!.set('x', { id: 'x', waitapp_event_id: 'ev-season', status: 'live' });
+    expect((await ask()).checkoutUrl).toBeTruthy();
+  });
+});
 
 describe('season registration fees', () => {
   it("gives the school's staff a link that names the school; strangers get none", async () => {

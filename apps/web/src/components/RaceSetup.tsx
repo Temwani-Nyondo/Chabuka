@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import ServiceFeeNote from './ServiceFeeNote';
 import { Plus, Trash2 } from 'lucide-react';
 import { instantIn, raceWords, venueTime, venueYmd } from '@chabuka/shared';
 import { runAction } from '../lib/api';
@@ -170,6 +171,7 @@ function DistanceForm({ view, distance, token, act, done }: { view: RaceView; di
         {input('bibFrom', 'First bib')}
         {input('bibTo', 'Last bib')}
       </div>
+      <ServiceFeeNote />
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="primary" disabled={!f.name.trim() || !Number(f.km)} onClick={() => void save()}>{distance ? 'Save distance' : 'Add distance'}</Button>
         {distance && view.distances.length > 1 ? <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={remove}>Remove</Button> : null}

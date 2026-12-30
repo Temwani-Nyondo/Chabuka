@@ -14,6 +14,7 @@ import { followTicketing, leavePlace, takePlace } from './games.js';
 import { confirmRaceFromTicket, raceForEvent, raceTicketsRefunded } from './races.js';
 import { confirmGolfFromTicket, golfDayForEvent, golfTicketsRefunded } from './golfDays.js';
 import { confirmPoolFromTicket, poolEventForEvent, poolTicketsRefunded } from './pool.js';
+import { recordSale, saleOwner } from './sales.js';
 import { confirmFeeFromTicket, feeTicketsRefunded, isFeeEvent } from './billing.js';
 
 // Ticketed games: WaitApp's ticket engine sells, issues, scans and settles the
@@ -125,6 +126,8 @@ export async function exchangeCode(
   code: string,
   state: string,
   deps: { fetch?: typeof fetch } = {},
+  /** Which of Chabuka's accounts this is for: a new link replaces only the old one with the same key. */
+  linkKey?: string,
 ): Promise<{ token: string; restaurantId: string; organiserName: string | null; currency: string | null }> {
   const fetchImpl = deps.fetch ?? fetch;
   let res: Response;
@@ -132,7 +135,7 @@ export async function exchangeCode(
     res = await fetchImpl(`${baseUrl()}/api/partner/chabuka/connect/exchange`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-partner-secret': partnerSecret() },
-      body: JSON.stringify({ code, state }),
+      body: JSON.stringify({ code, state, ...(linkKey ? { linkKey } : {}) }),
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
@@ -156,7 +159,7 @@ export async function completeLink(
   opts: { stateChecked?: boolean } = {},
 ): Promise<WaitAppLink> {
   if (!opts.stateChecked && !verifyState(state, userId)) throw new ActionError(400, 'That link request has expired. Start again.');
-  const data = await exchangeCode(code, state, deps);
+  const data = await exchangeCode(code, state, deps, `person:${userId}`);
   const { error } = await service.from('waitapp_links').upsert(
     {
       user_id: userId,
@@ -579,6 +582,13 @@ async function requireTicketedMatch(service: SupabaseClient, matchId: string | n
   return matchId;
 }
 
+/** Whether this id is a game with tickets (and not a competition, season or other sale). */
+async function isGameEvent(service: SupabaseClient, matchId: string | null): Promise<boolean> {
+  if (!matchId) return false;
+  const { data } = await service.from('match_ticketing').select('waitapp_event_id').eq('match_id', matchId).maybeSingle();
+  return !!data;
+}
+
 /** Joined players of a game, for notifications. */
 async function participantIds(service: SupabaseClient, matchId: string): Promise<string[]> {
   const { data } = await service.from('match_participants').select('user_id').eq('match_id', matchId).eq('status', 'joined');
@@ -740,8 +750,21 @@ export async function handleWebhook(
       await setTicketStatus(service, matchId, data.ticketIds, envelope.type === 'ticket.used' ? 'used' : 'refunded');
       return { handled: true };
     }
+    case 'event.published': {
+      const data = eventSchema.parse(envelope.data);
+      await recordSale(service, data.eventId, 'live');
+      return { handled: true };
+    }
     case 'event.cancelled': {
       const data = eventSchema.parse(envelope.data);
+      if (!(await isGameEvent(service, data.chabukaMatchId))) {
+        // Entries, fees, spectators, gifts, sponsors or grounds: no more pay links, and whoever runs it is told.
+        const owner = await saleOwner(service, data.eventId);
+        if (!owner) return { handled: false };
+        await recordSale(service, data.eventId, 'cancelled');
+        await notifyUsers(owner.who, 'sale_cancelled', owner.payload);
+        return { handled: true };
+      }
       const matchId = await requireTicketedMatch(service, data.chabukaMatchId, data.eventId);
       await followTicketing(service, matchId, { cancelled: data.reason ?? null });
       await service.from('match_ticketing').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('match_id', matchId);
@@ -749,6 +772,12 @@ export async function handleWebhook(
     }
     case 'event.postponed': {
       const data = eventSchema.parse(envelope.data);
+      if (!(await isGameEvent(service, data.chabukaMatchId))) {
+        const owner = await saleOwner(service, data.eventId);
+        if (!owner) return { handled: false };
+        await notifyUsers(owner.who, 'sale_moved', owner.payload);
+        return { handled: true };
+      }
       const matchId = await requireTicketedMatch(service, data.chabukaMatchId, data.eventId);
       if (!data.newDate || Number.isNaN(Date.parse(data.newDate))) throw new ActionError(400, 'Bad payload.');
       await followTicketing(service, matchId, { startsAt: new Date(data.newDate).toISOString(), refundChoiceDeadline: data.refundChoiceDeadline ?? null });

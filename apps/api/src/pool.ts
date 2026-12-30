@@ -44,6 +44,8 @@ import type { Check, Json, LifecycleEvent, Write } from './lifecycle.js';
 import { isMinor } from './guardians.js';
 import { refundStake, settleStake } from './stakes.js';
 import { sellerCall } from './sellers.js';
+import { closeSales, saleEnd, salesOf } from './sales.js';
+import { DEFAULT_ZONE } from '@chabuka/shared';
 import { notes } from './notes.js';
 
 // Competitive pool (phase 3). Tournaments are competitions with kind 'pool': individual entries (a doubles entry names
@@ -234,6 +236,7 @@ export async function openPoolEntries(svc: SupabaseClient, userId: string, raw: 
         title: g.name,
         ...(g.description ? { description: g.description.slice(0, 1000) } : {}),
         date: s.startsAt,
+        endDate: saleEnd(s.startsAt, s.startsAt, DEFAULT_ZONE),
         ...(g.location ? { venue: g.location.slice(0, 160) } : {}),
         ...(g.area ? { city: g.area } : {}),
         ...(g.banner_url ? { imageUrl: g.banner_url } : {}),
@@ -350,8 +353,11 @@ export async function cancelPoolEntry(svc: SupabaseClient, userId: string, raw: 
 }
 
 /** The organiser calls the tournament off: unplayed matches close, played results stand, and entrants are told. */
-export async function cancelPool(svc: SupabaseClient, userId: string, raw: unknown) {
+export async function cancelPool(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const { competitionId } = poolCompetitionIdSchema.parse(raw);
+  const before = await loadPool(svc, competitionId);
+  requireOrganiser(before, userId);
+  if (before.status !== 'cancelled' && before.status !== 'finished') await closeSales(svc, userId, salesOf(before as unknown as Record<string, unknown>), deps);
   return change(async () => {
     const version = await versionOf(svc, 'competitions', competitionId);
     const g = await loadPool(svc, competitionId);

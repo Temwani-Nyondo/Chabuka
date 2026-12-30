@@ -6,13 +6,14 @@ import { ActionError, notifyUsers } from './actions.js';
 import { change, commit } from './lifecycle.js';
 import { notes } from './notes.js';
 import { putOnSale, requireCompetitionAdmin, saleDate } from './billing.js';
+import { liveUrl, requireLive } from './sales.js';
 
 // Sponsorship (Chabuka for Organisations, phase 4). The organiser offers packages; a company picks one on the public
 // event page and pays on WaitApp (ref "sponsor:<orderId>") or by another route the organiser confirms (a bank transfer
 // against an invoice). Once paid, the sponsor's logo goes up in the tier bought. Contacts stay with the organiser.
 
 type Deps = { now?: Date; fetch?: typeof fetch };
-type Comp = { id: string; name: string; kind: string; status: string; organiser_id: string; season_id: string | null; org_id: string | null; circle_id?: string | null; starts_on: string | null; area: string | null; location: string | null; banner_url: string | null; visibility: string | null; sponsor_sale_id: string | null; sponsor_checkout_url: string | null; sponsor_event_id: string | null };
+type Comp = { id: string; name: string; kind: string; status: string; organiser_id: string; season_id: string | null; org_id: string | null; circle_id?: string | null; starts_on: string | null; ends_on?: string | null; area: string | null; location: string | null; banner_url: string | null; visibility: string | null; sponsor_sale_id: string | null; sponsor_checkout_url: string | null; sponsor_event_id: string | null };
 type Pkg = { id: string; competition_id: string; tier: string; name: string; price: number | string; benefits: string | null; slots: number; waitapp_tier_id: string | null; sort: number; active: boolean };
 
 export const sponsorRef = (orderId: string) => `sponsor:${orderId}`;
@@ -20,7 +21,7 @@ export const sponsorRef = (orderId: string) => `sponsor:${orderId}`;
 async function loadComp(svc: SupabaseClient, id: string): Promise<Comp> {
   const { data } = await svc
     .from('competitions')
-    .select('id,name,kind,status,organiser_id,season_id,org_id,circle_id,league_id,starts_on,area,location,banner_url,visibility,sponsor_sale_id,sponsor_checkout_url,sponsor_event_id')
+    .select('id,name,kind,status,organiser_id,season_id,org_id,circle_id,league_id,starts_on,area,location,banner_url,visibility,sponsor_sale_id,sponsor_checkout_url,sponsor_event_id,ends_on')
     .eq('id', id)
     .maybeSingle();
   if (!data) throw new ActionError(404, 'Competition not found.');
@@ -92,6 +93,7 @@ export async function openSponsorSales(svc: SupabaseClient, userId: string, raw:
       seller: { orgId: c.org_id, circleId: c.circle_id, alreadyOnSale: !!c.sponsor_sale_id },
       title: `${c.name}: sponsorship`,
       date: saleDate(c.starts_on, deps.now ?? new Date()),
+      lastDay: c.ends_on ?? c.starts_on,
       tiers: pkgs.map((p) => ({ name: p.name.slice(0, 60), price: Number(p.price), capacity: p.slots })),
       capacity: pkgs.reduce((n, p) => n + p.slots, 0),
       city: c.area,
@@ -110,8 +112,9 @@ export async function openSponsorSales(svc: SupabaseClient, userId: string, raw:
 }
 
 // --- public: what is on offer, and a company's order -------------------------------------------------------------------
-export async function publicPackages(svc: SupabaseClient, competitionId: string, c?: { sponsor_checkout_url?: unknown; sponsor_currency?: unknown; status?: unknown }) {
+export async function publicPackages(svc: SupabaseClient, competitionId: string, c?: { sponsor_checkout_url?: unknown; sponsor_currency?: unknown; status?: unknown; sponsor_event_id?: unknown }) {
   if (!c?.sponsor_checkout_url || c.status === 'finished' || c.status === 'cancelled') return null;
+  if (!(await liveUrl(svc, c.sponsor_event_id as string | null | undefined, String(c.sponsor_checkout_url)))) return null;
   const [pkgs, sold] = await Promise.all([packagesOf(svc, competitionId), paidCount(svc, competitionId)]);
   const list = pkgs
     .filter((p) => p.active)
@@ -135,6 +138,7 @@ export async function requestSponsorship(svc: SupabaseClient, raw: unknown) {
   const input = orderSchema.parse(raw);
   const c = await loadComp(svc, input.competitionId);
   if (c.visibility === 'private' || !c.sponsor_checkout_url || c.status === 'finished' || c.status === 'cancelled') throw new ActionError(409, 'This event is not taking sponsors.');
+  await requireLive(svc, c.sponsor_event_id);
   const pkg = (await packagesOf(svc, c.id)).find((p) => p.id === input.packageId && p.active);
   if (!pkg) throw new ActionError(404, 'That package is no longer offered.');
   if (((await paidCount(svc, c.id)).get(pkg.id) ?? 0) >= pkg.slots) throw new ActionError(409, 'That package is taken.');

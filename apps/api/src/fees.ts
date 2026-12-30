@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { addDays, dayIn, FEE_REMINDER_DAYS, FEE_TRIAL_DAYS, feeStanding, DEFAULT_ZONE } from '@chabuka/shared';
+import { addDays, dayIn, FEE_REMINDER_DAYS, FEE_TRIAL_DAYS, feeStanding, DEFAULT_ZONE, planKindOf } from '@chabuka/shared';
 import type { FeeStanding } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
+import { feesFrom } from './feesFrom.js';
+import { orgPlans } from './plans.js';
 import { appUrl } from './invites.js';
 import { placeOf } from './place.js';
 import { isPlatformAdmin } from './venues.js';
@@ -13,57 +15,80 @@ import { baseUrl, partnerSecret } from './waitapp.js';
 // itself is feeStanding in packages/shared; WaitApp takes the money and holds the prices.
 
 type Deps = { now?: Date; fetch?: typeof fetch };
-
-/** The day fees begin. Unset: nothing is charged and nothing is locked. */
-export function feesFrom(): string | null {
-  const raw = process.env.TEAM_FEES_FROM ?? '';
-  return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
-}
+export { feesFrom };
 
 const today = (deps: Deps) => dayIn(deps.now ?? new Date(), DEFAULT_ZONE);
 
-interface TeamRow { id: string; name: string; created_at: string; listed_at: string | null; claimed_at: string | null; org_id: string | null; group_id: string | null; shared_group_id: string | null }
+interface TeamRow { left_org_at?: string | null; id: string; name: string; created_at: string; created_by: string | null; listed_at: string | null; claimed_at: string | null; org_id: string | null; group_id: string | null; shared_group_id: string | null }
 
 export interface TeamFee extends FeeStanding {
   teamId: string;
   name: string;
-  /** Set when the team is covered by its school's fee. */
+  /** Set when an organisation's or school's fee covers the team. */
   schoolId: string | null;
+  /** Which price that is. */
+  orgKind: 'organisation' | 'school' | null;
+  /** A school's house or class side: free, but only in that school's own events. */
+  houseOf: string | null;
+  /** Who made the team (who typed it, for a name-only one). */
+  madeBy: string | null;
+}
+
+/** A person gets one free month in twelve: a later team of the same owner starts without it. */
+async function hadFreePeriod(svc: SupabaseClient, teamIds: string[]): Promise<Set<string>> {
+  // A free month from before fees began starts counting on the day they did.
+  const from = Date.parse(feesFrom() ?? '1970-01-01');
+  if (!teamIds.length) return new Set();
+  const { data: mine } = await svc.from('fee_trials').select('user_id,team_id,started_at').in('team_id', teamIds);
+  const rows = (mine ?? []) as { user_id: string; team_id: string; started_at: string }[];
+  if (!rows.length) return new Set();
+  const { data: all } = await svc.from('fee_trials').select('user_id,team_id,started_at').in('user_id', rows.map((r) => r.user_id));
+  const history = (all ?? []) as { user_id: string; team_id: string; started_at: string }[];
+  const yearBefore = (iso: string) => Date.parse(iso) - 365 * 86_400_000;
+  return new Set(
+    rows
+      .filter((r) => history.some((h) => h.user_id === r.user_id && h.team_id !== r.team_id && Date.parse(h.started_at) < Date.parse(r.started_at) && Math.max(Date.parse(h.started_at), from) > yearBefore(r.started_at)))
+      .map((r) => r.team_id),
+  );
 }
 
 export async function teamFees(svc: SupabaseClient, teamIds: string[], deps: Deps = {}): Promise<Map<string, TeamFee>> {
   const ids = [...new Set(teamIds)];
   if (!ids.length) return new Map();
   const [{ data: teams, error }, { data: leaders }, { data: accounts }] = await Promise.all([
-    svc.from('teams').select('id,name,created_at,listed_at,claimed_at,org_id,group_id,shared_group_id').in('id', ids),
+    svc.from('teams').select('id,name,created_at,created_by,listed_at,claimed_at,org_id,group_id,shared_group_id,left_org_at').in('id', ids),
     svc.from('team_members').select('team_id,role').in('team_id', ids),
     svc.from('fee_accounts').select('team_id,paid_until').in('team_id', ids),
   ]);
   if (error) throw new ActionError(500, 'Could not check the yearly fee.');
   const rows = (teams ?? []) as TeamRow[];
-  const orgIds = [...new Set(rows.map((t) => t.org_id).filter((x): x is string => !!x))];
-  const [{ data: orgs }, { data: orgAccounts }] = orgIds.length
-    ? await Promise.all([
-        svc.from('organisations').select('id,kind,created_at').in('id', orgIds),
-        svc.from('fee_accounts').select('org_id,paid_until').in('org_id', orgIds),
-      ])
-    : [{ data: [] }, { data: [] }];
-  const schools = new Map(((orgs ?? []) as { id: string; kind: string; created_at: string }[]).filter((o) => paysAsOne(o.kind)).map((o) => [o.id, o]));
+  const plans = await orgPlans(svc, rows.map((t) => t.org_id).filter((x): x is string => !!x), deps);
   const led = new Set(((leaders ?? []) as { team_id: string; role: string }[]).filter((m) => m.role !== 'player').map((m) => m.team_id));
   const paid = new Map(((accounts ?? []) as { team_id: string; paid_until: string | null }[]).map((a) => [a.team_id, a.paid_until]));
-  const orgPaid = new Map(((orgAccounts ?? []) as { org_id: string; paid_until: string | null }[]).map((a) => [a.org_id, a.paid_until]));
+  const startsOn = feesFrom();
 
-  return new Map(
+  const out = new Map(
     rows.map((t) => {
-      const school = t.org_id ? schools.get(t.org_id) : undefined;
-      // A house, class or shared-house side is free; a school's own teams ride on the school's fee.
-      const free = !!t.shared_group_id || (!!school && !!t.group_id);
-      const subject = school
-        ? { free, createdAt: school.created_at, claimed: true, paidUntil: orgPaid.get(school.id) ?? null }
-        : { free, createdAt: t.created_at, listedAt: t.listed_at, claimedAt: t.claimed_at, claimed: !!t.org_id || led.has(t.id), paidUntil: paid.get(t.id) ?? null };
-      return [t.id, { teamId: t.id, name: t.name, schoolId: school && !free ? school.id : null, ...feeStanding(subject, today(deps), feesFrom()) }];
+      const plan = t.org_id ? plans.get(t.org_id) : undefined;
+      const house = plan?.kind === 'school' && !!t.group_id;
+      const free = !!t.shared_group_id || house;
+      const covered = !free && !!plan?.covered.has(t.id);
+      // A team its organisation's fee covers stands as the organisation does, unless it has paid for itself.
+      const own = feeStanding({ free, createdAt: t.created_at, listedAt: t.listed_at, claimedAt: t.claimed_at, claimed: !!t.org_id || led.has(t.id), paidUntil: paid.get(t.id) ?? null }, today(deps), startsOn);
+      const standing = covered && own.state !== 'paid' && own.state !== 'grace' ? plan!.standing : own;
+      return [t.id, { teamId: t.id, name: t.name, schoolId: covered ? plan!.orgId : null, orgKind: covered ? plan!.kind : null, houseOf: house ? t.org_id : null, madeBy: t.created_by, ...standing }];
     }),
   );
+  const fresh = rows.filter((t) => startsOn && t.created_at.slice(0, 10) >= startsOn && out.get(t.id)!.state === 'trial' && !out.get(t.id)!.schoolId).map((t) => t.id);
+  for (const id of await hadFreePeriod(svc, fresh)) Object.assign(out.get(id)!, { state: 'listed', active: false, canEnter: false, until: null });
+  // A team that left its organisation has 30 days before its own fee is due.
+  for (const t of rows) {
+    const fee = out.get(t.id)!;
+    if (!startsOn || !t.left_org_at || t.org_id || fee.state === 'paid' || fee.state === 'grace') continue;
+    const until = dayIn(new Date(Date.parse(t.left_org_at) + FEE_TRIAL_DAYS * 86_400_000), DEFAULT_ZONE);
+    if (today(deps) <= until) Object.assign(fee, { state: 'trial', active: true, canEnter: true, until });
+  }
+  return out;
 }
 
 /** For anything only an Active team may do. `doing` finishes the sentence "... to <doing>". */
@@ -79,21 +104,32 @@ export async function requireCanEnter(svc: SupabaseClient, teamIds: string[], co
   const { data } = competitionId ? await svc.from('competition_entries').select('team_id,status').eq('competition_id', competitionId).in('team_id', teamIds) : { data: [] };
   const already = new Set(((data ?? []) as { team_id: string; status: string }[]).filter((e) => e.status === 'approved' || e.status === 'pending').map((e) => e.team_id));
   const fees = await teamFees(svc, teamIds.filter((id) => !already.has(id)), deps);
-  const due = [...fees.values()].filter((f) => !f.canEnter).map((f) => f.name);
+  const { data: comp } = competitionId ? await svc.from('competitions').select('organiser_id,org_id,league_id').eq('id', competitionId).maybeSingle() : { data: null };
+  const c = comp as { organiser_id: string; org_id: string | null; league_id: string | null } | null;
+  const { data: admins } = c?.league_id ? await svc.from('league_admins').select('user_id').eq('league_id', c.league_id) : { data: [] };
+  const runners = new Set([...(c ? [c.organiser_id] : []), ...((admins ?? []) as { user_id: string }[]).map((a) => a.user_id)]);
+
+  const houses = [...fees.values()].filter((f) => f.houseOf && f.houseOf !== c?.org_id).map((f) => f.name);
+  if (houses.length) throw new ActionError(402, `${houses.slice(0, 5).join(', ')} only play in their own school's events. To play elsewhere, make a school team.`);
+  // A name somebody typed in may be used by whoever typed it, and by nobody else until it is claimed.
+  const due = [...fees.values()].filter((f) => !f.canEnter && !(f.state === 'name' && f.madeBy && runners.has(f.madeBy))).map((f) => f.name);
   if (due.length) throw new ActionError(402, `The yearly fee has to be paid before ${due.slice(0, 5).join(', ')}${due.length > 5 ? ` and ${due.length - 5} more` : ''} can enter. A captain or the organiser can pay it on the team page.`);
 }
 
 // --- paying -----------------------------------------------------------------------------------------------------
 
-/** These pay one yearly fee (the "school" price) that covers all their teams. */
-export const PAYS_AS_ONE = ['school', 'college', 'university'];
-const paysAsOne = (kind: string) => PAYS_AS_ONE.includes(kind);
-
-export interface FeeItem { kind: 'team' | 'school'; id: string; name: string }
+export interface FeeItem { kind: 'team' | 'organisation' | 'school'; id: string; name: string }
 
 async function mayPayFor(svc: SupabaseClient, userId: string, teamId: string): Promise<boolean> {
   const { data: member } = await svc.from('team_members').select('user_id').eq('team_id', teamId).eq('user_id', userId).maybeSingle();
   if (member) return true;
+  // A circle's admins may pay for a team in their circle.
+  const { data: inCircles } = await svc.from('circle_teams').select('circle_id').eq('team_id', teamId);
+  const circleIds = ((inCircles ?? []) as { circle_id: string }[]).map((c) => c.circle_id);
+  if (circleIds.length) {
+    const { data: admin } = await svc.from('circle_admins').select('role').eq('user_id', userId).in('circle_id', circleIds);
+    if (((admin ?? []) as { role: string }[]).some((a) => a.role === 'owner' || a.role === 'admin')) return true;
+  }
   // An organiser may pay for a team in their competition.
   const { data: entries } = await svc.from('competition_entries').select('competition_id').eq('team_id', teamId);
   const compIds = ((entries ?? []) as { competition_id: string }[]).map((e) => e.competition_id);
@@ -157,7 +193,8 @@ export async function feePayLink(svc: SupabaseClient, userId: string, raw: unkno
     if (fee.state === 'free') continue;
     if (!(await mayPayFor(svc, userId, fee.teamId))) throw new ActionError(403, `Only ${fee.name} or its organiser can pay for it.`);
     if (fee.schoolId) schools.add(fee.schoolId);
-    else items.push({ kind: 'team', id: fee.teamId, name: fee.name });
+    // A typed-in name is claimed first: paying for it would buy nobody anything.
+    else if (fee.state !== 'name') items.push({ kind: 'team', id: fee.teamId, name: fee.name });
   }
   for (const orgId of schools) {
     const [{ data: org }, { data: staff }] = await Promise.all([
@@ -165,9 +202,9 @@ export async function feePayLink(svc: SupabaseClient, userId: string, raw: unkno
       svc.from('org_staff').select('role').eq('org_id', orgId).eq('user_id', userId).maybeSingle(),
     ]);
     const o = org as { name: string; kind: string } | null;
-    if (!o || !paysAsOne(o.kind)) throw new ActionError(409, 'Only schools, colleges and universities pay one fee for all their teams.');
+    if (!o) throw new ActionError(404, 'Organisation not found.');
     if (!staff) throw new ActionError(403, `Only the staff of ${o.name} can pay its fee.`);
-    items.push({ kind: 'school', id: orgId, name: o.name });
+    items.push({ kind: planKindOf(o.kind), id: orgId, name: o.name });
   }
   if (!items.length) throw new ActionError(409, 'There is nothing to pay for.');
   const { countryCode } = await placeOf(svc, 'profiles', userId);
@@ -213,7 +250,7 @@ export async function feeStatus(svc: SupabaseClient, userId: string, raw: unknow
   for (const fee of (await teamFees(svc, input.teamIds, deps)).values()) {
     if (!(await mayPayFor(svc, userId, fee.teamId))) continue;
     const outlasts = fee.state === 'paid' && fee.until ? await endsAfter(svc, fee.teamId, fee.until) : null;
-    const price = fee.state === 'free' || fee.state === 'off' ? null : await feePrice(userId, fee.schoolId ? 'school' : 'team', countryCode, deps);
+    const price = fee.state === 'free' || fee.state === 'off' || fee.state === 'name' ? null : await feePrice(userId, fee.orgKind ?? 'team', countryCode, deps);
     teams.push({ ...fee, ...(outlasts ? { outlasts } : {}), price });
   }
   let school: (FeeStanding & { orgId: string; name: string; price?: FeePrice | null }) | null = null;
@@ -225,10 +262,17 @@ export async function feeStatus(svc: SupabaseClient, userId: string, raw: unknow
     ]);
     const o = org as { name: string; kind: string; created_at: string } | null;
     const paidUntil = (account as { paid_until: string | null } | null)?.paid_until ?? null;
-    if (o && paysAsOne(o.kind) && staff) school = { orgId: input.orgId, name: o.name, ...feeStanding({ createdAt: o.created_at, claimed: true, paidUntil }, today(deps), feesFrom()), price: await feePrice(userId, 'school', countryCode, deps) };
+    if (o && staff) school = { orgId: input.orgId, name: o.name, ...feeStanding({ createdAt: o.created_at, claimed: true, paidUntil }, today(deps), feesFrom()), price: await feePrice(userId, planKindOf(o.kind), countryCode, deps) };
   }
   const receipts = await receiptsFor(svc, userId, new Set([...teams.map((t) => t.teamId), ...teams.flatMap((t) => (t.schoolId ? [t.schoolId] : [])), ...(school ? [school.orgId] : [])]));
   return { on, teams, school, receipts };
+}
+
+/** What the Plans page shows: each yearly price as WaitApp will charge it where this person is. */
+export async function planPrices(svc: SupabaseClient, userId: string, deps: Deps = {}) {
+  const { countryCode } = await placeOf(svc, 'profiles', userId);
+  const [team, organisation, school] = await Promise.all((['team', 'organisation', 'school'] as const).map((k) => feePrice(userId, k, countryCode, deps)));
+  return { on: !!feesFrom(), trialDays: FEE_TRIAL_DAYS, prices: { team, organisation, school } };
 }
 
 // --- WaitApp's messages -----------------------------------------------------------------------------------------
@@ -236,7 +280,7 @@ export async function feeStatus(svc: SupabaseClient, userId: string, raw: unknow
 const paidSchema = z.object({
   reference: z.string().min(1).max(100),
   payer: z.string().uuid().nullable().optional(),
-  items: z.array(z.object({ kind: z.enum(['team', 'school']), id: z.string().uuid(), name: z.string().max(200) })).min(1).max(40),
+  items: z.array(z.object({ kind: z.enum(['team', 'organisation', 'school']), id: z.string().uuid(), name: z.string().max(200) })).min(1).max(40),
   amount: z.number().nonnegative(),
   currency: z.string().length(3),
 });
@@ -260,7 +304,7 @@ export async function applyFeeRefunded(svc: SupabaseClient, raw: unknown) {
   return { handled: data === true };
 }
 
-async function peopleFor(svc: SupabaseClient, kind: 'team' | 'school', id: string): Promise<string[]> {
+async function peopleFor(svc: SupabaseClient, kind: FeeItem['kind'], id: string): Promise<string[]> {
   const { data } =
     kind === 'team'
       ? await svc.from('team_members').select('user_id').eq('team_id', id).in('role', ['owner', 'captain'])
@@ -288,7 +332,7 @@ export async function feeReport(svc: SupabaseClient, userId: string, deps: Deps 
     leagues: ((leagues ?? []) as { id: string; name: string }[]).map((l) => {
       const mine = [...new Set(rows.filter((r) => leagueOf.get(r.competition_id) === l.id).map((r) => r.team_id))].map((t) => fees.get(t)).filter((f): f is TeamFee => !!f);
       const count = (...states: string[]) => mine.filter((f) => states.includes(f.state)).length;
-      return { id: l.id, name: l.name, teams: mine.length, paid: count('paid', 'grace'), free: count('free', 'trial', 'off'), unclaimed: count('unclaimed'), due: count('listed') };
+      return { id: l.id, name: l.name, teams: mine.length, paid: count('paid', 'grace'), free: count('free', 'trial', 'off'), unclaimed: count('name'), due: count('listed') };
     }),
   };
 }
@@ -316,7 +360,8 @@ export async function runFeeReminders(svc: SupabaseClient, deps: Deps = {}) {
 }
 
 /** A week before and on the last day of a free 30 days, so nobody finds out by being locked out. */
-const FREE_REMINDER_DAYS = [7, 0];
+// The first says the 30 days have begun, so nobody who was here before fees is surprised.
+const FREE_REMINDER_DAYS = [30, 7, 0];
 
 async function remindFreePeriods(svc: SupabaseClient, deps: Deps): Promise<number> {
   const startsOn = feesFrom();
@@ -346,21 +391,21 @@ async function remindFreePeriods(svc: SupabaseClient, deps: Deps): Promise<numbe
       }
     }
 
-    const base = svc.from('organisations').select('id,name,created_at').in('kind', PAYS_AS_ONE).lt('created_at', next);
+    const base = svc.from('organisations').select('id,name,kind,created_at').lt('created_at', next);
     const { data: schools } = await (everyone ? base : base.gte('created_at', from));
-    for (const o of (schools ?? []) as { id: string; name: string; created_at: string }[]) {
+    for (const o of (schools ?? []) as { id: string; name: string; kind: string; created_at: string }[]) {
       const { data: account } = await svc.from('fee_accounts').select('paid_until').eq('org_id', o.id).maybeSingle();
       const paidUntil = (account as { paid_until: string | null } | null)?.paid_until ?? null;
       const fee = feeStanding({ createdAt: o.created_at, claimed: true, paidUntil }, now, startsOn);
       if (fee.state !== 'trial' || fee.until !== end) continue;
-      if (await sendFreeReminder(svc, 'school', o.id, o.name, end, days)) sent += 1;
+      if (await sendFreeReminder(svc, planKindOf(o.kind), o.id, o.name, end, days)) sent += 1;
     }
   }
   return sent;
 }
 
 /** Once per free period and day. The account row is made empty here: nothing has been paid. */
-async function sendFreeReminder(svc: SupabaseClient, kind: 'team' | 'school', id: string, name: string, end: string, days: number): Promise<boolean> {
+async function sendFreeReminder(svc: SupabaseClient, kind: FeeItem['kind'], id: string, name: string, end: string, days: number): Promise<boolean> {
   const column = kind === 'team' ? 'team_id' : 'org_id';
   await svc.from('fee_accounts').insert(kind === 'team' ? { team_id: id } : { org_id: id }); // fails harmlessly when there is one
   const { data: account } = await svc.from('fee_accounts').select('id').eq(column, id).maybeSingle();

@@ -56,6 +56,7 @@ import { Bib,
 import type { Result } from '../components/ui';
 import { ClubPlayers } from '../components/pool/PlayerPool';
 import FeeCard from '../components/FeeCard';
+import { TeamOrgCard } from '../components/OrgTeams';
 import TeamPitches from '../components/school/TeamPitches';
 
 type Tab = 'overview' | 'fixtures' | 'squad' | 'admin';
@@ -337,6 +338,7 @@ export default function TeamDetailPage() {
         <ErrorNote>{error}</ErrorNote>
 
         {tab === 'overview' && token && myRole ? <FeeCard token={token} teamId={team.id} /> : null}
+        {tab === 'overview' && token && isOwner ? <TeamOrgCard token={token} teamId={team.id} org={detail.org} onChanged={() => void reload()} /> : null}
         {tab === 'overview' && token && (myRole || isLeader) ? <TeamPitches token={token} teamId={team.id} /> : null}
         {tab === 'overview' && myRole ? (
           <Link to={`/money/team/${team.id}`} className="card-link">

@@ -16,7 +16,7 @@ const NOW = new Date('2026-11-26T10:00:00Z');
 
 function world() {
   const names = ['profiles', 'organisations', 'org_staff', 'org_members', 'roster_claims', 'staff_invites', 'teams', 'team_members', 'guardianships', 'platform_admins', 'sports', 'competition_entries', 'competitions', 'admin_audit',
-    'circles', 'circle_members', 'circle_admins', 'circle_teams', 'circle_moderators', 'circle_join_requests', 'circle_invites', 'user_sports', 'org_join_requests', 'notifications'];
+    'circles', 'circle_members', 'circle_admins', 'circle_teams', 'circle_moderators', 'circle_join_requests', 'circle_invites', 'user_sports', 'org_join_requests', 'notifications', 'staff_declarations', 'pupil_access_log', 'child_consents', 'consent_events'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = {
     org_staff: (x) => `${String(x['org_id'])}:${String(x['user_id'])}`,
@@ -58,14 +58,14 @@ afterEach(() => {
 
 async function school() {
   const w = world();
-  const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'school', name: 'Kabulonga Primary' });
+  const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'school', name: 'Kabulonga Primary', safeguardingAccepted: true });
   w.t['organisations']!.get(orgId)!['review_status'] = 'approved';
   return { ...w, orgId };
 }
 
 async function pendingSchool() {
   const w = world();
-  const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'school', name: 'Kabulonga Primary' });
+  const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'school', name: 'Kabulonga Primary', safeguardingAccepted: true });
   w.t['platform_admins']!.set(ADMIN, { user_id: ADMIN, level: 'admin' });
   return { ...w, orgId };
 }
@@ -92,9 +92,9 @@ describe('roster', () => {
   it('is closed until children are switched on; then adds under-18s with claim links and skips the rest', async () => {
     const w = await school();
     const rows = [
-      { name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female', grade: 'Grade 6' },
-      { name: 'Grown Up', birthDate: '2000-01-01', sex: 'male' },
-      { name: 'Bad Row', birthDate: '01/05/2014', sex: 'female' },
+      { name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female', grade: 'Grade 6', formDate: '2026-01-10', formNumber: 'C-1' },
+      { name: 'Grown Up', birthDate: '2000-01-01', sex: 'male', formDate: '2026-01-10', formNumber: 'C-1' },
+      { name: 'Bad Row', birthDate: '01/05/2014', sex: 'female', formDate: '2026-01-10', formNumber: 'C-1' },
     ];
     await expect(o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows }, { now: NOW })).rejects.toThrow(/coming soon/);
     process.env['CHILD_PROFILES_ENABLED'] = 'true';
@@ -112,10 +112,13 @@ describe('roster', () => {
   it('gives a coach neither birth dates nor parent links', async () => {
     process.env['CHILD_PROFILES_ENABLED'] = 'true';
     const w = await school();
-    const out = await o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female' }] }, { now: NOW });
+    const out = await o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female', formDate: '2026-01-10', formNumber: 'C-1' }] }, { now: NOW });
     const kid = out.added[0]!.playerId;
     w.t['profiles']!.set(kid, { id: kid, name: 'Chipo Banda', birth_date: '2014-05-01', account_kind: 'child' });
     w.t['org_staff']!.set(`${w.orgId}:${COACH}`, { org_id: w.orgId, user_id: COACH, role: 'coach' });
+    // Until the director confirms the coach has been checked, the coach sees no pupils.
+    expect((await o.orgView(w.svc, COACH, w.orgId, { now: NOW })).players).toEqual([]);
+    w.t['staff_declarations']!.set(`${w.orgId}:${COACH}`, { org_id: w.orgId, user_id: COACH });
     const mine = (await o.orgView(w.svc, DIRECTOR, w.orgId, { now: NOW })).players[0]!;
     expect(mine.birthDate).toBe('2014-05-01');
     expect(mine.claimUrl).toMatch(/\/r\/R-/);
@@ -127,13 +130,13 @@ describe('roster', () => {
     process.env['CHILD_PROFILES_ENABLED'] = 'true';
     const w = await school();
     w.t['org_staff']!.set(`${w.orgId}:${COACH}`, { org_id: w.orgId, user_id: COACH, role: 'coach' });
-    await expect(o.importRoster(w.svc, COACH, { orgId: w.orgId, rows: [{ name: 'A B', birthDate: '2014-01-01', sex: 'male' }] })).rejects.toThrow(/cannot do that/);
+    await expect(o.importRoster(w.svc, COACH, { orgId: w.orgId, rows: [{ name: 'A B', birthDate: '2014-01-01', sex: 'male', formDate: '2026-01-10', formNumber: 'C-1' }] })).rejects.toThrow(/cannot do that/);
   });
 
   it('a parent claims a child only with the matching date of birth, and becomes the main guardian', async () => {
     process.env['CHILD_PROFILES_ENABLED'] = 'true';
     const w = await school();
-    const out = await o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female' }] }, { now: NOW });
+    const out = await o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female', formDate: '2026-01-10', formNumber: 'C-1' }] }, { now: NOW });
     const kid = out.added[0]!;
     w.t['profiles']!.set(kid.playerId, { id: kid.playerId, name: 'Chipo Banda', birth_date: '2014-05-01', account_kind: 'child' });
     const c = kid.claimUrl.split('/r/')[1]!;
@@ -151,7 +154,7 @@ describe('teams and squads', () => {
     const { teamId } = await o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Kabulonga U12 Girls', sportId: SPORT, categoryLabel: 'U12 Girls' });
     // Its link to the school is org_id; its kind is a squad kind, never 'club'.
     expect(w.t['teams']!.get(teamId)).toMatchObject({ org_id: w.orgId, category_label: 'U12 Girls', category: 'competitive' });
-    const out = await o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female' }] }, { now: NOW });
+    const out = await o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Chipo Banda', birthDate: '2014-05-01', sex: 'female', formDate: '2026-01-10', formNumber: 'C-1' }] }, { now: NOW });
     const kid = out.added[0]!.playerId;
     await expect(o.setSquad(w.svc, DIRECTOR, { teamId, add: [STRANGER] })).rejects.toThrow(/roster/);
     await o.setSquad(w.svc, DIRECTOR, { teamId, add: [kid] });
@@ -166,7 +169,7 @@ describe('school approval', () => {
   it('a new organisation is pending and cannot touch rosters, parent links or teams until approved', async () => {
     const w = await pendingSchool();
     expect(w.t['organisations']!.get(w.orgId)).toMatchObject({ review_status: 'pending', verified: false });
-    await expect(o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Mwila Banda', birthDate: '2015-03-02', sex: 'female' }] }, { now: NOW })).rejects.toThrow(/still checking/);
+    await expect(o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Mwila Banda', birthDate: '2015-03-02', sex: 'female', formDate: '2026-01-10', formNumber: 'C-1' }] }, { now: NOW })).rejects.toThrow(/still checking/);
     await expect(o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'U12', sportId: SPORT })).rejects.toThrow(/still checking/);
   });
 
@@ -222,7 +225,7 @@ describe('official circles and adult members', () => {
   async function club() {
     const w = world();
     w.t['sports']!.set(FOOTBALL, { id: FOOTBALL, name: 'football' });
-    const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'club', name: 'Avondale FC', area: 'Avondale' });
+    const { orgId } = await o.createOrg(w.svc, DIRECTOR, { kind: 'club', name: 'Avondale FC', area: 'Avondale', safeguardingAccepted: true });
     return { ...w, orgId };
   }
 
@@ -232,7 +235,7 @@ describe('official circles and adult members', () => {
     await expect(o.createOrgTeam(w.svc, DIRECTOR, { orgId: w.orgId, name: 'Avondale FC Juniors', sportId: FOOTBALL, categoryLabel: 'U14 Boys' })).rejects.toThrow(/Under-18 teams open once/);
     await expect(o.createOrgCircle(w.svc, DIRECTOR, { orgId: w.orgId, sportId: FOOTBALL })).resolves.toMatchObject({ circleId: expect.any(String) });
     // Children's data still waits for the check.
-    await expect(o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Mwila Banda', birthDate: '2015-03-02', sex: 'female' }] }, { now: NOW })).rejects.toThrow(/still checking/);
+    await expect(o.importRoster(w.svc, DIRECTOR, { orgId: w.orgId, rows: [{ name: 'Mwila Banda', birthDate: '2015-03-02', sex: 'female', formDate: '2026-01-10', formNumber: 'C-1' }] }, { now: NOW })).rejects.toThrow(/still checking/);
   });
 
   it('one official circle per sport, run by staff, with the club teams of that sport in it', async () => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import ServiceFeeNote from './ServiceFeeNote';
 import { Plus, Trash2 } from 'lucide-react';
 import { API_BASE } from '../lib/api';
 import { Button, ErrorNote, StatTile } from './ui';
@@ -91,6 +92,7 @@ export default function SpectatorTickets({ token, competitionId }: { token: stri
           ) : null}
         </div>
       ))}
+      <ServiceFeeNote />
       <div className="flex gap-2">
         {tiers.length < 4 ? <Button size="sm" icon={<Plus size={15} />} onClick={() => setTiers((list) => [...list, { name: '', price: '0' }])}>Add a type</Button> : null}
         <Button size="sm" variant="primary" disabled={busy} onClick={() => void save()}>{summary?.open ? 'Update tickets' : 'Open ticket sales'}</Button>

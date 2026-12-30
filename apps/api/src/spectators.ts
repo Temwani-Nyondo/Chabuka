@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError } from './actions.js';
 import { putOnSale, requireCompetitionAdmin, saleDate } from './billing.js';
+import { liveUrl } from './sales.js';
 
 // Spectator tickets for a tournament or league (Chabuka for Organisations, phase 2). The organiser sets one to four
 // tiers (a day pass, the whole event, a free community ticket...). WaitApp sells them, checks them at the gate with its
@@ -51,6 +52,7 @@ export async function openSpectatorTickets(svc: SupabaseClient, userId: string, 
       seller: { orgId: c.org_id, circleId: c.circle_id, alreadyOnSale: !!c.spectator_sale_id },
       title: `${c.name}: tickets`,
       date: saleDate(c.starts_on, deps.now ?? new Date()),
+      lastDay: c.ends_on ?? c.starts_on,
       tiers: input.tiers,
       capacity,
       city: c.area,
@@ -116,16 +118,17 @@ export async function spectatorTicketsStatus(svc: SupabaseClient, competitionId:
 
 /** Sales and the crowd, for the organiser (and the impact report). No buyer details. */
 export async function spectatorSummary(svc: SupabaseClient, competitionId: string) {
-  const { data: c } = await svc.from('competitions').select('spectator_checkout_url,spectator_currency,spectator_tiers').eq('id', competitionId).maybeSingle();
-  const comp = c as { spectator_checkout_url: string | null; spectator_currency: string | null; spectator_tiers: { name: string; price: number }[] | null } | null;
+  const { data: c } = await svc.from('competitions').select('spectator_checkout_url,spectator_currency,spectator_tiers,spectator_event_id').eq('id', competitionId).maybeSingle();
+  const comp = c as { spectator_checkout_url: string | null; spectator_currency: string | null; spectator_tiers: { name: string; price: number }[] | null; spectator_event_id?: string | null } | null;
+  const url = await liveUrl(svc, comp?.spectator_event_id, comp?.spectator_checkout_url);
   const { data } = await svc.from('competition_tickets').select('tier_name,status').eq('competition_id', competitionId);
   const rows = (data ?? []) as { tier_name: string | null; status: string }[];
   const live = rows.filter((r) => r.status !== 'refunded');
   const byTier = new Map<string, number>();
   for (const r of live) byTier.set(r.tier_name ?? 'Ticket', (byTier.get(r.tier_name ?? 'Ticket') ?? 0) + 1);
   return {
-    open: !!comp?.spectator_checkout_url,
-    checkoutUrl: comp?.spectator_checkout_url ?? null,
+    open: !!url,
+    checkoutUrl: url,
     currency: comp?.spectator_currency ?? null,
     tiers: comp?.spectator_tiers ?? [],
     sold: live.length,

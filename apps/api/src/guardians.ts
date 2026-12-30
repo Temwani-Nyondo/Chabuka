@@ -64,6 +64,19 @@ export function isMinorProfile(
  * Whether a player is under 18. Before the family migration is applied the columns do not exist: the lookup fails and
  * the answer is "no", so nothing changes until then.
  */
+/**
+ * An under-18 tried to sign up. A sign-up made in the last day with nothing saved yet is removed, so nothing is kept;
+ * an older account, or a child a parent added, is left alone.
+ */
+export async function forgetUnderAgeSignUp(svc: SupabaseClient, userId: string, now = new Date()): Promise<{ removed: boolean }> {
+  const { data } = await svc.from('profiles').select('account_kind,birth_date,birth_year,created_at').eq('id', userId).maybeSingle();
+  const p = data as { account_kind?: string | null; birth_date?: string | null; birth_year?: number | null; created_at?: string } | null;
+  if (p && (p.account_kind === 'child' || p.birth_date || p.birth_year || now.getTime() - Date.parse(p.created_at ?? '') > 86_400_000 || !p.created_at)) return { removed: false };
+  const { error } = await svc.auth.admin.deleteUser(userId);
+  if (error) throw new ActionError(500, 'Could not remove the sign-up.');
+  return { removed: true };
+}
+
 export async function isMinor(svc: SupabaseClient, userId: string, now = new Date()): Promise<boolean> {
   try {
     const { data, error } = await svc.from('profiles').select('account_kind,birth_date,birth_year').eq('id', userId).maybeSingle();
@@ -204,6 +217,7 @@ type ChildRow = {
   consent_public_name: boolean;
   consent_photos: boolean;
   consent_public_results: boolean;
+  consent_live_stream?: boolean;
   photo_url: string | null;
 };
 
@@ -216,7 +230,7 @@ export async function listChildren(svc: SupabaseClient, userId: string, deps: De
   if (rows.length === 0) return { allowed, children: [] };
   const ids = rows.map((r) => r.child_id);
   const [{ data: profiles }, { data: members }, { data: allLinks }, { data: passes }] = await Promise.all([
-    svc.from('profiles').select('id,name,birth_date,gender,own_login,consent_public_name,consent_photos,consent_public_results,photo_url').in('id', ids),
+    svc.from('profiles').select('id,name,birth_date,gender,own_login,consent_public_name,consent_photos,consent_public_results,consent_live_stream,photo_url').in('id', ids),
     svc.from('team_members').select('user_id,team_id,role').in('user_id', ids),
     svc.from('guardianships').select('child_id,guardian_id').in('child_id', ids),
     svc.from('child_passes').select('id,child_id,kind,label,can_set_availability,last_used_at,created_at').in('child_id', ids).is('revoked_at', null),
@@ -246,7 +260,7 @@ export async function listChildren(svc: SupabaseClient, userId: string, deps: De
           isPrimary: r.is_primary,
           ownLogin: p.own_login,
           canHaveOwnLogin: age != null && age >= OWN_LOGIN_MIN_AGE,
-          consents: { publicName: p.consent_public_name, photos: p.consent_photos, publicResults: p.consent_public_results },
+          consents: { publicName: p.consent_public_name, photos: p.consent_photos, publicResults: p.consent_public_results, liveStream: !!p.consent_live_stream },
           guardians: ((allLinks ?? []) as { child_id: string }[]).filter((g) => g.child_id === p.id).length,
           // Only the main guardian sees who the others are, to be able to remove them.
           otherGuardians: r.is_primary
@@ -274,6 +288,7 @@ export const updateChildSchema = z.object({
   consentPublicName: z.boolean().optional(),
   consentPhotos: z.boolean().optional(),
   consentPublicResults: z.boolean().optional(),
+  consentLiveStream: z.boolean().optional(),
 });
 
 export async function updateChild(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
@@ -293,6 +308,7 @@ export async function updateChild(svc: SupabaseClient, userId: string, raw: unkn
     ['consentPublicName', 'consent_public_name'],
     ['consentPhotos', 'consent_photos'],
     ['consentPublicResults', 'consent_public_results'],
+    ['consentLiveStream', 'consent_live_stream'],
   ];
   const events: { child_id: string; given_by: string; field: string; value: boolean }[] = [];
   for (const [key, column] of consents) {
@@ -456,6 +472,8 @@ export async function actForChild(
 ): Promise<unknown> {
   await guardianship(svc, userId, childId);
   if (!GUARDIAN_ACTIONS.has(name)) throw new ActionError(403, 'That is not something to do for a child here.');
+  // A team link a parent opens for their child is the parent adding them: the team rules need to know.
+  if (name === 'claim_invite_link') return (await import('./invites.js')).claimInvite(svc, childId, body, { byGuardian: true });
   const db = await childSession(svc, childId);
   return run(db, childId, name, body);
 }

@@ -1,3 +1,8 @@
+import ConfirmButton from '../components/ConfirmButton';
+import { declareStaffChecked } from '../lib/fees';
+import ParentConsent from '../components/org/ParentConsent';
+import YouthSafetyIntro from '../components/YouthSafetyIntro';
+import { UNDER_18_NAME } from '@chabuka/shared';
 import { useDataChanged } from '../lib/dataChanged';
 import OrgHome from '../components/org/OrgHome';
 import TicketAccountCard from '../components/TicketAccountCard';
@@ -19,6 +24,8 @@ import OrgActivities from '../components/activity/OrgActivities';
 import LinkShare from '../components/LinkShare';
 import { groupInviteLinkAction } from '../lib/api';
 import SportChips from '../components/ui/SportChips';
+import { OrgTeamRequests } from '../components/OrgTeams';
+import OrgPlaces from '../components/OrgPlaces';
 import FeeCard from '../components/FeeCard';
 import { Awards, Duties, OurSports, SchoolCalendar, Timetable } from '../components/org/SchoolYear';
 import { FormerStudentsList, Grounds } from '../components/org/SchoolGrounds';
@@ -71,7 +78,8 @@ function RosterUpload({ token, orgId, onDone }: { token: string; orgId: string; 
   return (
     <div className="flex flex-col gap-3">
       <p className="text-[14px] text-muted">
-        A spreadsheet saved as CSV with the headings Name, Date of birth, Sex (M or F), and optionally Grade and Ref. Dates like 2014-05-01 or 01/05/2014.
+        A spreadsheet saved as CSV with the headings Name, Date of birth, Sex (M or F), Form date and Form number, and optionally Grade, Ref and the four Show columns (Y or N, as the parent ticked). Dates like 2014-05-01 or 01/05/2014.
+        Only upload pupils whose parent has signed the <Link to="/consent-notice">paper consent form</Link>, and keep the forms.
         Date of birth puts each pupil in the right age group (U12, U14...) and lets their parent prove it is their child; only your staff and the parent see it.
         Each pupil gets a link for their parent or guardian. Uploading the same file again skips pupils already on the roster.
       </p>
@@ -193,6 +201,7 @@ export default function OrgPage() {
   const [joinTeam, setJoinTeam] = useState('');
   const [groups, setGroups] = useState<api.GroupsView | null>(null);
   const [teamGroup, setTeamGroup] = useState('');
+  const [youthAgreed, setYouthAgreed] = useState(false);
 
   const load = useCallback(() => {
     if (!token) return;
@@ -245,6 +254,7 @@ export default function OrgPage() {
 
   const unclaimed = view.players.filter((p) => p.guardians === 0 && p.age != null && p.age < 18).length;
   const isClub = view.org.kind === 'club' || view.org.kind === 'academy';
+  const youthTeam = view.org.kind === 'school' || UNDER_18_NAME.test(`${teamName} ${teamCategory}`);
   const education = api.isEducation(view.org.kind);
   // Colleges and universities: students join as adults, and clubs have a captain and a staff patron.
   const higher = view.org.kind === 'college' || view.org.kind === 'university';
@@ -410,7 +420,13 @@ export default function OrgPage() {
         </Section>
       ) : null}
 
+      {tab === 'players' && token && canRoster && !isClub && approved && !view.awaitingCheck ? (
+        <ParentConsent token={token} orgId={view.org.id} isDirector={view.role === 'director'} groups={groups?.sets.flatMap((s) => s.groups.map((g) => ({ id: g.id, name: g.name }))) ?? []} onChanged={load} />
+      ) : null}
+
       {tab === 'players' ? (
+        <>
+        {view.awaitingCheck ? <p className="m-0 rounded-xl border border-line px-3.5 py-2.5 text-[14px]">Children show here once your director confirms you have been checked.</p> : null}
         <Section title="Roster" action={canRoster && (approved || (isClub && canStart)) ? <Button size="sm" icon={<Upload size={15} />} onClick={() => setUploading(true)}>Upload</Button> : undefined}>
           {unclaimed > 0 ? <p className="mb-3 text-[14px] text-muted">{unclaimed} {unclaimed === 1 ? 'pupil has' : 'pupils have'} no parent or guardian linked yet. Send each family their link.</p> : null}
           {view.players.length === 0 ? (
@@ -444,6 +460,7 @@ export default function OrgPage() {
             </ul>
           )}
         </Section>
+        </>
       ) : null}
 
       {tab === 'teams' ? (
@@ -479,6 +496,9 @@ export default function OrgPage() {
       ) : null}
 
       {tab === 'teams' ? (
+        <>
+        {token && (view.role === 'director' || view.role === 'admin') ? <OrgTeamRequests token={token} orgId={view.org.id} onChanged={load} /> : null}
+        {token && (view.role === 'director' || view.role === 'admin') ? <OrgPlaces token={token} orgId={view.org.id} version={view.teams.length} /> : null}
         <Section title="Teams" action={canTeams && canStart ? <Button size="sm" icon={<Plus size={15} />} onClick={() => { setError(null); setNewTeam(true); }}>New team</Button> : undefined}>
           {view.teams.length === 0 ? <EmptyState title="No teams yet" body={canStart ? 'Make a team for each discipline and category you enter, for example U14 Girls Netball.' : 'Teams open once Chabuka has checked your organisation.'} /> : null}
           <div className="flex flex-col gap-3">
@@ -524,6 +544,7 @@ export default function OrgPage() {
             ))}
           </div>
         </Section>
+        </>
       ) : null}
 
       {tab === 'staff' ? (
@@ -548,6 +569,16 @@ export default function OrgPage() {
                         })}
                       </span>
                     </details>
+                  ) : null}
+                  {['school', 'academy', 'club'].includes(view.org.kind) && s.role !== 'director' && !s.checked ? (
+                    <span className="mt-1 flex flex-wrap items-center gap-2 text-[13px]">
+                      Not confirmed as checked, so sees no children.
+                      {view.role === 'director' ? (
+                        <ConfirmButton size="sm" disabled={busy} question={`Have you checked ${s.name}'s identity and suitability to work with children? Your name and today's date are recorded.`} confirmLabel="Yes, checked" onConfirm={() => void run(() => declareStaffChecked(token, view.org.id, s.userId))}>
+                          Confirm checked
+                        </ConfirmButton>
+                      ) : null}
+                    </span>
                   ) : null}
                 </span>
                 {view.role === 'director' ? (
@@ -632,10 +663,11 @@ export default function OrgPage() {
               </select>
             </Field>
           ) : null}
+          {youthTeam ? <YouthSafetyIntro kind={view.org.kind === 'school' ? 'school' : 'team'} agreed={youthAgreed} onAgree={setYouthAgreed} /> : null}
           <ErrorNote>{error}</ErrorNote>
           <Button
             variant="primary"
-            disabled={busy || teamName.trim().length < 2 || !teamSports.length}
+            disabled={busy || teamName.trim().length < 2 || !teamSports.length || (youthTeam && !youthAgreed)}
             onClick={() =>
               void run(async () => {
                 for (const sportId of teamSports) {

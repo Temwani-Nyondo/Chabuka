@@ -448,6 +448,8 @@ export const challengeSchema = z.object({
   match_id: z.string().uuid().nullable().optional(),
   /** Sent to one team (from a booked match): only it can take it up. */
   target_team_id: z.string().uuid().nullable().optional(),
+  /** Made inside a circle: only that circle's teams can take it up. */
+  circle_id: z.string().uuid().nullable().optional(),
   created_by: z.string().uuid(),
 });
 export type Challenge = z.infer<typeof challengeSchema>;
@@ -477,6 +479,8 @@ export const postChallengeSchema = z.object({
   windowEnd: z.iso.datetime({ offset: true }),
   area: z.string().trim().min(1, 'Area is required').max(80),
   radiusKm: z.number().min(1).max(100).default(10),
+  /** Post it inside a circle the team is in. */
+  circleId: z.string().uuid().optional(),
 });
 export type PostChallengeInput = z.infer<typeof postChallengeSchema>;
 
@@ -1682,6 +1686,7 @@ export * from './sheets.js';
 export * from './activities.js';
 export * from './places.js';
 export * from './fees.js';
+export * from './plans.js';
 
 /** What people call getting together for this sport: a run is not a "game". */
 export function activityNoun(sport: string | null | undefined): 'run' | 'walk' | 'hike' | 'ride' | 'swim' | 'session' | 'game' {
@@ -1717,3 +1722,9 @@ export function turnout(joined: number, capacity: number | null): { count: strin
   const left = Math.max(0, capacity - joined);
   return { count: `${joined}/${capacity} in`, left: left > 0 ? `${left} spot${left === 1 ? '' : 's'} left` : 'full' };
 }
+
+/** The Terms and Privacy pages people accept. Change it when either changes in a way they should agree to again. */
+export const POLICY_VERSION = '2027-01';
+
+/** The parent consent notice and form. Recorded with each consent. */
+export const CONSENT_NOTICE_VERSION = '2027-01';

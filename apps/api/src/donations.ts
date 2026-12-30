@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError } from './actions.js';
 import { putOnSale, requireCompetitionAdmin, saleDate } from './billing.js';
+import { liveUrl } from './sales.js';
 
 // Fundraising for a cause (Chabuka for Organisations, phase 3). Only an event hosted by an organisation whose charity
 // registration a Chabuka admin has verified can take donations. Gifts are paid on WaitApp (the giver chooses the amount;
@@ -20,18 +21,18 @@ export async function openDonations(svc: SupabaseClient, userId: string, raw: un
     .object({
       competitionId: z.string().uuid(),
       goal: z.number().positive().max(100_000_000).nullable().optional(),
-      min: z.number().min(1).max(1_000_000).default(10),
+      min: z.number().min(1).max(1_000_000).default(20),
       suggested: z.array(z.number().min(1).max(1_000_000)).max(4).default([]),
     })
     .parse(raw);
   const { data } = await svc
     .from('competitions')
-    .select('id,name,kind,status,organiser_id,season_id,org_id,circle_id,league_id,starts_on,area,location,visibility,banner_url,cause_name,donation_sale_id')
+    .select('id,name,kind,status,organiser_id,season_id,org_id,circle_id,league_id,starts_on,area,location,visibility,banner_url,cause_name,donation_sale_id,ends_on')
     .eq('id', input.competitionId)
     .maybeSingle();
   const c = data as {
     id: string; name: string; kind: string; status: string; organiser_id: string; season_id: string | null; org_id: string | null; circle_id?: string | null;
-    starts_on: string | null; area: string | null; location: string | null; visibility: string | null; banner_url: string | null;
+    starts_on: string | null; ends_on?: string | null; area: string | null; location: string | null; visibility: string | null; banner_url: string | null;
     cause_name: string | null; donation_sale_id: string | null;
   } | null;
   if (!c) throw new ActionError(404, 'Competition not found.');
@@ -53,6 +54,7 @@ export async function openDonations(svc: SupabaseClient, userId: string, raw: un
       seller: { orgId: c.org_id, circleId: c.circle_id, alreadyOnSale: !!c.donation_sale_id },
       title: `${c.cause_name ? `${c.cause_name}: ` : ''}${c.name}`.slice(0, 120),
       date: saleDate(c.starts_on, deps.now ?? new Date()),
+      lastDay: c.ends_on ?? c.starts_on,
       tiers: [{ name: 'Donation', price: input.min, donation: { min: input.min, ...(suggested.length ? { suggested } : {}) } }],
       capacity: 100000,
       city: c.area,
@@ -116,11 +118,12 @@ export async function donationsRefunded(svc: SupabaseClient, competitionId: stri
 export async function fundraisingSummary(svc: SupabaseClient, competitionId: string) {
   const { data: c } = await svc
     .from('competitions')
-    .select('fundraising_goal,donation_checkout_url,donation_currency,donation_min,donation_suggested,status')
+    .select('fundraising_goal,donation_checkout_url,donation_currency,donation_min,donation_suggested,status,donation_event_id')
     .eq('id', competitionId)
     .maybeSingle();
-  const comp = c as { fundraising_goal: number | string | null; donation_checkout_url: string | null; donation_currency: string | null; donation_min: number | string | null; donation_suggested: number[] | null; status: string } | null;
+  const comp = c as { fundraising_goal: number | string | null; donation_checkout_url: string | null; donation_currency: string | null; donation_min: number | string | null; donation_suggested: number[] | null; status: string; donation_event_id?: string | null } | null;
   if (!comp?.donation_checkout_url) return null;
+  const url = await liveUrl(svc, comp.donation_event_id, comp.donation_checkout_url);
   const { data } = await svc.from('competition_donations').select('amount,team_id,refunded').eq('competition_id', competitionId);
   const gifts = ((data ?? []) as { amount: number | string; team_id: string | null; refunded: boolean }[]).filter((g) => !g.refunded);
   const raised = Math.round(gifts.reduce((n, g) => n + Number(g.amount), 0) * 100) / 100;
@@ -130,8 +133,8 @@ export async function fundraisingSummary(svc: SupabaseClient, competitionId: str
   const { data: teams } = teamIds.length ? await svc.from('teams').select('id,name').in('id', teamIds) : { data: [] };
   const name = new Map(((teams ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
   return {
-    open: comp.status !== 'finished' && comp.status !== 'cancelled',
-    checkoutUrl: comp.donation_checkout_url,
+    open: comp.status !== 'finished' && comp.status !== 'cancelled' && !!url,
+    checkoutUrl: url,
     currency: comp.donation_currency,
     goal: comp.fundraising_goal != null ? Number(comp.fundraising_goal) : null,
     min: comp.donation_min != null ? Number(comp.donation_min) : null,

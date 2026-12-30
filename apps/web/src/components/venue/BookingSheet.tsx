@@ -523,7 +523,7 @@ export default function BookingSheet({
                 <label className="flex items-start gap-2.5 text-[13px]">
                   <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--brand)]" />
                   <span>
-                    I am 13 or older and agree to the <a href="/terms" target="_blank" rel="noreferrer" className="text-brand-text">terms</a> and{' '}
+                    I am 18 or older and agree to the <a href="/terms" target="_blank" rel="noreferrer" className="text-brand-text">terms</a> and{' '}
                     <a href="/privacy" target="_blank" rel="noreferrer" className="text-brand-text">privacy policy</a>.
                   </span>
                 </label>

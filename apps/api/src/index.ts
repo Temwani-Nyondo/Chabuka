@@ -21,6 +21,7 @@ import * as golf from './golf.js';
 import * as golfDays from './golfDays.js';
 import * as guardians from './guardians.js';
 import * as orgs from './orgs.js';
+import * as orgTeams from './orgTeams.js';
 import * as adminTools from './adminTools.js';
 import * as publicEvents from './publicEvents.js';
 import * as spectators from './spectators.js';
@@ -905,6 +906,17 @@ app.post('/api/competitions/donations/open', async (req, res) => {
     sendError(res, err, 'open donations');
   }
 });
+app.get('/api/competitions/:id/team-fee', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await billing.teamFeeView(createServiceClient(), userId, uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'team entry fee');
+  }
+});
+
 app.get('/api/competitions/:id/fundraising', async (req, res) => {
   const userId = await authedUserId(req, res);
   if (!userId) return;
@@ -919,7 +931,7 @@ app.get('/api/competitions/:id/fundraising', async (req, res) => {
     const { data: mine } = await svc.from('team_members').select('team_id,role').eq('user_id', userId);
     const leadTeams = ((mine ?? []) as { team_id: string; role: string }[]).filter((m) => m.role === 'owner' || m.role === 'captain').map((m) => m.team_id);
     const { data: entered } = leadTeams.length ? await svc.from('competition_entries').select('team_id').eq('competition_id', id).in('team_id', leadTeams) : { data: [] };
-    const teamLinks = summary ? ((entered ?? []) as { team_id: string }[]).map((e) => ({ teamId: e.team_id, link: donations.teamGiveLink(summary.checkoutUrl, e.team_id) })) : [];
+    const teamLinks = summary?.checkoutUrl ? ((entered ?? []) as { team_id: string }[]).map((e) => ({ teamId: e.team_id, link: donations.teamGiveLink(summary.checkoutUrl!, e.team_id) })) : [];
     res.set('Cache-Control', 'no-store');
     res.json({ admin, summary, teamLinks });
   } catch (err) {
@@ -1050,6 +1062,7 @@ const circlePosts: [string, (svc: ReturnType<typeof createServiceClient>, u: str
   ['/api/circles/invite/decline', circleTools.declineCircleInvite],
   ['/api/circles/ban', social.banCircleMember],
   ['/api/circles/join-as-team', circleTools.joinCircleAsTeam],
+  ['/api/circles/make-team', circleTools.makeTeamFromCircle],
   ['/api/circles/remove-team', circleTools.removeCircleTeam],
   ['/api/circles/publish-game', circleTools.publishGameToCircle],
   ['/api/prompts/dismiss', prompts.dismissPrompt],
@@ -1859,6 +1872,10 @@ const orgPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string
   ['/api/orgs/roster/claim', orgs.claimRoster],
   ['/api/orgs/teams', orgs.createOrgTeam],
   ['/api/orgs/circles', orgs.createOrgCircle],
+  ['/api/orgs/teams/ask', orgTeams.askOrgTeam],
+  ['/api/orgs/teams/ask/drop', orgTeams.dropOrgTeamRequest],
+  ['/api/orgs/teams/requests', orgTeams.orgTeamRequests],
+  ['/api/orgs/teams/leave', orgTeams.leaveOrganisation],
   ['/api/orgs/join-request', orgs.requestToJoinOrg],
   ['/api/orgs/join-request/decide', orgs.decideOrgJoin],
   ['/api/orgs/teams/squad', orgs.setSquad],
@@ -1928,7 +1945,13 @@ socialGet('/api/leagues/:id/next-season', 'next season', (u, p, q) => leagues.ne
 socialGet('/api/teams/:id/claim', 'team claim', (u, p) => teamClaims.teamClaimState(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/teams-find', 'find teams', (u, _p, q) => teamClaims.findTeams(createServiceClient(), u, String(q['search'] ?? '')));
 // The yearly fee: where each of these stands, for the people who can pay it.
-socialGet('/api/fees/quote', 'yearly fee price', (u, _p, q) => import('./fees.js').then((f) => f.feeQuote(createServiceClient(), u, q['kind'] === 'school' ? 'school' : 'team')));
+socialGet('/api/fees/quote', 'yearly fee price', (u, _p, q) => import('./fees.js').then((f) => f.feeQuote(createServiceClient(), u, q['kind'] === 'school' || q['kind'] === 'organisation' ? q['kind'] : 'team')));
+socialGet('/api/orgs/:id/consents', 'parent consents', (u, p) => import('./consent.js').then((m) => m.consentBoard(createServiceClient(), u, { orgId: uuidOr404(p['id']) })));
+socialGet('/api/parent-links/:code', 'parent link', (_u, p) => import('./consent.js').then((m) => m.parentLinkPreview(createServiceClient(), String(p['code'] ?? '').slice(0, 40))));
+socialGet('/api/policies', 'the terms', (u) => import('./safeguarding.js').then((m) => m.policyStatus(createServiceClient(), u)));
+socialGet('/api/admin/safeguarding', 'safeguarding reports', (u) => import('./safeguarding.js').then((m) => m.listConcerns(createServiceClient(), u)));
+socialGet('/api/plans', 'plan prices', (u) => import('./fees.js').then((f) => f.planPrices(createServiceClient(), u)));
+socialGet('/api/orgs/:id/places', 'team places', (u, p) => import('./plans.js').then((m) => m.orgPlaces(createServiceClient(), u, { orgId: uuidOr404(p['id']) })));
 socialGet('/api/fees', 'yearly fee', (u, _p, q) => import('./fees.js').then((f) => f.feeStatus(createServiceClient(), u, { teamIds: String(q['teamIds'] ?? '').split(',').filter(Boolean), orgId: q['orgId'] || undefined })));
 socialGet('/api/admin/fees', 'fee report', (u) => import('./fees.js').then((f) => f.feeReport(createServiceClient(), u)));
 socialGet('/api/team-merges', 'team merges', (u) => teamClaims.pendingMerges(createServiceClient(), u));
@@ -1976,6 +1999,16 @@ const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: stri
   ['/api/teams/claim/reverse', teamClaims.reverseClaim],
   ['/api/teams/merge', teamClaims.requestMerge],
   ['/api/teams/merge/decide', teamClaims.decideMerge],
+  ['/api/orgs/agreement', (svc, u, body) => import('./consent.js').then((m) => m.acceptAgreement(svc, u, body))],
+  ['/api/orgs/parent-links', (svc, u, body) => import('./consent.js').then((m) => m.createParentLink(svc, u, body))],
+  ['/api/orgs/parent-links/revoke', (svc, u, body) => import('./consent.js').then((m) => m.revokeParentLink(svc, u, body))],
+  ['/api/orgs/consents/decide', (svc, u, body) => import('./consent.js').then((m) => m.decideConsent(svc, u, body))],
+  ['/api/parent-links/consent', (svc, u, body) => import('./consent.js').then((m) => m.giveConsent(svc, u, body))],
+  ['/api/policies/accept', (svc, u, body) => import('./safeguarding.js').then((m) => m.acceptPolicies(svc, u, body))],
+  ['/api/safeguarding/report', (svc, u, body) => import('./safeguarding.js').then((m) => m.reportConcern(svc, u, body))],
+  ['/api/admin/safeguarding/close', (svc, u, body) => import('./safeguarding.js').then((m) => m.closeConcern(svc, u, body))],
+  ['/api/orgs/staff/checked', (svc, u, body) => import('./safeguarding.js').then((m) => m.declareStaffChecked(svc, u, body))],
+  ['/api/orgs/places', (svc, u, body) => import('./plans.js').then((m) => m.setOrgPlace(svc, u, body))],
   ['/api/fees/pay-link', (svc, u, body) => import('./fees.js').then((f) => f.feePayLink(svc, u, body))],
   ['/api/squads/register', teamClaims.registerPlayers],
   ['/api/squads/release', teamClaims.releasePlayer],
@@ -2135,6 +2168,8 @@ app.post('/api/internal/races/reminders', async (req, res) => {
     const { tendGames } = await import('./untended.js');
     const { runFeeReminders } = await import('./fees.js');
     const fees = await runFeeReminders(svc).catch(() => null);
+    const { clearOldEmergencyContacts } = await import('./safeguarding.js');
+    await clearOldEmergencyContacts(svc).catch(() => null);
     res.json({ ...races, follows, fees, games: await tendGames(svc) });
   } catch (err) {
     sendError(res, err, 'race reminders');
@@ -2371,6 +2406,16 @@ app.post('/api/waitapp/connect-url', async (req, res) => {
     res.json(await startOrganiserConnect(svc, userId, { kind: 'person', payeeName: name.length >= 2 ? name.slice(0, 80) : 'Account holder' }));
   } catch (err) {
     sendError(res, err, 'waitapp connect-url');
+  }
+});
+
+app.post('/api/account/under-age', async (req, res) => {
+  const userId = await authedUserId(req, res);
+  if (!userId) return;
+  try {
+    res.json(await guardians.forgetUnderAgeSignUp(createServiceClient(), userId));
+  } catch (err) {
+    sendError(res, err, 'under-age sign-up');
   }
 });
 

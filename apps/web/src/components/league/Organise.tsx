@@ -13,8 +13,7 @@ import { myZone } from '../../lib/place';
 import MatchSetup from '../tie/MatchSetup';
 import PointsForm from '../tie/PointsForm';
 import { answerMove } from '../../lib/ties';
-import { fetchFees, payFee, type FeeStatus } from '../../lib/fees';
-import { isNativeApp } from '../../native/platform';
+import { fetchFees, type FeeStatus } from '../../lib/fees';
 
 // The organisers' tools for one season, shown inside the league's own tabs: what is waiting and who runs it on Home,
 // making and adding games on Fixtures, teams and their claim links on Teams.
@@ -80,10 +79,9 @@ export default function Organise({ part, view, token, divisionId, onChanged }: {
   const organiser = desk.role === 'organiser';
   const unclaimed = teams.filter((t) => !t.claimed && !t.left);
   const feeOf = new Map((fees?.on ? fees.teams : []).map((f) => [f.teamId, f]));
-  const dueUnclaimed = unclaimed.filter((t) => feeOf.get(t.teamId)?.state === 'listed').map((t) => t.teamId);
   const feeWord = (teamId: string) => {
     const f = feeOf.get(teamId);
-    return !f || f.state === 'off' || f.state === 'free' ? null : f.state === 'paid' || f.state === 'grace' ? 'Fee paid' : f.canEnter ? 'Fee not yet paid' : 'Fee due';
+    return !f || f.state === 'off' || f.state === 'free' || f.state === 'name' ? null : f.state === 'paid' || f.state === 'grace' ? 'Fee paid' : f.canEnter ? 'Fee not yet paid' : 'Fee due';
   };
   const run = (name: string, body: unknown, done: string) => act(() => api.leagueAction(token, name, body), done);
 
@@ -164,11 +162,6 @@ export default function Organise({ part, view, token, divisionId, onChanged }: {
       {part === 'teams' && organiser ? (
         <Section title="Teams" count={teams.length}>
           {unclaimed.length ? <p className="m-0 text-[14px] text-muted">{unclaimed.length} not claimed yet. Send each captain their link.</p> : null}
-          {dueUnclaimed.length && !isNativeApp() ? (
-            <Button className="self-start" onClick={() => void payFee(token, { teamIds: dueUnclaimed.slice(0, 40) }).catch(() => undefined)}>
-              Pay the yearly fee for {dueUnclaimed.length} unclaimed
-            </Button>
-          ) : null}
           <Card>
             {teams.map((t) => (
               <ListRow

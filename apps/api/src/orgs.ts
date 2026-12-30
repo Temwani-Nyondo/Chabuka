@@ -1,3 +1,7 @@
+import { CONSENT_NOTICE_VERSION } from '@chabuka/shared';
+import { requireAgreement, saveChoices } from './consent.js';
+import { isYouthSide } from './roster.js';
+import { logPupilAccess } from './safeguarding.js';
 import { randomBytes } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -79,6 +83,8 @@ export const createOrgSchema = z.object({
   name: z.string().trim().min(2, 'Add the name.').max(120),
   area: z.string().trim().max(80).optional(),
   city: z.string().trim().max(80).optional(),
+  /** Ticked after reading the safeguarding rules and the data agreement (organisations with children). */
+  safeguardingAccepted: z.boolean().optional(),
 });
 
 export async function createOrg(svc: SupabaseClient, userId: string, raw: unknown) {
@@ -86,7 +92,7 @@ export async function createOrg(svc: SupabaseClient, userId: string, raw: unknow
   if (await isMinor(svc, userId)) throw new ActionError(403, 'An adult sets up the organisation.');
   const { data, error } = await svc
     .from('organisations')
-    .insert({ kind: input.kind, name: input.name, area: input.area ?? null, city: input.city ?? ((await placeOf(svc, 'profiles', userId)).countryCode === DEFAULT_COUNTRY ? 'Lusaka' : null), created_by: userId, review_status: 'pending', verified: false })
+    .insert({ kind: input.kind, name: input.name, area: input.area ?? null, city: input.city ?? ((await placeOf(svc, 'profiles', userId)).countryCode === DEFAULT_COUNTRY ? 'Lusaka' : null), created_by: userId, review_status: 'pending', verified: false, ...(input.safeguardingAccepted ? { safeguarding_accepted_at: new Date().toISOString(), safeguarding_accepted_by: userId } : {}) })
     .select('id')
     .single();
   if (error || !data) throw new ActionError(500, 'Could not create it. Try again.');
@@ -187,6 +193,14 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
     teamIds.length ? svc.from('team_members').select('team_id,user_id,role').in('team_id', teamIds) : Promise.resolve({ data: [] }),
     svc.from('sports').select('id,name'),
   ]);
+  // Anyone but the director sees children only once the director has confirmed they were checked. A school's list is all
+  // children; a club's or academy's adults stay visible.
+  const { data: declared } = await svc.from('staff_declarations').select('user_id').eq('org_id', orgId);
+  const checked = new Set(((declared ?? []) as { user_id: string }[]).map((d) => d.user_id));
+  const childIds = new Set(((people ?? []) as { id: string; account_kind: string }[]).filter((p) => p.account_kind === 'child').map((p) => p.id));
+  const hasChildren = org.kind === 'school' || memberRows.some((m) => childIds.has(m.player_id));
+  const awaitingCheck = hasChildren && role !== 'director' && !checked.has(userId);
+  if (hasChildren && !awaitingCheck && memberRows.length) await logPupilAccess(svc, orgId, userId, now);
   const person = new Map(((people ?? []) as { id: string; name: string | null; birth_date: string | null; gender: string | null; account_kind: string; photo_url: string | null }[]).map((p) => [p.id, p]));
   const guardianCount = new Map<string, number>();
   for (const l of (links ?? []) as { child_id: string }[]) guardianCount.set(l.child_id, (guardianCount.get(l.child_id) ?? 0) + 1);
@@ -213,8 +227,9 @@ export async function orgView(svc: SupabaseClient, userId: string, orgId: string
     /** Adults asking to join (clubs and academies). */
     joinRequests: requests.map((r) => ({ userId: r.user_id, name: person.get(r.user_id)?.name ?? 'Player', photo: person.get(r.user_id)?.photo_url ?? null, at: r.created_at })),
     canTakeMembers: ADULT_JOIN_KINDS.includes(org.kind as (typeof ADULT_JOIN_KINDS)[number]),
-    staff: staffRows.map((s) => ({ userId: s.user_id, name: person.get(s.user_id)?.name ?? 'Staff', role: s.role, title: s.title, sportIds: led.filter((l) => l.user_id === s.user_id).map((l) => l.sport_id) })),
-    players: memberRows.map((m) => {
+    staff: staffRows.map((s) => ({ checked: s.role === 'director' || checked.has(s.user_id), userId: s.user_id, name: person.get(s.user_id)?.name ?? 'Staff', role: s.role, title: s.title, sportIds: led.filter((l) => l.user_id === s.user_id).map((l) => l.sport_id) })),
+    awaitingCheck,
+    players: (awaitingCheck ? memberRows.filter((m) => org.kind !== 'school' && !childIds.has(m.player_id)) : memberRows).map((m) => {
       // A sport lead picks squads from the whole roster, but only reads details for their own sports' players.
       const theirs = !mySports || squadRows.some((s) => s.user_id === m.player_id);
       const p = person.get(m.player_id);
@@ -393,6 +408,13 @@ const rosterRowSchema = z.object({
   sex: z.enum(['male', 'female']),
   grade: z.string().trim().max(30).optional(),
   ref: z.string().trim().max(60).optional(),
+  /** The signed consent form the school holds. Nobody is entered without one. */
+  formDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  formNumber: z.string().trim().min(1).max(40),
+  publicName: z.boolean().default(false),
+  photos: z.boolean().default(false),
+  publicResults: z.boolean().default(false),
+  liveStream: z.boolean().default(false),
 });
 
 /**
@@ -405,6 +427,7 @@ export async function importRoster(svc: SupabaseClient, userId: string, raw: unk
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
   await requireApproved(svc, input.orgId);
   if (!(await childProfilesAllowed(svc, userId))) throw new ActionError(403, 'Rosters for under-18s are coming soon on Chabuka.');
+  await requireAgreement(svc, input.orgId);
   const now = deps.now ?? new Date();
   const { data: existing } = await svc.from('org_members').select('player_id').eq('org_id', input.orgId);
   const existingIds = ((existing ?? []) as { player_id: string }[]).map((e) => e.player_id);
@@ -416,7 +439,7 @@ export async function importRoster(svc: SupabaseClient, userId: string, raw: unk
     const parsed = rosterRowSchema.safeParse(r);
     const label = typeof (r as { name?: unknown })?.name === 'string' ? String((r as { name: string }).name) : `Row ${i + 1}`;
     if (!parsed.success) {
-      skipped.push({ row: i + 1, name: label, reason: 'Check the name, date of birth (YYYY-MM-DD) and sex (male or female).' });
+      skipped.push({ row: i + 1, name: label, reason: 'Check the name, date of birth (YYYY-MM-DD), sex (male or female) and the signed form’s date and number.' });
       continue;
     }
     const row = parsed.data;
@@ -444,6 +467,9 @@ export async function importRoster(svc: SupabaseClient, userId: string, raw: unk
         status: 'active',
         dob_vouched_by: userId,
       });
+      const choices = { public_name: row.publicName, photos: row.photos, public_results: row.publicResults, live_stream: row.liveStream };
+      await svc.from('child_consents').insert({ org_id: input.orgId, child_id: playerId, route: 'paper', paper_date: row.formDate, paper_number: row.formNumber, notice_version: CONSENT_NOTICE_VERSION, status: 'confirmed', recorded_by: userId, ...choices });
+      await saveChoices(svc, playerId, userId, choices);
       const c = code('R');
       await svc.from('roster_claims').insert({
         code: c,
@@ -578,7 +604,7 @@ export async function createOrgTeam(svc: SupabaseClient, userId: string, raw: un
   await svc.from('team_members').insert({ team_id: teamId, user_id: userId, role: 'owner' });
   // The club's official circle for this sport takes the team in.
   const { data: oc } = await svc.from('circles').select('id').eq('org_id', input.orgId).eq('sport_id', input.sportId).maybeSingle();
-  if (oc) await svc.from('circle_teams').upsert({ circle_id: (oc as { id: string }).id, team_id: teamId, added_by: userId }, { onConflict: 'circle_id,team_id', ignoreDuplicates: true });
+  if (oc && !(await isYouthSide(svc, teamId))) await svc.from('circle_teams').upsert({ circle_id: (oc as { id: string }).id, team_id: teamId, added_by: userId }, { onConflict: 'circle_id,team_id', ignoreDuplicates: true });
   return { teamId };
 }
 
@@ -726,6 +752,7 @@ export async function createOrgCircle(svc: SupabaseClient, userId: string, raw: 
   // The club's teams in this sport, and their players the circle's rules allow (under-18s are skipped).
   const { data: teams } = await svc.from('teams').select('id').eq('org_id', org.id).eq('sport_id', input.sportId);
   for (const t of (teams ?? []) as { id: string }[]) {
+    if (await isYouthSide(svc, t.id)) continue;
     await svc.from('circle_teams').upsert({ circle_id: circleId, team_id: t.id, added_by: userId }, { onConflict: 'circle_id,team_id', ignoreDuplicates: true });
     const { data: players } = await svc.from('team_members').select('user_id').eq('team_id', t.id);
     for (const p of (players ?? []) as { user_id: string }[]) await joinQuietly(svc, p.user_id, circleId);

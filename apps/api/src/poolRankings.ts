@@ -15,6 +15,7 @@ import {
 } from '@chabuka/shared';
 import type { PlacedMatch, PoolResult, PoolSettings, ProfileVisibility, RankedResult, RankingPoints } from '@chabuka/shared';
 import { ActionError } from './actions.js';
+import { requireRunsAnOrganisation } from './plans.js';
 import { isMinor } from './guardians.js';
 import { entriesOf, matchesOf } from './pool.js';
 import type { EntryRow, MatchRow } from './pool.js';
@@ -64,6 +65,7 @@ export async function saveRanking(svc: SupabaseClient, userId: string, raw: unkn
   const input = parsed.data;
   if (input.id && (await loadRanking(svc, input.id)).organiser_id !== userId) throw new ActionError(403, 'Only the organiser can change this ranking.');
   if (!input.id && (await isMinor(svc, userId))) throw new ActionError(403, 'An adult has to set up a ranking.');
+  if (!input.id) await requireRunsAnOrganisation(svc, userId, 'rank players across several nights');
   const events = [...new Set(input.events)];
   const theirs = await inChunks<Event & { kind: string }>(events, (some) => svc.from('competitions').select('id,organiser_id,kind').in('id', some));
   if (events.some((id) => !theirs.some((c) => c.id === id && c.kind === 'pool' && c.organiser_id === userId))) throw new ActionError(403, 'You can only count pool tournaments you run.');

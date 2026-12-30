@@ -1,3 +1,6 @@
+import { ageOn } from './guardians.js';
+import { ActionError } from './actions.js';
+import { ADULT_TEAM_FROM_AGE } from '@chabuka/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isMinorProfile } from './guardians.js';
 import { YOUTH_LABEL } from './orgs.js';
@@ -82,4 +85,19 @@ export async function childMasks(svc: SupabaseClient, ids: string[], viewerId: s
 export async function maskedEntryNames<T extends { user_id?: string | null }>(svc: SupabaseClient, rows: T[], field: keyof T & string, viewerId: string | null): Promise<T[]> {
   const masks = await childMasks(svc, [...new Set(rows.flatMap((r) => (r.user_id ? [r.user_id] : [])))], viewerId);
   return rows.map((r) => (r.user_id && masks.get(r.user_id)?.name ? { ...r, [field]: shortName(String(r[field] ?? '')) || 'Player' } : r));
+}
+
+/**
+ * Who may put an under-18 into a team. School and youth sides take players from their roster. Anywhere else, under-16s
+ * may not play, and a 16 or 17 year old is added by a parent or guardian, never by themselves.
+ */
+export async function refuseUnlessMayJoin(svc: SupabaseClient, playerId: string, teamId: string, byGuardian: boolean, now = new Date()): Promise<void> {
+  const { data } = await svc.from('profiles').select('account_kind,birth_date,birth_year').eq('id', playerId).maybeSingle();
+  const p = data as Parameters<typeof isMinorProfile>[0];
+  if (!isMinorProfile(p, now)) return;
+  if (await isYouthSide(svc, teamId, now)) throw new ActionError(403, YOUTH_NO_LINK);
+  const born = (p as { birth_date?: string | null; birth_year?: number | null } | null);
+  const age = born?.birth_date ? ageOn(born.birth_date, now) : born?.birth_year ? now.getUTCFullYear() - born.birth_year : 0;
+  if (age < ADULT_TEAM_FROM_AGE) throw new ActionError(403, 'Under-16s play in a youth team run by a school, club or academy that Chabuka has approved.');
+  if (!byGuardian) throw new ActionError(403, 'Under 18, a parent or guardian adds you to a team. Send them the team’s invite link.');
 }

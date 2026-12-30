@@ -398,6 +398,24 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: `You're in ${text(p.title)}`, body: 'The admins let you in.', href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles' };
     case 'circle_moderator_added':
       return { title: `You are now a moderator of ${text(p.title)}`, body: 'You can remove posts and members and answer join requests.', href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles' };
+    case 'pupil_waiting':
+      return { title: 'A parent added their child', body: `Confirm they are a pupil of ${text(p.name)}.`, href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : null };
+    case 'pupil_answered':
+      return p.confirmed === true
+        ? { title: `${text(p.name)} confirmed your child`, body: 'See their teams and games under Family.', href: '/family' }
+        : { title: `${text(p.name)} did not confirm your child`, body: 'Check with the school.', href: '/family' };
+    case 'safeguarding_concern':
+      return { title: 'Safeguarding concern: answer within 24 hours', body: 'Open the report.', href: '/admin/safeguarding' };
+    case 'circle_team_invite':
+      return { title: `${text(p.from) || 'Someone'} picked you for ${text(p.teamName) || 'a new team'}`, body: `From ${text(p.title) || 'your circle'}. Open it to join, or leave it.`, href: text(p.code) ? `/invite/${text(p.code)}` : null };
+    case 'org_team_asked':
+      return text(p.side) === 'team'
+        ? { title: `${text(p.teamName)} wants to join ${text(p.name)}`, body: 'Accept or turn it down on the organisation page.', href: text(p.orgId) ? `/orgs/${text(p.orgId)}` : null }
+        : { title: `${text(p.name)} invited ${text(p.teamName)} to join`, body: 'Accept or turn it down on the team page.', href: text(p.teamId) ? `/teams/${text(p.teamId)}` : null };
+    case 'org_team_joined':
+      return { title: `${text(p.teamName)} joined ${text(p.name)}`, body: 'The team keeps its own yearly fee and date.', href: text(p.teamId) ? `/teams/${text(p.teamId)}` : null };
+    case 'org_team_left':
+      return { title: `${text(p.teamName)} left ${text(p.name)}`, body: 'It has 30 days before its own yearly fee is due.', href: text(p.teamId) ? `/teams/${text(p.teamId)}` : null };
     case 'circle_team_joined':
       return { title: `${text(p.team) || 'Your team'} joined a circle`, body: text(p.title), href: text(p.circleId) ? `/circles/${text(p.circleId)}` : '/circles' };
     case 'sponsor_requested':
@@ -634,6 +652,13 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: 'Season fee paid', body: text(p.season), href: text(p.seasonId) ? `/seasons/${text(p.seasonId)}` : '/seasons' };
     case 'team_fee_paid':
       return { title: 'Team fee paid', body: text(p.name), href: text(p.competitionId) ? `/competitions/${text(p.competitionId)}` : '/competitions' };
+    case 'sale_cancelled':
+    case 'sale_moved':
+    case 'fee_paid_twice': {
+      const href = text(p.competitionId) ? `/competitions/${text(p.competitionId)}` : text(p.seasonId) ? `/seasons/${text(p.seasonId)}` : null;
+      const title = n.type === 'sale_cancelled' ? 'A sale was cancelled on WaitApp' : n.type === 'sale_moved' ? 'A date was changed on WaitApp' : 'Paid twice: refund one payment on WaitApp';
+      return { title, body: text(p.name), href };
+    }
     case 'qualified':
       return {
         title: `You qualified for ${text(p.name)}`,

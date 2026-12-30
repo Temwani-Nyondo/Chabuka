@@ -1,3 +1,4 @@
+import { UNDER_18_NAME, YOUTH_TEAM_NEEDS_APPROVAL } from '@chabuka/shared';
 import * as Sentry from '@sentry/node';
 import { placeOf } from './place.js';
 import { runsTeamForOrg } from './sportLeads.js';
@@ -179,8 +180,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from './supabase.js';
 import { guardiansFor, refuseIfMinor, refuseUnlessCrowd, onlyThoseWhoFit } from './guardians.js';
 import { isYouthSide, YOUTH_NO_LINK } from './roster.js';
+import { requireCircleTeams } from './circles.js';
 import { z } from 'zod';
 import { feesFrom, requireActiveTeam } from './fees.js';
+import { personCannotRun } from '@chabuka/shared';
 
 export class ActionError extends Error {
   readonly status: number;
@@ -435,6 +438,7 @@ export async function createTeam(
   userId: string,
   input: CreateTeamInput,
 ): Promise<unknown> {
+  if (UNDER_18_NAME.test(input.name)) throw new ActionError(403, YOUTH_TEAM_NEEDS_APPROVAL);
   const { data, error } = await db
     .from('teams')
     .insert({
@@ -473,8 +477,9 @@ export async function postChallenge(
   const opponent = input.opponentTeamId ? await loadTeam(db, input.opponentTeamId) : null;
   if (opponent?.id === team.id) throw new ActionError(409, 'A team cannot challenge itself.');
   if (opponent && opponent.sport_id !== team.sport_id) throw new ActionError(409, 'That team plays a different sport.');
+  if (input.circleId) await requireCircleTeams(privilegedClient(db), input.circleId, [team.id, ...(opponent ? [opponent.id] : [])]);
   await refuseSameChallenge(db, team.id, opponent?.id ?? null, input.windowStart, input.windowEnd);
-  const { data, error } = await db
+  const { data, error } = await privilegedClient(db)
     .from('challenges')
     .insert({
       team_id: team.id,
@@ -488,6 +493,7 @@ export async function postChallenge(
       status: 'open',
       created_by: userId,
       ...(opponent ? { target_team_id: opponent.id } : {}),
+      ...(input.circleId ? { circle_id: input.circleId } : {}),
     })
     .select('id')
     .single();
@@ -569,6 +575,8 @@ export async function acceptChallenge(
     }
     await requireCaptain(svc, actingTeamId, userId);
     await requireActiveTeam(svc, actingTeamId, 'accept a challenge');
+    if (challenge.circle_id) await requireCircleTeams(svc, challenge.circle_id, [challenge.team_id, opponentId]);
+    const inCircle = challenge.circle_id ? { circle_id: challenge.circle_id } : {};
     const [home, away] = await Promise.all([loadTeam(svc, challenge.team_id), loadTeam(svc, opponentId)]);
     if (home.sport_id !== away.sport_id) throw new ActionError(409, 'That team plays a different sport.');
     // Taken up part-way through the window: the game starts from now, not in the past.
@@ -595,7 +603,7 @@ export async function acceptChallenge(
       },
       writes: [
         booked
-          ? { op: 'update', table: 'matches', where: { id }, set: { title, kind: 'team-vs-team', visibility: 'public', capacity: 22 }, expect: 1 }
+          ? { op: 'update', table: 'matches', where: { id }, set: { title, kind: 'team-vs-team', visibility: 'public', capacity: 22, ...inCircle }, expect: 1 }
           : {
               op: 'insert',
               table: 'matches',
@@ -612,6 +620,7 @@ export async function acceptChallenge(
                 kind: 'team-vs-team',
                 visibility: 'public',
                 status: 'open',
+                ...inCircle,
               },
             },
         { op: 'update', table: 'challenges', where: { id: challenge.id }, set: { status: 'accepted', opponent_team_id: opponentId, match_id: id }, expect: 1 },
@@ -619,6 +628,11 @@ export async function acceptChallenge(
     });
     return id;
   });
+  const agreed = await loadChallenge(svc, challengeId);
+  if (agreed.circle_id) {
+    const { data: m } = await svc.from('matches').select('title').eq('id', matchId).maybeSingle();
+    await social.autoPost(svc, agreed.circle_id, 'game', { type: 'match', id: matchId }, `Challenge accepted: ${(m as { title?: string } | null)?.title ?? 'a game'}.`, userId);
+  }
   return { state: 'accepted', actions: ['directions'], challenge: await loadChallenge(svc, challengeId), matchId };
 }
 
@@ -692,6 +706,7 @@ export async function proposeTime(
     await requireCaptain(svc, opponentTeamId, userId);
     const team = await loadTeam(svc, opponentTeamId);
     if (team.sport_id !== challenge.sport_id) throw new ActionError(409, 'That team plays a different sport.');
+    if (challenge.circle_id) await requireCircleTeams(svc, challenge.circle_id, [challenge.team_id, opponentTeamId]);
     await commit(svc, {
       checks: [{ table: 'challenges', id: challenge.id, version }],
       event: {
@@ -1367,6 +1382,8 @@ export async function createCompetition(
   userId: string,
   input: CreateCompetitionInput,
 ): Promise<unknown> {
+  const tooLong = feesFrom() ? personCannotRun({ kind: 'tournament', format: 'round_robin', startsOn: input.startsOn, endsOn: input.endsOn }) : null;
+  if (tooLong) throw new ActionError(402, tooLong);
   const { data, error } = await db
     .from('competitions')
     .insert({
@@ -1564,6 +1581,8 @@ export async function notifyUsers(
   }
 }
 
+const MAX_OWN_CIRCLES = 5;
+
 export async function createCircle(
   db: SupabaseClient,
   userId: string,
@@ -1571,7 +1590,12 @@ export async function createCircle(
 ): Promise<unknown> {
   const forOne = input.genders.length === 1 ? (/^(w|f)/i.test(input.genders[0]!) ? 'women' : /^m/i.test(input.genders[0]!) ? 'men' : null) : null;
   await refuseUnlessCrowd(privilegedClient(db), userId, forOne, 'Circles are open communities for adults. Under-18s play through their team, school or club.');
-  const { data, error } = await db
+  // A person keeps up to five circles of their own, so nobody can fill an area with copies.
+  const { data: own } = await privilegedClient(db).from('circles').select('id,org_id').eq('created_by', userId);
+  if (((own ?? []) as { org_id?: string | null }[]).filter((c) => !c.org_id).length >= MAX_OWN_CIRCLES) {
+    throw new ActionError(409, `You already run ${MAX_OWN_CIRCLES} circles. Delete one you no longer use to start another.`);
+  }
+  const { data, error } = await privilegedClient(db)
     .from('circles')
     .insert({
       name: input.name,
@@ -1884,6 +1908,23 @@ async function ownerCount(db: SupabaseClient, teamId: string): Promise<number> {
   return (data ?? []).length;
 }
 
+/** One paid team stays one side: its sport is fixed, and so is its name while it is in a competition. */
+async function refuseAnotherSide(svc: SupabaseClient, input: UpdateTeamInput): Promise<void> {
+  if (input.name === undefined && input.sportId === undefined) return;
+  const { data } = await svc.from('teams').select('name,sport_id,listed_at,claimed_at').eq('id', input.teamId).maybeSingle();
+  const team = data as { name: string; sport_id: string; listed_at: string | null; claimed_at: string | null } | null;
+  if (!team) return;
+  if (input.sportId !== undefined && input.sportId !== team.sport_id) throw new ActionError(409, 'A team’s sport cannot change. Make a team for the other sport.');
+  // A typed-in name still waiting for its captain may be corrected.
+  if (input.name === undefined || input.name === team.name || (team.listed_at && !team.claimed_at)) return;
+  const { data: entries } = await svc.from('competition_entries').select('competition_id').eq('team_id', input.teamId).eq('status', 'approved');
+  const ids = ((entries ?? []) as { competition_id: string }[]).map((e) => e.competition_id);
+  if (!ids.length) return;
+  const { data: running } = await svc.from('competitions').select('name').in('id', ids).in('status', ['registration', 'live']).limit(1);
+  const c = (running as { name: string }[] | null)?.[0];
+  if (c) throw new ActionError(409, `The name is fixed while the team is in ${c.name}.`);
+}
+
 export async function updateTeam(
   db: SupabaseClient,
   userId: string,
@@ -1891,6 +1932,11 @@ export async function updateTeam(
 ): Promise<unknown> {
   await loadTeam(db, input.teamId);
   await requireCaptain(db, input.teamId, userId);
+  if (input.name !== undefined && UNDER_18_NAME.test(input.name)) {
+    const { data: own } = await privilegedClient(db).from('teams').select('org_id').eq('id', input.teamId).maybeSingle();
+    if (!(own as { org_id?: string | null } | null)?.org_id) throw new ActionError(403, YOUTH_TEAM_NEEDS_APPROVAL);
+  }
+  if (feesFrom()) await refuseAnotherSide(privilegedClient(db), input);
   const patch: Record<string, unknown> = {};
   if (input.name !== undefined) patch.name = input.name;
   if (input.area !== undefined) patch.area = input.area;

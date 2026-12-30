@@ -124,6 +124,51 @@ export function TeamJoinSheet({ open, onClose, circleId, teams, token, onDone }:
   );
 }
 
+/** Starts a team from people in the circle. Each of them gets its invite and decides. */
+export function MakeTeamSheet({ open, onClose, circleId, members, token, onDone }: { open: boolean; onClose: () => void; circleId: string; members: { userId: string; name: string; photo: string | null }[]; token: string; onDone: () => void }) {
+  const [name, setName] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [made, setMade] = useState<{ teamId: string; invited: number; feeDue: boolean } | null>(null);
+  const submit = () => {
+    setBusy(true);
+    setError(null);
+    void call<{ teamId: string; invited: number; feeDue: boolean }>('/api/circles/make-team', token, { circleId, name: name.trim(), userIds: picked })
+      .then((r) => { setMade(r); onDone(); })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Sheet open={open} onClose={onClose} title="Make a team">
+      {made ? (
+        <p className="m-0 text-[14px]">
+          {made.feeDue ? 'The team is made. Pay its yearly fee, then invite people from the team page. ' : `The team is made. ${made.invited} ${made.invited === 1 ? 'person has' : 'people have'} been invited. `}
+          <a href={`/teams/${made.teamId}`} className="font-semibold">Open the team</a>
+        </p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
+          <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Team name" maxLength={80} />
+          <p className="m-0 text-[14px] text-muted">Pick who to invite. Each person decides whether to join. A team has the usual yearly fee.</p>
+          <Card className="max-h-72 overflow-y-auto">
+            {members.map((m) => (
+              <label key={m.userId} className="flex items-center gap-3 border-b border-line px-3.5 py-2.5 last:border-b-0">
+                <input type="checkbox" checked={picked.includes(m.userId)} onChange={(e) => setPicked(e.target.checked ? [...picked, m.userId] : picked.filter((id) => id !== m.userId))} />
+                <Avatar name={m.name} src={m.photo} size={28} />
+                <span className="text-[14px]">{m.name}</span>
+              </label>
+            ))}
+          </Card>
+          <Button variant="primary" disabled={busy || !name.trim() || !picked.length} onClick={submit}>
+            Make the team
+          </Button>
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
 /** Inside "Manage circle": the WhatsApp link, invite links, and the owner's archive and delete. */
 export function CircleAdminExtras({ circleId, circleName, owner, archived, whatsappUrl, token, onChanged }: { circleId: string; circleName: string; owner: boolean; archived: boolean; whatsappUrl: string | null; token: string; onChanged: () => void }) {
   const navigate = useNavigate();

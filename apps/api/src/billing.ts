@@ -5,6 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError, notifyUsers } from './actions.js';
 import { requireStaff } from './orgs.js';
+import { recordSale, requireLive, saleEnd, saleStatus } from './sales.js';
 import { sellerCall } from './sellers.js';
 
 // Billing for organisers (phase 5): a season's registration fee (paid by each school or club) and a competition's team
@@ -45,6 +46,9 @@ export async function putOnSale(
     kind: 'season' | 'team_entry' | 'spectator' | 'donation' | 'sponsor' | 'membership' | 'grounds';
     title: string;
     date: string;
+    /** The last day people can still pay; without it, the day of `date` (a year on for standing sales). */
+    lastDay?: string | null;
+    zone?: string;
     /** One tier (fees) ... */
     tier?: string;
     price?: number;
@@ -66,6 +70,8 @@ export async function putOnSale(
   deps: Deps,
 ): Promise<{ eventId: string; checkoutUrl: string; currency: string | null; status: string | null; tiers?: { id: string; name: string }[] }> {
   await requireOnlinePayments(svc, userId);
+  const lastDay = body.lastDay ?? (body.standing ? new Date(Date.parse(body.date) + 365 * 86_400_000).toISOString() : null);
+  const endDate = saleEnd(lastDay, body.date, body.zone ?? DEFAULT_ZONE);
   const tiers = body.tiers ?? [{ name: body.tier ?? 'Ticket', price: body.price ?? 0, capacity: 2000 }];
   const { status, data } = await sellerCall(
     svc,
@@ -81,6 +87,7 @@ export async function putOnSale(
         entryKind: body.kind,
         title: body.title.slice(0, 120),
         date: body.date,
+        endDate,
         ...(body.city ? { city: body.city.slice(0, 80) } : {}),
         ...(body.venue ? { venue: body.venue.slice(0, 160) } : {}),
         ...(body.imageUrl ? { imageUrl: body.imageUrl } : {}),
@@ -100,20 +107,24 @@ export async function putOnSale(
   // WaitApp sells in the organiser's own account currency; keep it so Chabuka shows the same currency.
   const currency = typeof data['currency'] === 'string' && /^[A-Z]{3}$/.test(data['currency'] as string) ? (data['currency'] as string) : null;
   const soldTiers = Array.isArray(data['tiers']) ? (data['tiers'] as { id: string; name: string }[]).filter((t) => t && typeof t.id === 'string') : undefined;
+  // Waiting for a super admin to look at it: the pay link is held back until WaitApp says it is live.
+  if (data['status'] === 'pending_review') await recordSale(svc, data['eventId'] as string, 'pending');
+  else if (data['status'] === 'published') await recordSale(svc, data['eventId'] as string, 'live');
   return { eventId: data['eventId'] as string, checkoutUrl: String(data['checkoutUrl'] ?? ''), currency, status: typeof data['status'] === 'string' ? (data['status'] as string) : null, ...(soldTiers ? { tiers: soldTiers } : {}) };
 }
 
 // --- season registration fees -------------------------------------------------------------------------------------
 export async function openSeasonPayments(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
   const { seasonId } = z.object({ seasonId: z.string().uuid() }).parse(raw);
-  const { data } = await svc.from('seasons').select('id,org_id,name,starts_on,registration_fee,waitapp_event_id,waitapp_checkout_url').eq('id', seasonId).maybeSingle();
-  const s = data as { id: string; org_id: string; name: string; starts_on: string | null; registration_fee: number | string; waitapp_event_id: string | null; waitapp_checkout_url: string | null } | null;
+  const { data } = await svc.from('seasons').select('id,org_id,name,starts_on,ends_on,registration_fee,waitapp_event_id,waitapp_checkout_url').eq('id', seasonId).maybeSingle();
+  const s = data as { id: string; org_id: string; name: string; starts_on: string | null; ends_on?: string | null; registration_fee: number | string; waitapp_event_id: string | null; waitapp_checkout_url: string | null } | null;
   if (!s) throw new ActionError(404, 'Season not found.');
   await requireStaff(svc, s.org_id, userId, ['director', 'admin']);
   const fee = Number(s.registration_fee);
   if (fee <= 0) throw new ActionError(409, 'This season is free to take part in. Set a registration fee first.');
   if (!s.waitapp_event_id) {
-    const sale = await putOnSale(svc, userId, { id: s.id, kind: 'season', title: `${s.name}: season registration`, date: saleDate(s.starts_on, deps.now ?? new Date(), (await placeOf(svc, 'organisations', s.org_id)).zone), tier: 'Season registration', price: fee, seller: { orgId: s.org_id } }, deps);
+    const { zone } = await placeOf(svc, 'organisations', s.org_id);
+    const sale = await putOnSale(svc, userId, { id: s.id, kind: 'season', title: `${s.name}: season registration`, date: saleDate(s.starts_on, deps.now ?? new Date(), zone), lastDay: s.ends_on ?? s.starts_on, zone, tier: 'Season registration', price: fee, seller: { orgId: s.org_id } }, deps);
     await svc.from('seasons').update({ waitapp_event_id: sale.eventId, waitapp_checkout_url: sale.checkoutUrl, fee_currency: sale.currency }).eq('id', s.id);
   }
   // Everyone already registered now owes the fee.
@@ -126,7 +137,7 @@ export async function seasonPayLink(svc: SupabaseClient, userId: string, raw: un
   const input = z.object({ seasonId: z.string().uuid(), orgId: z.string().uuid() }).parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
   const [{ data: s }, { data: m }] = await Promise.all([
-    svc.from('seasons').select('waitapp_checkout_url').eq('id', input.seasonId).maybeSingle(),
+    svc.from('seasons').select('waitapp_checkout_url,waitapp_event_id').eq('id', input.seasonId).maybeSingle(),
     svc.from('season_members').select('fee_status,status').eq('season_id', input.seasonId).eq('org_id', input.orgId).maybeSingle(),
   ]);
   const member = m as { fee_status: string; status: string } | null;
@@ -134,14 +145,15 @@ export async function seasonPayLink(svc: SupabaseClient, userId: string, raw: un
   if (member.fee_status === 'paid') return { state: 'paid', checkoutUrl: null };
   const url = (s as { waitapp_checkout_url?: string | null } | null)?.waitapp_checkout_url;
   if (!url) throw new ActionError(409, 'The association has not opened payments yet.');
+  await requireLive(svc, (s as { waitapp_event_id?: string | null } | null)?.waitapp_event_id);
   return { state: 'due', checkoutUrl: withRef(url, seasonRef(input.seasonId, input.orgId)) };
 }
 
 // --- team entry fees ----------------------------------------------------------------------------------------------
 async function competitionForFee(svc: SupabaseClient, competitionId: string) {
-  const { data } = await svc.from('competitions').select('id,name,kind,organiser_id,season_id,org_id,circle_id,league_id,starts_on,area,team_entry_fee,waitapp_event_id,waitapp_checkout_url').eq('id', competitionId).maybeSingle();
+  const { data } = await svc.from('competitions').select('id,name,kind,organiser_id,season_id,org_id,circle_id,league_id,starts_on,ends_on,area,team_entry_fee,waitapp_event_id,waitapp_checkout_url').eq('id', competitionId).maybeSingle();
   const c = data as {
-    id: string; name: string; kind: string; organiser_id: string; season_id: string | null; starts_on: string; area: string | null;
+    id: string; name: string; kind: string; organiser_id: string; season_id: string | null; starts_on: string; ends_on?: string | null; area: string | null;
     team_entry_fee: number | string; circle_id: string | null; org_id: string | null; waitapp_event_id: string | null; waitapp_checkout_url: string | null;
   } | null;
   if (!c) throw new ActionError(404, 'Competition not found.');
@@ -181,11 +193,44 @@ export async function openTeamEntryPayments(svc: SupabaseClient, userId: string,
   const fee = Number(c.team_entry_fee);
   if (fee <= 0) throw new ActionError(409, 'Set a team entry fee first.');
   if (!c.waitapp_event_id) {
-    const sale = await putOnSale(svc, userId, { id: c.id, kind: 'team_entry', title: `${c.name}: team entry`, date: saleDate(c.starts_on, deps.now ?? new Date(), (await placeOf(svc, 'competitions', c.id)).zone), tier: 'Team entry', price: fee, city: c.area, seller: { orgId: c.org_id, circleId: c.circle_id } }, deps);
+    const { zone } = await placeOf(svc, 'competitions', c.id);
+    const sale = await putOnSale(svc, userId, { id: c.id, kind: 'team_entry', title: `${c.name}: team entry`, date: saleDate(c.starts_on, deps.now ?? new Date(), zone), lastDay: c.ends_on ?? c.starts_on, zone, tier: 'Team entry', price: fee, city: c.area, seller: { orgId: c.org_id, circleId: c.circle_id } }, deps);
     await svc.from('competitions').update({ waitapp_event_id: sale.eventId, waitapp_checkout_url: sale.checkoutUrl, fee_currency: sale.currency }).eq('id', c.id);
   }
   await svc.from('competition_entries').update({ fee_status: 'due' }).eq('competition_id', c.id).eq('fee_status', 'none').in('status', ['pending', 'approved']);
   return { state: 'open' };
+}
+
+/** The entry fee as one person sees it on the competition's page: whether they run it, and the teams they pay for. */
+export async function teamFeeView(svc: SupabaseClient, userId: string, competitionId: string) {
+  const c = await competitionForFee(svc, competitionId);
+  let admin = true;
+  try {
+    await requireCompetitionAdmin(svc, c, userId);
+  } catch (err) {
+    if (!(err instanceof ActionError) || err.status !== 403) throw err;
+    admin = false;
+  }
+  const [{ data: entries }, { data: mine }, { data: row }] = await Promise.all([
+    svc.from('competition_entries').select('team_id,status,fee_status').eq('competition_id', c.id).in('status', ['pending', 'approved']),
+    svc.from('team_members').select('team_id,role').eq('user_id', userId),
+    svc.from('competitions').select('fee_currency').eq('id', c.id).maybeSingle(),
+  ]);
+  const all = (entries ?? []) as { team_id: string; fee_status: string }[];
+  const lead = new Set(((mine ?? []) as { team_id: string; role: string }[]).filter((m) => m.role === 'owner' || m.role === 'captain').map((m) => m.team_id));
+  const myEntries = all.filter((e) => lead.has(e.team_id));
+  const { data: teams } = myEntries.length ? await svc.from('teams').select('id,name').in('id', myEntries.map((e) => e.team_id)) : { data: [] };
+  const name = new Map(((teams ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
+  return {
+    admin,
+    fee: Number(c.team_entry_fee),
+    currency: (row as { fee_currency?: string | null } | null)?.fee_currency ?? null,
+    onSale: !!c.waitapp_event_id,
+    sale: await saleStatus(svc, c.waitapp_event_id),
+    paid: admin ? all.filter((e) => e.fee_status === 'paid').length : 0,
+    entered: admin ? all.length : 0,
+    myTeams: myEntries.map((e) => ({ teamId: e.team_id, name: name.get(e.team_id) ?? 'Team', feeStatus: e.fee_status })),
+  };
 }
 
 /** The payment link for one team (its captains and owner). */
@@ -200,6 +245,7 @@ export async function teamPayLink(svc: SupabaseClient, userId: string, raw: unkn
   if (!entry || (entry.status !== 'approved' && entry.status !== 'pending')) throw new ActionError(404, 'Enter the team first.');
   if (entry.fee_status === 'paid') return { state: 'paid', checkoutUrl: null };
   if (!c.waitapp_checkout_url) throw new ActionError(409, 'The organiser has not opened entry payments yet.');
+  await requireLive(svc, c.waitapp_event_id);
   return { state: 'due', checkoutUrl: withRef(c.waitapp_checkout_url, teamRef(c.id, input.teamId)) };
 }
 
@@ -214,8 +260,14 @@ export async function confirmFeeFromTicket(svc: SupabaseClient, t: { eventId: st
     const row = s as { name: string; waitapp_event_id: string | null; org_id: string } | null;
     if (!row) return { handled: false };
     if (row.waitapp_event_id !== t.eventId) throw new ActionError(400, 'That payment is for another event.');
-    const { data: m } = await svc.from('season_members').select('paid_ref').eq('season_id', seasonId).eq('org_id', orgId).maybeSingle();
+    const { data: m } = await svc.from('season_members').select('paid_ref,fee_status').eq('season_id', seasonId).eq('org_id', orgId).maybeSingle();
     if ((m as { paid_ref?: string | null } | null)?.paid_ref === t.paymentId) return { handled: true };
+    // Already paid: keep the first payment and ask for the second to be returned.
+    if ((m as { fee_status?: string } | null)?.fee_status === 'paid') {
+      const { data: host } = await svc.from('org_staff').select('user_id').eq('org_id', row.org_id).in('role', ['director', 'admin']);
+      await notifyUsers(((host ?? []) as { user_id: string }[]).map((x) => x.user_id), 'fee_paid_twice', { seasonId, name: row.name });
+      return { handled: true };
+    }
     await svc.from('season_members').update({ fee_status: 'paid', paid_ref: t.paymentId, ticket_ids: t.ticketIds, paid_at: at }).eq('season_id', seasonId).eq('org_id', orgId);
     const { data: staff } = await svc.from('org_staff').select('user_id').in('org_id', [row.org_id, orgId]).in('role', ['director', 'admin']);
     await notifyUsers(((staff ?? []) as { user_id: string }[]).map((x) => x.user_id), 'season_fee_paid', { seasonId, season: row.name });
@@ -228,8 +280,12 @@ export async function confirmFeeFromTicket(svc: SupabaseClient, t: { eventId: st
     const row = c as { name: string; waitapp_event_id: string | null; organiser_id: string } | null;
     if (!row) return { handled: false };
     if (row.waitapp_event_id !== t.eventId) throw new ActionError(400, 'That payment is for another event.');
-    const { data: e } = await svc.from('competition_entries').select('paid_ref').eq('competition_id', competitionId).eq('team_id', teamId).maybeSingle();
+    const { data: e } = await svc.from('competition_entries').select('paid_ref,fee_status').eq('competition_id', competitionId).eq('team_id', teamId).maybeSingle();
     if ((e as { paid_ref?: string | null } | null)?.paid_ref === t.paymentId) return { handled: true };
+    if ((e as { fee_status?: string } | null)?.fee_status === 'paid') {
+      await notifyUsers([row.organiser_id], 'fee_paid_twice', { competitionId, name: row.name });
+      return { handled: true };
+    }
     await svc.from('competition_entries').update({ fee_status: 'paid', paid_ref: t.paymentId, ticket_ids: t.ticketIds, paid_at: at }).eq('competition_id', competitionId).eq('team_id', teamId);
     await notifyUsers([row.organiser_id], 'team_fee_paid', { competitionId, name: row.name });
     return { handled: true };

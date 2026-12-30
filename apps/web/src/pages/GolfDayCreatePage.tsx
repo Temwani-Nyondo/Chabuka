@@ -174,7 +174,7 @@ export default function GolfDayCreatePage() {
       <Section title="Entries">
         <Card className="flex flex-col gap-3 p-4">
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Entry fee (K)" hint="Empty = free. Paid entry is on WaitApp.">
+            <Field label="Entry fee (K)" hint="Empty = free. Paid entry is on WaitApp, from K20: fee K5 up to K100, 5% above.">
               <input className={fieldCls} inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} placeholder="0" />
             </Field>
             <Field label="Field limit">

@@ -3,6 +3,8 @@ import type { FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { createTeamSchema, NEW_TEAM_CATEGORIES, TEAM_CATEGORY_LABELS } from '@chabuka/shared';
 import type { Sport, TeamCategory } from '@chabuka/shared';
+import { Link } from 'react-router-dom';
+import { UNDER_18_NAME, YOUTH_TEAM_NEEDS_APPROVAL } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import FeeNote from './FeeNote';
 import { createTeamAction } from '../lib/api';
@@ -102,6 +104,10 @@ export default function CreateTeamForm({ onDone }: { onDone: () => void }) {
               maxLength={80}
             />
           </label>
+          <p className="muted">
+            {UNDER_18_NAME.test(name) ? <strong>{YOUTH_TEAM_NEEDS_APPROVAL} </strong> : 'Players under 18? Under-18 teams need an approved school, club or academy. '}
+            <Link to="/orgs">Set one up</Link> · <Link to="/safeguarding">How children are protected</Link>
+          </p>
         </>
       ) : null}
       {step === 1 ? (

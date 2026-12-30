@@ -21,18 +21,15 @@ describe('yearly fees', () => {
     expect(feeStanding(old, '2027-02-01', START).state).toBe('listed');
   });
 
-  it('keeps an unclaimed team in leagues for twelve months, with nobody able to manage it', () => {
+  it('treats a typed-in team nobody has claimed as only a name', () => {
     const listed = { createdAt: '2027-02-01', listedAt: '2027-02-01T09:00:00Z', claimed: false };
-    expect(feeStanding(listed, '2028-02-01', START)).toMatchObject({ state: 'unclaimed', active: false, canEnter: true });
-    expect(feeStanding(listed, '2028-02-02', START)).toMatchObject({ state: 'listed', canEnter: false });
+    expect(feeStanding(listed, '2027-02-02', START)).toMatchObject({ state: 'name', active: false, canEnter: false });
     expect(feeStanding({ ...listed, paidUntil: '2029-01-01' }, '2028-06-01', START)).toMatchObject({ state: 'paid', canEnter: true });
-    // Listed before fees began: the year counts from the start.
-    expect(feeStanding({ ...listed, listedAt: '2026-03-01' }, '2028-01-01', START).state).toBe('unclaimed');
   });
 
   it('gives a claimed team 30 days', () => {
     const claimed = { createdAt: '2027-02-01', listedAt: '2027-02-01', claimedAt: '2027-05-01T12:00:00Z', claimed: true };
-    expect(feeStanding(claimed, '2027-05-31', START)).toMatchObject({ state: 'trial', active: true, canEnter: true });
+    expect(feeStanding(claimed, '2027-05-31', START)).toMatchObject({ state: 'trial', active: true, canEnter: false });
     expect(feeStanding(claimed, '2027-06-01', START).state).toBe('listed');
   });
 

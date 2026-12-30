@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import ServiceFeeNote from '../ServiceFeeNote';
 import { formatMoney } from '@chabuka/shared';
 import BookPitch from '../school/BookPitch';
 import PlacePin, { type Pinned } from '../PlacePin';
@@ -139,7 +140,8 @@ function SpaceForm({ space, busy, primary, onSave, onCancel, onRemove }: { space
             </div>
           </div>
           <Field label="Price per hour for outsiders (leave empty if free)"><input className={fieldCls} inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ''))} /></Field>
-          <p className="m-0 text-[13px] text-muted">Each request waits for your yes. With a price, they pay on WaitApp after you say yes, into your account; WaitApp keeps 5%. Your own classes and teams book free.</p>
+          <p className="m-0 text-[13px] text-muted">Each request waits for your yes. With a price, they pay on WaitApp after you say yes, into your account, less the service fee. Your own classes and teams book free.</p>
+          <ServiceFeeNote />
         </>
       ) : null}
       <div className="flex flex-wrap gap-2">

@@ -14,6 +14,7 @@ import {
 import type { CreateMatchInput, Match } from '@chabuka/shared';
 import { runAction } from './actions.js';
 import { createServiceClient } from './supabase.js';
+import { hideChildren } from './safeguarding.js';
 import { resolveAgentUser } from './tokens.js';
 
 // MCP server (brief section 10): every tool calls the same action layer as
@@ -27,8 +28,12 @@ export interface AgentContext {
 
 const SEARCH_LIMIT = 25;
 
-function textResult(payload: unknown): { content: { type: 'text'; text: string }[] } {
-  return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
+function privileged(db: SupabaseClient): SupabaseClient {
+  try {
+    return createServiceClient();
+  } catch {
+    return db;
+  }
 }
 
 async function searchMatches(db: SupabaseClient, input: { sportId?: string; level?: string; before?: string }) {
@@ -65,6 +70,8 @@ const DRAFT_TTL_MS = 30 * 60 * 1000;
 export function buildMcpServer(ctx: AgentContext): McpServer {
   const { db, userId } = ctx;
   const server = new McpServer({ name: 'chabuka', version: '0.1.0' });
+  // A connected assistant is an outside AI service too: the same rule as Gaffer.
+  const textResult = async (payload: unknown) => ({ content: [{ type: 'text' as const, text: await hideChildren(privileged(db), userId, JSON.stringify(payload)).catch(() => '{"error":"That could not be read just now."}') }] });
 
   server.tool(
     'search_matches',

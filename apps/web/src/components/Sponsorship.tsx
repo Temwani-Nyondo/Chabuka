@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import ServiceFeeNote from './ServiceFeeNote';
 import { Plus } from 'lucide-react';
 import { SPONSOR_TIER_LABELS, SPONSOR_TIERS } from '@chabuka/shared';
 import type { SponsorTier } from '@chabuka/shared';
@@ -114,6 +115,7 @@ export default function Sponsorship({ token, competitionId }: { token: string; c
             <input className={fieldCls} placeholder={`Price${cur ? ` (${cur})` : ''}`} inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
             <input className={`${fieldCls} w-28`} aria-label="How many" placeholder="How many" inputMode="numeric" value={form.slots} onChange={(e) => setForm({ ...form, slots: e.target.value })} />
           </div>
+          <ServiceFeeNote />
           <textarea className={`${fieldCls} h-20 py-2`} maxLength={600} placeholder="What they get: logo on the event page and posters, a banner at the ground, 10 tickets..." value={form.benefits} onChange={(e) => setForm({ ...form, benefits: e.target.value })} />
           <div className="flex gap-2">
             <Button size="sm" icon={editing ? undefined : <Plus size={15} />} disabled={busy || !form.name.trim() || !(Number(form.price) > 0)} onClick={savePkg}>{editing ? 'Save package' : 'Add package'}</Button>

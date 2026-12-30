@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import ServiceFeeNote from './ServiceFeeNote';
 import { Copy, HandHeart } from 'lucide-react';
 import { API_BASE } from '../lib/api';
 import { Button, ButtonLink, Card, ErrorNote, Meter } from './ui';
@@ -52,7 +53,7 @@ export function FundraisingProgress({ f, teamName }: { f: FundraisingSummary; te
 export default function Fundraising({ token, competitionId, manage }: { token: string; competitionId: string; manage: boolean }) {
   const [data, setData] = useState<FundraisingResponse | null>(null);
   const [goal, setGoal] = useState('');
-  const [min, setMin] = useState('10');
+  const [min, setMin] = useState('20');
   const [suggested, setSuggested] = useState('50, 100, 250');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +85,7 @@ export default function Fundraising({ token, competitionId, manage }: { token: s
       const r = await call<{ status: string | null }>('/api/competitions/donations/open', token, {
         competitionId,
         goal: goal.trim() ? Number(goal) : null,
-        min: Number(min) || 10,
+        min: Number(min) || 20,
         suggested: amounts,
       });
       setNotice(r.status === 'draft' ? 'Saved on WaitApp as a draft: your WaitApp account needs to be active to take gifts.' : r.status === 'pending_review' ? 'Sent to WaitApp. Donations open once WaitApp has reviewed the event.' : 'Donations are open.');
@@ -112,7 +113,7 @@ export default function Fundraising({ token, competitionId, manage }: { token: s
       {error ? <ErrorNote>{error}</ErrorNote> : null}
       {notice ? <p className="m-0 text-[14px]">{notice}</p> : null}
       {f ? <FundraisingProgress f={f} /> : null}
-      {f && !manage ? <ButtonLink href={f.checkoutUrl} variant="primary">Donate</ButtonLink> : null}
+      {f && !manage && f.checkoutUrl ? <ButtonLink href={f.checkoutUrl} variant="primary">Donate</ButtonLink> : null}
 
       {data.teamLinks.map((t) => (
         <div key={t.teamId} className="flex flex-col gap-1">
@@ -130,6 +131,7 @@ export default function Fundraising({ token, competitionId, manage }: { token: s
           <input id="fr-goal" className={fieldCls} inputMode="decimal" value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="50000" />
           <label className="text-[13px] font-semibold" htmlFor="fr-min">Smallest gift</label>
           <input id="fr-min" className={fieldCls} inputMode="decimal" value={min} onChange={(e) => setMin(e.target.value)} />
+          <ServiceFeeNote />
           <label className="text-[13px] font-semibold" htmlFor="fr-sug">Suggested amounts (up to four)</label>
           <input id="fr-sug" className={fieldCls} value={suggested} onChange={(e) => setSuggested(e.target.value)} />
           <Button variant="primary" className="self-start" disabled={busy} onClick={() => void open()}>{f ? 'Update' : 'Open donations'}</Button>

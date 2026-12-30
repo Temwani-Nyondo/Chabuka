@@ -166,6 +166,7 @@ describe('hiring the grounds out, and booking them yourself', () => {
   });
 
   it('charges an outsider by the whole hour, payable only after the yes, and counts only that sale', async () => {
+    await (await import('./sales.js')).recordSale(svc, 'ground-1', 'live');
     await expect(ask('09:00', '10:30')).rejects.toMatchObject({ status: 400 });
     const { requestId } = await ask('09:00', '11:00');
     const mine = async () => (await grounds.mySpaceRequests(svc, STRANGER, SCHOOL, NOW)).requests.find((r) => r.id === requestId)!;

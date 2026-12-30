@@ -53,6 +53,8 @@ describe('asking for money', () => {
 
 describe('paying and being counted', () => {
   it('lets a guardian pay for their child, and nobody pay as a child or for a stranger', async () => {
+    await expect(money.membershipPayLink(svc, PARENT, fee, { memberId: CHILD })).rejects.toThrow(/still checking/);
+    await (await import('./sales.js')).recordSale(svc, 'ev-1', 'live');
     const { url } = await money.membershipPayLink(svc, PARENT, fee, { memberId: CHILD });
     expect(decodeURIComponent(url)).toContain(money.moneyRef(fee, CHILD));
     await expect(money.membershipPayLink(svc, CHILD, fee, { memberId: CHILD })).rejects.toMatchObject({ status: 403 });

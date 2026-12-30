@@ -408,6 +408,9 @@ export default function SettingsPage() {
         <div className="flex flex-wrap gap-x-4 gap-y-2 text-[14px]">
           <Link to="/notifications">Notifications</Link>
           {isAdmin ? <Link to="/admin/venues">Admin: venues</Link> : null}
+          {isAdmin ? <Link to="/admin/safeguarding">Admin: safeguarding reports</Link> : null}
+          <Link to="/safeguarding/report">Report a child safety concern</Link>
+          <Link to="/safeguarding">Safeguarding</Link>
           <Link to="/privacy">Privacy</Link>
           <Link to="/terms">Terms</Link>
           <Link to="/community">Community and safety</Link>

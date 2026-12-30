@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { dayIn } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
 import { putOnSale } from './billing.js';
+import { saleStatus } from './sales.js';
 import { isMinor } from './guardians.js';
 import { runsTeamForOrg } from './sportLeads.js';
 import { isoIn } from '@chabuka/shared';
@@ -278,10 +279,12 @@ export async function mySpaceRequests(svc: SupabaseClient, userId: string, orgId
   const from = dayIn(deps.now ?? new Date(), (await placeOf(svc, 'organisations', orgId)).zone);
   const asks = rows<Request>(await svc.from('space_requests').select('*').eq('requester_id', userId).in('space_id', spaces.map((s) => s.id)).gte('on_date', from).order('on_date')).filter((a) => !a.team_id && !a.class_name);
   const paid = await paidOn(svc, asks);
+  const held = new Set<string>();
+  for (const id of new Set(asks.map((a) => a.waitapp_event_id))) if (id && (await saleStatus(svc, id)) !== 'live') held.add(id);
   return {
     requests: asks.map((a) => {
       const owed = Math.max(0, Number(a.amount ?? 0) - (paid.get(a.id) ?? 0));
-      const url = a.status === 'approved' && owed > 0 && a.waitapp_checkout_url && a.hours ? a.waitapp_checkout_url : null;
+      const url = a.status === 'approved' && owed > 0 && a.waitapp_checkout_url && !held.has(a.waitapp_event_id ?? '') && a.hours ? a.waitapp_checkout_url : null;
       return {
         id: a.id,
         space: spaces.find((s) => s.id === a.space_id)?.name ?? '',

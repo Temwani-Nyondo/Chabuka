@@ -240,7 +240,7 @@ export default function RaceCreatePage() {
                 <Field label="Field limit">
                   <input className={fieldCls} inputMode="numeric" value={d.limit} onChange={(e) => setD(i, { limit: e.target.value })} />
                 </Field>
-                <Field label={`Entry fee (${myCurrency()})`} hint="Empty = free">
+                <Field label={`Entry fee (${myCurrency()})`} hint="Empty = free. Paid from K20: fee K5 up to K100, 5% above.">
                   <input className={fieldCls} inputMode="decimal" value={d.price} onChange={(e) => setD(i, { price: e.target.value })} placeholder="0" />
                 </Field>
                 <Field label="Cut-off (min)">

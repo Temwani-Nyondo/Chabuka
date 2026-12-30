@@ -53,7 +53,9 @@ export interface OrgView {
   };
   role: StaffRole;
   events: { id: string; name: string; kind: string; status: string; startsOn: string | null; visibility: string; category: string | null }[];
-  staff: { userId: string; name: string; role: StaffRole; title: string | null; sportIds?: string[] }[];
+  staff: { userId: string; name: string; role: StaffRole; title: string | null; sportIds?: string[]; checked?: boolean }[];
+  /** A school's staff see no pupils until the director confirms they were checked. */
+  awaitingCheck?: boolean;
   players: OrgPlayer[];
   teams: OrgTeam[];
   /** Official circles, one per sport. */
@@ -69,6 +71,13 @@ export interface RosterRow {
   sex: 'male' | 'female';
   grade?: string;
   ref?: string;
+  /** The signed consent form the school holds. */
+  formDate: string;
+  formNumber: string;
+  publicName?: boolean;
+  photos?: boolean;
+  publicResults?: boolean;
+  liveStream?: boolean;
 }
 
 export async function call<T>(path: string, token: string | null, init: { method?: string; body?: unknown } = {}, fallback = 'Something went wrong.'): Promise<T> {
@@ -91,7 +100,7 @@ const post = <T>(path: string, token: string, body: unknown, fallback: string) =
 
 export const fetchMyOrgs = (token: string) => call<{ orgs: MyOrg[] }>('/api/orgs/mine', token, {}, 'Could not load your organisations.');
 export const fetchOrg = (token: string, orgId: string) => call<OrgView>(`/api/orgs/${orgId}`, token, {}, 'Could not load the organisation.');
-export const createOrg = (token: string, body: { kind: OrgKind; name: string; area?: string }) => post<{ orgId: string }>('/api/orgs', token, body, 'Could not create it.');
+export const createOrg = (token: string, body: { kind: OrgKind; name: string; area?: string; safeguardingAccepted?: boolean }) => post<{ orgId: string }>('/api/orgs', token, body, 'Could not create it.');
 export const inviteStaff = (token: string, orgId: string, role: StaffRole) => post<{ url: string }>('/api/orgs/staff/invite', token, { orgId, role }, 'Could not make the link.');
 export const claimStaffInvite = (token: string, code: string) => post<{ orgId: string }>('/api/orgs/staff/claim', token, { code }, 'Could not join.');
 export const updateOrgDetails = (token: string, body: { orgId: string; about?: string; website?: string; area?: string; logoUrl?: string }) => post('/api/orgs/update', token, body, 'Could not save.');
@@ -141,7 +150,7 @@ export async function fetchRunsTeam(token: string, teamId: string): Promise<bool
 }
 
 // --- roster spreadsheet (CSV; Excel and Google Sheets save as CSV) -------------------------------------------------
-export const ROSTER_TEMPLATE = 'Name,Date of birth,Sex,Grade,Ref\nChipo Banda,2014-05-01,F,Grade 6,KP-0142\n';
+export const ROSTER_TEMPLATE = 'Name,Date of birth,Sex,Grade,Ref,Form date,Form number,Show full name,Show photos,Show results,Show on stream\nChipo Banda,2014-05-01,F,Grade 6,KP-0142,2027-01-12,C-001,N,N,N,N\n';
 
 function splitCsv(text: string): string[][] {
   const rows: string[][] = [];
@@ -195,27 +204,43 @@ export function parseRoster(text: string): { rows: RosterRow[]; problems: string
   const all = splitCsv(text);
   if (all.length < 2) return { rows: [], problems: ['The file needs a heading row and at least one player.'] };
   const head = all[0]!.map((h) => h.trim().toLowerCase());
-  const col = (...names: string[]) => head.findIndex((h) => names.some((n) => h === n || h.includes(n)));
+  // Each column is taken once, the consent columns first: "Form number" must not be read as the class or the ref.
+  const taken = new Set<number>();
+  const col = (...names: string[]) => {
+    const i = head.findIndex((h, at) => !taken.has(at) && names.some((n) => h === n || h.includes(n)));
+    if (i >= 0) taken.add(i);
+    return i;
+  };
+  const iFormDate = col('form date');
+  const iFormNumber = col('form number', 'form no');
+  const consent = { publicName: col('show full name'), photos: col('show photos'), publicResults: col('show results'), liveStream: col('show on stream') };
   const iName = col('name', 'full name', 'pupil');
   const iDob = col('date of birth', 'dob', 'birth');
   const iSex = col('sex', 'gender');
   const iGrade = col('grade', 'class', 'form');
   const iRef = col('ref', 'number', 'id');
   const problems: string[] = [];
-  if (iName < 0 || iDob < 0 || iSex < 0) return { rows: [], problems: ['Headings needed: Name, Date of birth, Sex (Grade and Ref are optional).'] };
+  if (iName < 0 || iDob < 0 || iSex < 0 || iFormDate < 0 || iFormNumber < 0) return { rows: [], problems: ['Headings needed: Name, Date of birth, Sex, Form date, Form number. Use the template.'] };
   const rows: RosterRow[] = [];
   all.slice(1).forEach((r, i) => {
     const name = (r[iName] ?? '').trim();
     const birthDate = normaliseDate(r[iDob] ?? '');
     const sex = normaliseSex(r[iSex] ?? '');
-    if (!name || !birthDate || !sex) {
-      problems.push(`Line ${i + 2}${name ? ` (${name})` : ''}: ${!birthDate ? 'date of birth not readable' : !sex ? 'sex should be M or F' : 'no name'}.`);
+    const formDate = normaliseDate(r[iFormDate] ?? '');
+    const formNumber = (r[iFormNumber] ?? '').trim();
+    if (!name || !birthDate || !sex || !formDate || !formNumber) {
+      const why = !name ? 'no name' : !birthDate ? 'date of birth not readable' : !sex ? 'sex should be M or F' : 'no signed form date and number';
+      problems.push(`Line ${i + 2}${name ? ` (${name})` : ''}: ${why}.`);
       return;
     }
     rows.push({
       name,
       birthDate,
       sex,
+      formDate,
+      formNumber,
+      // Off unless the form says yes.
+      ...Object.fromEntries(Object.entries(consent).map(([key, at]) => [key, at >= 0 && ['y', 'yes'].includes((r[at] ?? '').trim().toLowerCase())])),
       ...(iGrade >= 0 && r[iGrade]?.trim() ? { grade: r[iGrade]!.trim() } : {}),
       ...(iRef >= 0 && r[iRef]?.trim() ? { ref: r[iRef]!.trim() } : {}),
     });

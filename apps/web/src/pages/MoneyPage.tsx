@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import ServiceFeeNote from '../components/ServiceFeeNote';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Check, ChevronLeft, ExternalLink } from 'lucide-react';
 import { formatMoney } from '@chabuka/shared';
@@ -171,6 +172,7 @@ function AddItem({ busy, onAdd }: { busy: boolean; onAdd: (input: { kind: 'membe
         {kind === 'membership' ? 'Each member pays' : 'Smallest gift'}
         <input className="input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
       </label>
+      <ServiceFeeNote />
       {kind === 'membership' ? (
         <label className="field">
           Due by (optional)

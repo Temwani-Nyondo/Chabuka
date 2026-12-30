@@ -286,7 +286,7 @@ export function PoolCreatePage() {
         <Field label="Race to (frames)"><input className={fieldCls} type="number" min={1} max={25} value={raceTo} onChange={(e) => setRaceTo(Number(e.target.value) || 3)} /></Field>
         <Field label="Most entries"><input className={fieldCls} type="number" min={2} max={128} value={field} onChange={(e) => setField(Number(e.target.value) || 16)} /></Field>
       </div>
-      <Field label="Entry fee (0 = free)" hint="In your WaitApp account's currency. Paid entries are taken on WaitApp."><input className={fieldCls} inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^\d.]/g, ''))} /></Field>
+      <Field label="Entry fee (0 = free)" hint="In your WaitApp account's currency. Paid entries are taken on WaitApp, from K20: fee K5 up to K100, 5% above."><input className={fieldCls} inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^\d.]/g, ''))} /></Field>
       <Field label="Prizes" hint="Say what the winners get before anyone enters."><input className={fieldCls} value={prizes} onChange={(e) => setPrizes(e.target.value)} maxLength={300} placeholder="Winner K1,000, runner-up K400" /></Field>
       <label className="flex items-center gap-2 text-[14px]"><input type="checkbox" checked={adultsOnly} onChange={(e) => setAdultsOnly(e.target.checked)} /> 18+ only</label>
       <Button variant="primary" disabled={busy || name.trim().length < 1 || !area.trim() || !date} onClick={() => void create()}>

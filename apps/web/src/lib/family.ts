@@ -22,7 +22,7 @@ export interface Child {
   isPrimary: boolean;
   ownLogin: boolean;
   canHaveOwnLogin: boolean;
-  consents: { publicName: boolean; photos: boolean; publicResults: boolean };
+  consents: { publicName: boolean; photos: boolean; publicResults: boolean; liveStream?: boolean };
   guardians: number;
   /** Filled for the main guardian only. */
   otherGuardians?: { id: string; name: string }[];
@@ -117,3 +117,7 @@ export function inviteCodeFrom(text: string): string {
 
 export const answerForChild = (token: string, childId: string, subjectType: 'fixture' | 'match', subjectId: string, status: 'in' | 'maybe' | 'out') =>
   call<unknown>('/api/family/children/availability', token, { method: 'POST', body: { childId, subjectType, subjectId, status } }, 'Could not save the answer.');
+
+/** An under-18 tried to sign up: removes a sign-up made just now, so nothing is kept. */
+export const forgetUnderAge = (token: string) =>
+  call<{ removed: boolean }>('/api/account/under-age', token, { method: 'POST' }).catch(() => ({ removed: false }));

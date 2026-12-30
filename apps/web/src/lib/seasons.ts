@@ -115,3 +115,15 @@ export function describeRules(r: CompetitionRules | null): string[] {
   if (r.squadLockAt) out.push(`Squads lock ${new Date(r.squadLockAt).toLocaleDateString('en-GB', { timeZone: myZone() })}`);
   return out;
 }
+
+export interface TeamFeeView {
+  admin: boolean;
+  fee: number;
+  currency: string | null;
+  onSale: boolean;
+  sale: 'pending' | 'live' | 'cancelled';
+  paid: number;
+  entered: number;
+  myTeams: { teamId: string; name: string; feeStatus: string }[];
+}
+export const fetchTeamFee = (token: string, competitionId: string) => call<TeamFeeView>(`/api/competitions/${competitionId}/team-fee`, token, {}, 'Could not load the entry fee.');

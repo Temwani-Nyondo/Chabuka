@@ -13,6 +13,7 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import { onboardingSchema, sportListSchema } from '@chabuka/shared';
 import type { Level, Sport } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import { forgetUnderAge } from '../lib/family';
 import { supabase } from '../lib/supabase';
 import OnboardingChat from '../components/OnboardingChat';
 import { Button, Card, Chip, ErrorNote, LogoMark, Segmented, cx } from '../components/ui';
@@ -37,6 +38,8 @@ function inviteTarget(p: InvitePreview): string {
   if (p.kind === 'competition' && p.competition) return p.competition.name;
   return 'Chabuka';
 }
+
+const UNDER_AGE = 'Chabuka accounts are for people aged 18 and over. Ask a parent or guardian: they can add you from their own account.';
 
 export default function OnboardingPage() {
   const { user, session, refreshProfile, signOut, needsOnboarding } = useAuth();
@@ -113,7 +116,12 @@ export default function OnboardingPage() {
     if (!birthDate) return 'Add your date of birth to continue.';
     const years = (Date.now() - Date.parse(birthDate)) / 31_557_600_000;
     if (!(years < 110)) return 'Check your date of birth.';
-    return years < 13 ? 'Chabuka is for people aged 13 and over. A parent can add you from their own account.' : null;
+    return years < 18 ? UNDER_AGE : null;
+  };
+  // Someone under 18 asks a parent. Nothing is kept: a sign-up made just now is removed again.
+  const turnAway = () => {
+    const token = session?.access_token;
+    if (token) void forgetUnderAge(token).then((removed) => (removed ? signOut() : undefined));
   };
   const ageField = askAge ? (
     <label className="field">
@@ -132,6 +140,7 @@ export default function OnboardingPage() {
     const age = step === 0 ? ageProblem() : null;
     if (age) {
       setError(age);
+      if (age === UNDER_AGE) turnAway();
       return;
     }
     setStep((s) => Math.min(2, s + 1));
@@ -183,6 +192,7 @@ export default function OnboardingPage() {
     const age = ageProblem();
     if (age) {
       setError(age);
+      if (age === UNDER_AGE) turnAway();
       return;
     }
     let photoUrl: string | undefined;

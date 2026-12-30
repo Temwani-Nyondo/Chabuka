@@ -1,10 +1,9 @@
-// Yearly fees (plan Part B, phase 6). The fee belongs to the team (or to a school, for all its teams): one "paid until"
-// date, whatever leagues it plays in. A team is Active or Listed. Listed means management is locked; its fixtures,
+// Yearly fees (plan Part B, phase 6). The fee belongs to the team (or to an organisation or school, for the teams in its
+// places, plans.ts): one "paid until" date, whatever leagues it plays in. A team is Active or Listed. Listed means management is locked; its fixtures,
 // results and place in the table always carry on. This file is the only place that decides which.
 
 export const FEE_GRACE_DAYS = 14;
 export const FEE_TRIAL_DAYS = 30;
-export const UNCLAIMED_FREE_MONTHS = 12;
 /** When to remind: days before the paid-until date. */
 export const FEE_REMINDER_DAYS = [30, 7, 0];
 
@@ -39,7 +38,7 @@ export interface FeeSubject {
   paidUntil?: string | null;
 }
 
-export type FeeState = 'off' | 'free' | 'paid' | 'grace' | 'trial' | 'unclaimed' | 'listed';
+export type FeeState = 'off' | 'free' | 'paid' | 'grace' | 'trial' | 'name' | 'listed';
 
 export interface FeeStanding {
   state: FeeState;
@@ -64,20 +63,14 @@ export function feeStanding(s: FeeSubject, today: string, startsOn: string | nul
     const end = addDays(s.paidUntil, FEE_GRACE_DAYS);
     if (today <= end) return standing('grace', true, true, end);
   }
-  if (!s.claimed) {
-    // Nobody to manage it; organisers may still put it in their competitions for the first year.
-    if (s.listedAt) {
-      const free = addMonths(later(day(s.listedAt), startsOn), UNCLAIMED_FREE_MONTHS);
-      if (today <= free) return standing('unclaimed', false, true, free);
-    }
-    return standing('listed', false, false);
-  }
+  // A typed-in team nobody has claimed is only a name: whoever typed it may use it, and nobody can manage it.
+  if (!s.claimed) return standing(s.listedAt ? 'name' : 'listed', false, false);
   if (!s.paidUntil) {
     const existing = day(s.createdAt) < startsOn;
     const from = later(day(s.claimedAt ?? s.createdAt), startsOn);
     const end = addDays(from, FEE_TRIAL_DAYS);
     // A team someone made after fees began pays before its first competition; the others may still enter.
-    if (today <= end) return standing('trial', true, existing || !!s.listedAt, end);
+    if (today <= end) return standing('trial', true, existing, end);
   }
   return standing('listed', false, false);
 }

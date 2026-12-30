@@ -1,3 +1,4 @@
+import { hideChildren } from './safeguarding.js';
 import type OpenAI from 'openai';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -1559,6 +1560,14 @@ export async function runHelperTurn(
         : `${HELPER_SYSTEM_PROMPT} ${nowLine(new Date(), zone)} ${pageLine(params.page)} Loaded context: not available this turn, so use get_my_profile and get_my_memories if you need them.`;
   const toolset = mode === 'onboarding' ? ONBOARDING_TOOLS : withPageTools(routeTools(params.message, params.history ?? []), params.page);
   const chat: ChatFn = deps?.chat ?? chatOnce;
+  // Nothing that reaches the model names a child. If that can't be checked, the model is told it couldn't be read.
+  const forModel = async (text: string): Promise<string> => {
+    try {
+      return await hideChildren(await svcClient().catch(() => params.db), params.userId, text);
+    } catch {
+      return JSON.stringify({ error: 'That could not be read just now.' });
+    }
+  };
   const execute: ExecuteFn = deps?.execute ?? ((name, body) => runAction(params.db, params.userId, name, body));
   const read: ReadToolFn =
     deps?.read ?? ((name, args) => defaultRead(params.db, params.userId, name, args));
@@ -1668,7 +1677,7 @@ export async function runHelperTurn(
           }
           const fields = (await resolveSportNames(params.db, a.fields && typeof a.fields === 'object' ? a.fields : {})) as Record<string, unknown>;
           const outcome = await (deps?.domain ?? ((tool: string, act: string, f: Record<string, unknown>) => runDomain(tool, act, f)))(call.name, action, fields);
-          toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, truncateResult(localiseTimes(outcome, zone))) });
+          toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, await forModel(truncateResult(localiseTimes(outcome, zone)))) });
           if (!spec.read) actionsTaken.push({ name: `${call.name}.${action}`, ok: true });
           continue;
         }
@@ -1707,7 +1716,7 @@ export async function runHelperTurn(
         payload = JSON.stringify({ error: message });
       }
       actionsTaken.push(detail ? { name: call.name, ok, detail } : { name: call.name, ok });
-      toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, payload) });
+      toolMessages.push({ role: 'user', content: wrapToolResult(call.name, call.id, await forModel(payload)) });
     }
     messages.push(...toolMessages);
     // Setup: the card changed, so it must be read again for the progress checklist. Start that read

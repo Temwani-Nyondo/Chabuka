@@ -1,8 +1,9 @@
-import { DEFAULT_ZONE, dayIn } from '@chabuka/shared';
+import { createTeamSchema, DEFAULT_ZONE, dayIn } from '@chabuka/shared';
 import { placeOf } from './place.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { ActionError, joinCircle, notifyUsers } from './actions.js';
+import { ActionError, createInviteLink, createTeam, joinCircle, notifyUsers } from './actions.js';
+import { isYouthSide } from './roster.js';
 import { autoPost, circleRole, loadCircle, membership, requireCircleModerator } from './social.js';
 
 // Running a circle: archiving or deleting it, undoing a removal, inviting people you play with, teams as members, and
@@ -135,6 +136,16 @@ export async function declineCircleInvite(svc: SupabaseClient, userId: string, r
 }
 
 // --- teams -----------------------------------------------------------------------------------------------------------
+/** For a challenge made in a circle: every side has to be one of its teams. */
+export async function requireCircleTeams(svc: SupabaseClient, circleId: string, teamIds: string[]): Promise<void> {
+  const circle = await loadCircle(svc, circleId);
+  if (circle.archived_at) throw new ActionError(409, 'This circle is archived.');
+  const { data } = await svc.from('circle_teams').select('team_id').eq('circle_id', circleId).in('team_id', teamIds);
+  const inside = new Set(((data ?? []) as { team_id: string }[]).map((r) => r.team_id));
+  if (teamIds.some((id) => !inside.has(id))) throw new ActionError(409, `Only teams in ${circle.name} can play this challenge. A captain brings a team in from the circle page.`);
+  for (const id of teamIds) if (await isYouthSide(svc, id)) throw new ActionError(403, 'Under-18 teams play through their school or club, not through circles.');
+}
+
 /**
  * A captain or owner brings their team into the circle. Each player the circle's rules allow joins it; anyone they
  * don't (age, gender, level, removed before, or under 18) is skipped and named back to the captain.
@@ -155,6 +166,7 @@ export async function joinCircleAsTeam(svc: SupabaseClient, userId: string, raw:
   if ((circle as { privacy?: string }).privacy && (circle as { privacy?: string }).privacy !== 'public' && !(await membership(svc, circle.id, userId))) {
     throw new ActionError(403, 'Join this circle yourself first, then bring your team in.');
   }
+  if (await isYouthSide(svc, input.teamId)) throw new ActionError(403, 'Circles are for adults. An under-18 team plays through its school or club.');
   await svc.from('circle_teams').upsert({ circle_id: circle.id, team_id: input.teamId, added_by: userId }, { onConflict: 'circle_id,team_id', ignoreDuplicates: true });
   const { data: players } = await svc.from('team_members').select('user_id').eq('team_id', input.teamId);
   const joined: string[] = [];
@@ -174,6 +186,34 @@ export async function joinCircleAsTeam(svc: SupabaseClient, userId: string, raw:
   const others = joined.filter((id) => id !== userId);
   if (others.length) await notifyUsers(others, 'circle_team_joined', { circleId: circle.id, title: circle.name, team: teamName });
   return { state: 'joined', joined: joined.length, skipped: skipped.map((s) => ({ name: nm.get(s.userId) ?? 'Player', reason: s.reason })) };
+}
+
+/**
+ * Starts a team from people in the circle. It is a new team like any other (the yearly fee is the same), already in the
+ * circle; the people picked get its invite link and each decides for themselves.
+ */
+export async function makeTeamFromCircle(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = z.object({ circleId: uuid, name: z.string(), userIds: z.array(uuid).min(1).max(40) }).parse(raw);
+  const circle = await loadCircle(svc, input.circleId);
+  if (circle.archived_at) throw new ActionError(409, 'This circle is archived.');
+  if (!(await membership(svc, circle.id, userId))) throw new ActionError(403, 'Join the circle first.');
+  if (!circle.sport_id) throw new ActionError(409, 'This circle has no sport yet. Its owner can set one.');
+  const { data: members } = await svc.from('circle_members').select('user_id,removed_at').eq('circle_id', circle.id).in('user_id', input.userIds);
+  const picked = ((members ?? []) as { user_id: string; removed_at: string | null }[]).filter((m) => !m.removed_at && m.user_id !== userId).map((m) => m.user_id);
+  if (!picked.length) throw new ActionError(400, 'Pick people who are in the circle.');
+  const made = (await createTeam(svc, userId, createTeamSchema.parse({ name: input.name, sportId: circle.sport_id, area: (circle as { area?: string | null }).area || 'Lusaka' }))) as { team: { id: string; name: string } };
+  await svc.from('circle_teams').upsert({ circle_id: circle.id, team_id: made.team.id, added_by: userId }, { onConflict: 'circle_id,team_id', ignoreDuplicates: true });
+  let code: string;
+  try {
+    code = ((await createInviteLink(svc, userId, { teamId: made.team.id, expiresInHours: 14 * 24 })) as { invite: { code: string } }).invite.code;
+  } catch (e) {
+    // Inviting is a team tool: with the fee due, the team exists and the invites go out once it is paid.
+    if (e instanceof ActionError && e.status === 402) return { teamId: made.team.id, invited: 0, feeDue: true };
+    throw e;
+  }
+  const { data: me } = await svc.from('profiles').select('name').eq('id', userId).maybeSingle();
+  await notifyUsers(picked, 'circle_team_invite', { code, teamName: made.team.name, title: circle.name, from: ((me as { name?: string | null } | null)?.name ?? '').split(/\s+/)[0] || 'A player' });
+  return { teamId: made.team.id, invited: picked.length, feeDue: false };
 }
 
 /** Takes a team out of the circle. Players stay members; they can leave themselves. */

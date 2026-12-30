@@ -34,7 +34,6 @@ export default function RaceEnterPage() {
   const [tshirt, setTshirt] = useState('');
   const [club, setClub] = useState('');
   const [expected, setExpected] = useState('');
-  const [medical, setMedical] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [waiver, setWaiver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -121,7 +120,6 @@ export default function RaceEnterPage() {
           tshirt: tshirt || null,
           ...(club.trim() ? { club: club.trim() } : {}),
           expectedMinutes,
-          ...(medical.trim() ? { medicalNote: medical.trim() } : {}),
           answers: (view.race.registration_questions ?? []).map((q) => ({ label: q.label, answer: (answers[q.label] ?? '').trim() })),
           acceptWaiver: waiver,
         },
@@ -269,9 +267,6 @@ export default function RaceEnterPage() {
             <input className={fieldCls} value={expected} maxLength={8} onChange={(e) => setExpected(e.target.value)} placeholder="1:55" />
           </Field>
         </div>
-        <Field label="Medical information for the medics (optional)">
-          <input className={fieldCls} value={medical} maxLength={500} onChange={(e) => setMedical(e.target.value)} placeholder="Asthma, allergies, medication" />
-        </Field>
         {(view.race.registration_questions ?? []).map((q) => (
           <Field key={q.label} label={`${q.label}${q.required ? '' : ' (optional)'}`}>
             <input className={fieldCls} maxLength={1000} value={answers[q.label] ?? ''} onChange={(e) => setAnswers({ ...answers, [q.label]: e.target.value })} />

@@ -25,7 +25,7 @@ const ORGANISER = id(10);
 const STRANGER = id(11);
 
 function world() {
-  const names = ['competitions', 'competition_sponsor_packages', 'competition_sponsor_orders', 'competition_sponsors', 'org_staff', 'seasons'];
+  const names = ['competitions', 'competition_sponsor_packages', 'competition_sponsor_orders', 'competition_sponsors', 'org_staff', 'seasons', 'waitapp_sale_status'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const client = { from: (table: string) => new FakeQuery(t[table]!, (x) => String(x['id'])) };
   t['competitions']!.set(COMP, { id: COMP, name: 'Testing Day Cup', kind: 'tournament', status: 'registration', organiser_id: ORGANISER, season_id: null, org_id: null, starts_on: '2027-03-14', visibility: 'public', sponsor_sale_id: null, sponsor_checkout_url: null, sponsor_event_id: null });

@@ -449,6 +449,10 @@ export function ErrorNote({ children }: { children: ReactNode }) {
   return (
     <p ref={ref} role="alert" className="m-0 scroll-mb-28 scroll-mt-24 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[14px] text-danger">
       {children}
+      {/* Something a yearly plan unlocks: the price and who can pay are one tap away. */}
+      {typeof children === 'string' && /yearly fee|organisation or a school|(organisation|school) plan/i.test(children) ? (
+        <a href="/plans" className="ml-1 font-semibold text-ink underline">See plans</a>
+      ) : null}
     </p>
   );
 }

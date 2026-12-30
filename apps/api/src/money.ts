@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { ActionError } from './actions.js';
 import { putOnSale } from './billing.js';
+import { liveUrl, requireLive } from './sales.js';
 import { isMinor } from './guardians.js';
 import { circleRole } from './social.js';
 import { isoIn } from '@chabuka/shared';
@@ -88,7 +89,7 @@ export async function moneyPage(svc: SupabaseClient, userId: string, kind: Owner
   return {
     canManage: manage,
     hasAccount: await hasAccount(svc, kind, id),
-    items: items.map((item) => {
+    items: await Promise.all(items.map(async (item) => {
       const paid = payments.filter((p) => p.item_id === item.id && !p.refunded);
       const paidBy = new Map(paid.filter((p) => p.member_id).map((p) => [p.member_id!, p]));
       const row = (memberId: string) => ({
@@ -109,11 +110,11 @@ export async function moneyPage(svc: SupabaseClient, userId: string, kind: Owner
         closed: !!item.closed_at,
         raised: Math.round(paid.reduce((n, p) => n + Number(p.amount), 0) * 100) / 100,
         payments: paid.length,
-        giveUrl: !membership && !item.closed_at ? item.waitapp_checkout_url : null,
+        giveUrl: !membership && !item.closed_at ? await liveUrl(svc, item.waitapp_event_id, item.waitapp_checkout_url) : null,
         mine: membership ? mineIds.map(row) : [],
         members: membership && manage ? [...members].map(row).sort((a, b) => Number(a.paid) - Number(b.paid) || a.name.localeCompare(b.name)) : [],
       };
-    }),
+    })),
   };
 }
 
@@ -206,6 +207,7 @@ export async function membershipPayLink(svc: SupabaseClient, userId: string, ite
   if (!(await payableFor(svc, userId, members)).includes(memberId)) throw new ActionError(403, 'You can pay for yourself and your own children.');
   if (await isMinor(svc, userId)) throw new ActionError(403, 'A parent or guardian pays this.');
   if (item.closed_at || !item.waitapp_checkout_url) throw new ActionError(409, 'This is closed.');
+  await requireLive(svc, item.waitapp_event_id);
   const paid = await rows<{ refunded: boolean }>(svc.from('money_payments').select('refunded').eq('item_id', itemId).eq('member_id', memberId));
   if (paid.some((p) => !p.refunded)) throw new ActionError(409, 'Already paid.');
   const sep = item.waitapp_checkout_url.includes('?') ? '&' : '?';

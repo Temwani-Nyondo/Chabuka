@@ -276,6 +276,13 @@ export async function fetchOpenChallenges(userId: string): Promise<ChallengeList
       return parsed.success ? parsed.data : null;
     })
     .filter((c): c is Challenge => c !== null);
+  // A challenge made in a circle is for that circle's teams.
+  const circleIds = [...new Set(challenges.map((c) => c.circle_id).filter((x): x is string => !!x))];
+  if (circleIds.length) {
+    const { data: inside } = await supabase.from('circle_teams').select('circle_id,team_id').in('circle_id', circleIds);
+    const open = new Set(((inside ?? []) as { circle_id: string; team_id: string }[]).filter((r) => myTeamIds.includes(r.team_id)).map((r) => r.circle_id));
+    challenges.splice(0, challenges.length, ...challenges.filter((c) => !c.circle_id || open.has(c.circle_id) || myTeamIds.includes(c.team_id)));
+  }
   if (challenges.length === 0) return [];
 
   const teamIds = [

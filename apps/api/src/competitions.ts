@@ -32,6 +32,7 @@ import type {
   UpdateCompetitionInput,
 } from '@chabuka/shared';
 import { ActionError, notifyUsers, updateMatch } from './actions.js';
+import { closeSales, salesOf } from './sales.js';
 import { changeFixture, closeMatchesOf, recordFixture, reopenFixture } from './fixtures.js';
 import { boardInUse, moveGame, takePlace } from './games.js';
 import { DbError, StaleError, applyChange, change, commit, follows, versionOf } from './lifecycle.js';
@@ -40,7 +41,9 @@ import type { Write } from './lifecycle.js';
 import { checkCompetitionRules } from './seasons.js';
 import { planRows } from './drawStore.js';
 import type { DrawConfig } from './drawStore.js';
-import { requireCanEnter } from './fees.js';
+import { feesFrom, requireCanEnter } from './fees.js';
+import { fixPlaces, requireCanRun } from './plans.js';
+import { personCannotRun } from '@chabuka/shared';
 
 // Competitions v2 and recurring game series. Every function takes the service
 // client and does its own permission checks first, like teamAdmin.ts.
@@ -211,6 +214,11 @@ function refuseBackwards(startsOn?: string | null, endsOn?: string | null): void
 
 export async function createCompetitionV2(service: SupabaseClient, userId: string, input: CreateCompetitionV2Input): Promise<{ competitionId: string }> {
   refuseBackwards(input.startsOn, input.endsOn);
+  if (feesFrom() && !input.orgId) {
+    const why = personCannotRun({ kind: input.kind, format: input.format, startsOn: input.startsOn, endsOn: input.endsOn });
+    if (why) throw new ActionError(402, why);
+  }
+  if (input.orgId && input.kind === 'league') await requireCanRun(service, input.orgId, 'run a league');
   const id = crypto.randomUUID();
   // Hosted by an organisation: only its directors and admins, and only once Chabuka has approved it. The organisation
   // becomes the host shown on the event unless the form named another.
@@ -262,6 +270,11 @@ export async function updateCompetition(service: SupabaseClient, userId: string,
   if (input.area !== undefined) patch['area'] = input.area;
   if (input.startsOn !== undefined) patch['starts_on'] = input.startsOn;
   if (input.endsOn !== undefined) patch['ends_on'] = input.endsOn;
+  // A person's table event cannot be stretched into a league afterwards.
+  if (feesFrom() && !c.org_id && !c.league_id && !(c as { season_id?: string | null }).season_id && (input.startsOn !== undefined || input.endsOn !== undefined)) {
+    const why = personCannotRun({ kind: c.kind, format: c.format, startsOn: input.startsOn ?? c.starts_on, endsOn: input.endsOn !== undefined ? input.endsOn : c.ends_on });
+    if (why) throw new ActionError(402, why);
+  }
   refuseBackwards((patch['starts_on'] as string | undefined) ?? c.starts_on, 'ends_on' in patch ? (patch['ends_on'] as string | null) : c.ends_on);
   if (input.category !== undefined) patch['category'] = input.category;
   if (input.visibility !== undefined) patch['visibility'] = input.visibility;
@@ -308,7 +321,8 @@ export async function removeSponsor(service: SupabaseClient, userId: string, inp
 }
 
 /** Calling an event off settles everything inside it: open matches, their games and scoreboards, and entries still waiting for an answer. */
-export async function cancelCompetition(service: SupabaseClient, userId: string, competitionId: string): Promise<void> {
+export async function cancelCompetition(service: SupabaseClient, userId: string, competitionId: string, deps: { fetch?: typeof fetch } = {}): Promise<void> {
+  await closeSalesOf(service, userId, competitionId, deps);
   await change(async () => {
     const c = await loadCompetitionV2(service, competitionId);
     await requireOrganiser(service, c, userId);
@@ -448,6 +462,7 @@ export async function enterTeam(
         ...(details ? [had ? { op: 'update' as const, table: 'competition_entry_details', where: key, set: details } : { op: 'insert' as const, table: 'competition_entry_details', row: { ...key, ...details } }] : []),
       ],
     });
+    await fixPlaces(service, [team.id]);
     return { status };
   });
 }
@@ -719,7 +734,12 @@ follows(['competitions:start', 'competitions:knockout'], [
 
 export async function scheduleFixture(service: SupabaseClient, userId: string, input: ScheduleFixtureInput): Promise<void> {
   const f = await loadFixtureV2(service, input.fixtureId);
-  await requireOrganiser(service, await loadCompetitionV2(service, f.competition_id), userId);
+  const c = await loadCompetitionV2(service, f.competition_id);
+  await requireOrganiser(service, c, userId);
+  if (feesFrom() && !c.org_id && !c.league_id && !(c as { season_id?: string | null }).season_id && input.startsAt) {
+    const why = personCannotRun({ kind: c.kind, format: c.format, startsOn: c.starts_on, endsOn: input.startsAt });
+    if (why) throw new ActionError(402, why);
+  }
   await changeFixture(service, userId, input);
 }
 
@@ -1122,4 +1142,13 @@ export async function getSeries(service: SupabaseClient, userId: string, seriesI
       .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
       .map((g) => ({ matchId: g.id, startsAt: g.starts_at, status: g.status })),
   };
+}
+
+/** Anything on sale for this competition closes first; a sale someone has paid for is cancelled on WaitApp. */
+async function closeSalesOf(service: SupabaseClient, userId: string, competitionId: string, deps: { fetch?: typeof fetch }): Promise<void> {
+  const c = await loadCompetitionV2(service, competitionId);
+  await requireOrganiser(service, c, userId);
+  if (c.status === 'finished' || c.status === 'cancelled') return;
+  const { data } = await service.from('competitions').select('*').eq('id', competitionId).maybeSingle();
+  await closeSales(service, userId, salesOf((data ?? {}) as Record<string, unknown>), deps);
 }

@@ -279,6 +279,7 @@ function ChildSheet({ child, token, onClose, onChanged }: { child: Child; token:
               ['consentPublicName', 'Full name', child.consents.publicName],
               ['consentPhotos', 'Photos', child.consents.photos],
               ['consentPublicResults', 'Results in public', child.consents.publicResults],
+              ['consentLiveStream', 'Live stream', child.consents.liveStream],
             ] as const).map(([key, label, on]) => (
               <Chip key={key} on={on} onClick={() => void run(() => fam.updateChild(token, { childId: child.id, [key]: !on }))}>
                 {label}: {on ? 'allowed' : 'off'}

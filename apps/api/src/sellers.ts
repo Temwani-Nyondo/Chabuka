@@ -206,7 +206,7 @@ export async function completeOrganiserConnect(svc: SupabaseClient, userId: stri
   if (!parts || parts.userId !== userId || !verifyState(state, state.split('.')[0]!)) throw new ActionError(400, 'That link request has expired. Start again.');
   if (parts.kind === 'person') return completeLink(svc, userId, code, state, deps, { stateChecked: true });
   await requireManages(svc, parts.kind, parts.id, userId);
-  const data = await exchangeCode(code, state, deps);
+  const data = await exchangeCode(code, state, deps, `${parts.kind}:${parts.id}`);
   const { error } = await svc.from('entity_waitapp_links').upsert(
     {
       entity_kind: parts.kind,

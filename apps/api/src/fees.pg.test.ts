@@ -47,6 +47,8 @@ beforeAll(async () => {
   await team(HOUSE, 'Eagles', '2027-03-01', { org: SCHOOL, group: house.id });
   await team(REPS, 'Hill U13', '2027-03-01', { org: SCHOOL });
   for (const t of [OLD, NEW]) await q(`insert into team_members (team_id, user_id, role) values ($1,$2,'owner')`, [t, CAPTAIN]);
+  // Most of these tests are about one team at a time; the one free month a year per owner has its own test.
+  await q(`delete from fee_trials where team_id = $1`, [OLD]);
 }, 120_000);
 afterAll(() => {
   delete process.env.TEAM_FEES_FROM;
@@ -58,9 +60,19 @@ describe('yearly fees', () => {
     const map = await fees.teamFees(svc, [OLD, NEW, LISTED, HOUSE, REPS], at('2027-03-15'));
     expect(map.get(OLD)).toMatchObject({ state: 'listed', active: false });
     expect(map.get(NEW)).toMatchObject({ state: 'trial', active: true, canEnter: false });
-    expect(map.get(LISTED)).toMatchObject({ state: 'unclaimed', active: false, canEnter: true });
+    expect(map.get(LISTED)).toMatchObject({ state: 'name', active: false, canEnter: false });
     expect(map.get(HOUSE)).toMatchObject({ state: 'free', active: true, schoolId: null });
     expect(map.get(REPS)).toMatchObject({ state: 'listed', schoolId: SCHOOL });
+  });
+
+  it('gives an owner one free month in twelve', async () => {
+    await q(`update fee_trials set started_at = '2027-03-01' where team_id = $1`, [NEW]);
+    await q(`insert into fee_trials (user_id, team_id, started_at) values ($1,$2,'2027-01-05')`, [CAPTAIN, OLD]);
+    expect((await fees.teamFees(svc, [NEW], at('2027-03-15'))).get(NEW)).toMatchObject({ state: 'listed', canEnter: false });
+    await q(`update fee_trials set started_at = '2025-06-01' where team_id = $1`, [OLD]);
+    expect((await fees.teamFees(svc, [NEW], at('2027-03-15'))).get(NEW)).toMatchObject({ state: 'listed' });
+    await q(`delete from fee_trials where team_id = $1`, [OLD]);
+    expect((await fees.teamFees(svc, [NEW], at('2027-03-15'))).get(NEW)).toMatchObject({ state: 'trial' });
   });
 
   it('warns once, a week before and on the last day of a free period', async () => {
@@ -78,7 +90,7 @@ describe('yearly fees', () => {
 
   it('locks a lapsed team out of management and new competitions, and says why', async () => {
     await expect(fees.requireActiveTeam(svc, OLD, 'post a challenge', at('2027-03-15'))).rejects.toThrow("Old Boys's yearly fee is due");
-    await expect(fees.requireCanEnter(svc, [NEW, LISTED], null, at('2027-03-15'))).rejects.toThrow('before New Boys can enter');
+    await expect(fees.requireCanEnter(svc, [NEW, LISTED], null, at('2027-03-15'))).rejects.toThrow('before New Boys, Listed Lads can enter');
   });
 
   it('records a payment once, and adds a year for each separate one', async () => {

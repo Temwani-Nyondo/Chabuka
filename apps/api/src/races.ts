@@ -53,6 +53,8 @@ import { ActionError, notifyUsers } from './actions.js';
 import { splitPointsOf } from './broadcast.js';
 import { detailColumns } from './competitions.js';
 import { sellerCall } from './sellers.js';
+import { saleEnd } from './sales.js';
+import { DEFAULT_ZONE } from '@chabuka/shared';
 import { eventNewsToCircle } from './social.js';
 import { refusePast } from './pastDates.js';
 import { checkSnapCaps, followRoads, planSnap, recordSnapUse } from './googleRoutes.js';
@@ -501,6 +503,7 @@ export async function openRaceEntries(svc: SupabaseClient, userId: string, raw: 
         title: race.name,
         ...(race.description ? { description: race.description.slice(0, 1000) } : {}),
         date: first.starts_at,
+        endDate: saleEnd([...distances].map((d) => d.starts_at).sort().at(-1), first.starts_at, DEFAULT_ZONE),
         ...(race.location ? { venue: race.location.slice(0, 160) } : {}),
         ...(race.area ? { city: race.area } : {}),
         ...(race.banner_url ? { imageUrl: race.banner_url } : {}),
@@ -611,7 +614,7 @@ export async function enterRace(svc: SupabaseClient, userId: string | null, raw:
   await saveEntry(svc, 'race_entries', { id: race.id, version }, userId, row, {
     checks: work.checks,
     writes: [
-      { op: 'insert', table: 'race_entry_private', row: { entry_id: id, phone: input.phone, emergency_name: input.emergencyName, emergency_phone: input.emergencyPhone, medical_note: input.medicalNote || null } },
+      { op: 'insert', table: 'race_entry_private', row: { entry_id: id, phone: input.phone, emergency_name: input.emergencyName, emergency_phone: input.emergencyPhone, medical_note: null } },
       ...work.writes,
     ],
     ...(number ? { told: [{ to: [userId], type: 'race_entry_confirmed', payload: { competitionId: race.id, title: race.name, distance: distance.name, bib: number.bib, runner: input.runnerName } }] } : {}),

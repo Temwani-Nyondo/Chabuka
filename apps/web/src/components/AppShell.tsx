@@ -1,3 +1,5 @@
+import PolicyGate from './PolicyGate';
+import { ShieldAlert } from 'lucide-react';
 import { useEffect, useRef, useState, Suspense } from 'react';
 import type { ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
@@ -242,6 +244,9 @@ export default function AppShell() {
           </>
         ) : null}
         <div className="mt-auto flex flex-col gap-0.5 pt-4">
+          <SideLink to={`/safeguarding/report?from=${encodeURIComponent(pathname)}`} icon={<ShieldAlert size={20} />} on={pathname.startsWith('/safeguarding')}>
+            Child safety
+          </SideLink>
           {isAdmin ? (
             <SideLink to="/admin/venues" icon={<Settings size={20} />} on={pathname.startsWith('/admin')}>
               Admin
@@ -295,6 +300,7 @@ export default function AppShell() {
         <main className={cx(detail ? 'pb-28' : 'pb-28 lg:pb-12')}>
           {/* A screen that loads on first open shows this inside the frame; the navigation stays put. */}
           <InviteNotice />
+          <PolicyGate />
           <Suspense fallback={<PageSkeleton />}>
             <PlacesContext.Provider value={found}>
               <Outlet />

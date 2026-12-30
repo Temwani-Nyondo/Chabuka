@@ -49,6 +49,7 @@ import type { Write } from './lifecycle.js';
 import { appUrl, captainClaimLink } from './invites.js';
 import { fixtureNames, followersForFixture, wanting } from './social.js';
 import { requireCanEnter } from './fees.js';
+import { fixPlaces, requireCanRun } from './plans.js';
 
 // Leagues that last from season to season. A league holds seasons (their own names and dates, overlapping if they like)
 // and each division of a season is a competition, so fixtures, tables, scoring and event-day tools are the same ones
@@ -175,6 +176,7 @@ async function enterTeams(svc: SupabaseClient, userId: string, c: { id: string; 
   await insertAll(svc, 'teams', fresh, 'Could not add the teams. Try again.');
   const ids = [...known, ...fresh.map((t) => t.id)];
   await insertAll(svc, 'competition_entries', ids.map((team_id) => ({ competition_id: c.id, team_id, status: 'approved', created_at: at, decided_at: at })), 'Could not add the teams. Try again.');
+  await fixPlaces(svc, known, { now });
   if (known.length) {
     const { data } = await svc.from('teams').select('id,name').in('id', known);
     for (const t of (data ?? []) as { id: string; name: string }[]) {
@@ -192,6 +194,7 @@ export async function createLeague(svc: SupabaseClient, userId: string, raw: unk
   const all = input.divisions.flatMap((d) => d.teams.map((t) => t.teamId ?? t.name.toLowerCase()));
   if (new Set(all).size !== all.length) throw new ActionError(400, 'A team can only be in one division.');
   if (input.divisions.length > 1 && input.divisions.some((d) => !d.name)) throw new ActionError(400, 'Name each division.');
+  await requireCanRun(svc, input.orgId, 'run a league', { now });
   let host: Record<string, unknown> = {};
   if (input.orgId) {
     const { data: staff } = await svc.from('org_staff').select('role').eq('org_id', input.orgId).eq('user_id', userId).maybeSingle();
@@ -658,6 +661,7 @@ export async function startNextSeason(svc: SupabaseClient, userId: string, raw: 
   const now = deps.now ?? new Date();
   const league = await loadLeague(svc, input.leagueId);
   await requireRole(svc, league.id, userId);
+  await requireCanRun(svc, league.org_id, 'run another season', { now });
   if (input.endsOn && input.endsOn < input.startsOn) throw new ActionError(400, 'The season ends before it starts.');
   if (!(await seasonsOf(svc, league.id)).some((s) => s.id === input.fromSeasonId)) throw new ActionError(404, 'Season not found.');
   const all = input.divisions.flatMap((d) => d.teamIds);

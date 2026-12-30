@@ -25,6 +25,8 @@ import { detailColumns } from './competitions.js';
 import { getCourse, roundsFromGolfDay } from './golf.js';
 import type { CourseView } from './golf.js';
 import { sellerCall } from './sellers.js';
+import { saleEnd } from './sales.js';
+import { DEFAULT_ZONE } from '@chabuka/shared';
 import { refusePast } from './pastDates.js';
 
 // Golf days (G3) and their scoring (G4). Modelled on races (races.ts): a competition row with kind 'golf_day', individual
@@ -209,6 +211,7 @@ export async function openGolfEntries(svc: SupabaseClient, userId: string, raw: 
         title: g.name,
         ...(g.description ? { description: g.description.slice(0, 1000) } : {}),
         date: s.firstTeeAt,
+        endDate: saleEnd(s.firstTeeAt, s.firstTeeAt, DEFAULT_ZONE),
         ...(g.location ? { venue: g.location.slice(0, 160) } : {}),
         ...(g.area ? { city: g.area } : {}),
         ...(g.banner_url ? { imageUrl: g.banner_url } : {}),

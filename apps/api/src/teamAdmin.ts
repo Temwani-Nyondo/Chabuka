@@ -1,3 +1,4 @@
+import { refuseUnlessMayJoin } from './roster.js';
 import { isEventAdmin } from './competitions.js';
 import { runsTeamForOrg } from './sportLeads.js';
 import crypto from 'node:crypto';
@@ -532,6 +533,7 @@ export async function requestJoinTeam(service: SupabaseClient, userId: string, i
     const version = await versionOf(service, 'teams', input.teamId);
     const team = await teamRow(service, input.teamId);
     if (await roleIn(service, team.id, userId)) throw new ActionError(409, 'You are already in this team.');
+    await refuseUnlessMayJoin(service, userId, team.id, false);
     if (team.join_policy === 'invite') throw new ActionError(403, 'This team takes new players by invite link only. Ask the captain.');
     const leaders = await leadersOf(service, team.id);
     const { data } = await service.from('team_join_requests').select('id').eq('team_id', team.id).eq('user_id', userId).eq('status', 'pending').maybeSingle();
@@ -577,6 +579,7 @@ export async function respondJoinRequest(service: SupabaseClient, userId: string
     await requireLeader(service, req.team_id, userId);
     if (req.status !== 'pending') throw new ActionError(409, 'This request was already answered.');
     const team = await teamRow(service, req.team_id);
+    if (input.decision === 'accept') await refuseUnlessMayJoin(service, req.user_id, team.id, false);
     const accept = input.decision === 'accept';
     const state = accept ? ('accepted' as const) : ('declined' as const);
     const joins = accept && !(await roleIn(service, req.team_id, req.user_id));

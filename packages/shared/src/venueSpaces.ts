@@ -766,6 +766,6 @@ export const guestBookingSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(120),
   name: z.string().trim().min(2).max(80),
   phone: phoneSchema,
-  ageConfirmed: z.literal(true, { message: 'You need to be 13 or older to book.' }),
+  ageConfirmed: z.literal(true, { message: 'You need to be 18 or older to book.' }),
 });
 export type GuestBookingInput = z.infer<typeof guestBookingSchema>;

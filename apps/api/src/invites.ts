@@ -15,7 +15,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { currencyFor, groupLinkSchema, inviteCodeSchema, inviteToMatchSchema, shareLinkSchema, type InvitePreview } from '@chabuka/shared';
 import { ActionError, joinCircle, joinMatch, notifyUsers } from './actions.js';
 import { isMinor } from './guardians.js';
-import { isYouthSide, YOUTH_NO_LINK } from './roster.js';
+import { isYouthSide, refuseUnlessMayJoin, YOUTH_NO_LINK } from './roster.js';
 import { requireActiveTeam } from './fees.js';
 import { removedFromTeam } from './teamAdmin.js';
 
@@ -291,7 +291,7 @@ export async function invitePreview(svc: SupabaseClient, code: string, deps: Dep
  * Claim a link as the signed-in player. Joins the game or team it is for; a full or started game still counts the
  * player as invited (they just aren't added), and says why.
  */
-export async function claimInvite(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
+export async function claimInvite(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps & { byGuardian?: boolean } = {}) {
   const { code } = inviteCodeSchema.parse(raw ?? {});
   const now = deps.now ?? new Date();
   const row = await loadLink(svc, code);
@@ -357,6 +357,7 @@ export async function claimInvite(svc: SupabaseClient, userId: string, raw: unkn
   }
 
   if (row.team_id && !own) {
+    await refuseUnlessMayJoin(svc, userId, row.team_id, !!deps.byGuardian, now);
     const { error } = await svc
       .from('team_members')
       .upsert({ team_id: row.team_id, user_id: userId, role: 'player' }, { onConflict: 'team_id,user_id', ignoreDuplicates: true });

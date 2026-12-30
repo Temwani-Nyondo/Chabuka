@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createCompetitionV2Schema, currencyFor, leagueTable, pointsRuleOf } from '@chabuka/shared';
 import type { ScoredFixture } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
+import { requireCanRun } from './plans.js';
 import { adjustmentsOf, createCompetitionV2, leagueRole } from './competitions.js';
 import { requireApproved, requireStaff, staffRole } from './orgs.js';
 
@@ -98,6 +99,7 @@ export async function createSeason(svc: SupabaseClient, userId: string, raw: unk
   const input = createSeasonSchema.parse(raw);
   await requireStaff(svc, input.orgId, userId, ['director', 'admin']);
   await requireApproved(svc, input.orgId);
+  await requireCanRun(svc, input.orgId, 'run a season');
   if (input.startsOn && input.endsOn && input.endsOn < input.startsOn) throw new ActionError(400, 'The season ends before it starts.');
   const { data, error } = await svc
     .from('seasons')

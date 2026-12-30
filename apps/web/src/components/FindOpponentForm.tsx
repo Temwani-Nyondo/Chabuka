@@ -4,11 +4,12 @@ import { useNavigate } from 'react-router-dom';
 import { LEVEL_LABELS, LEVELS, postChallengeSchema } from '@chabuka/shared';
 import type { Level } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
+import { ErrorNote } from './ui';
 import { postChallengeAction } from '../lib/api';
 import { fetchMyTeams, isCaptainRole } from '../lib/teams';
 import type { MyTeam } from '../lib/teams';
 
-export default function FindOpponentForm({ onDone, prefill }: { onDone: () => void; prefill?: { teamId?: string; area?: string | null; opponent?: { id: string; name: string } } }) {
+export default function FindOpponentForm({ onDone, prefill }: { onDone: () => void; prefill?: { teamId?: string; area?: string | null; opponent?: { id: string; name: string }; circle?: { id: string; name: string; teamIds: string[] } } }) {
   const { session, user, profile } = useAuth();
   const navigate = useNavigate();
   const [teams, setTeams] = useState<MyTeam[]>([]);
@@ -25,7 +26,7 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
     if (!user) return;
     fetchMyTeams(user.id)
       .then((list) => {
-        const mine = list.filter((t) => isCaptainRole(t.role));
+        const mine = list.filter((t) => isCaptainRole(t.role) && (!prefill?.circle || prefill.circle.teamIds.includes(t.team.id)));
         setTeams(mine);
         const wanted = prefill?.teamId ? mine.find((t) => t.team.id === prefill.teamId) : undefined;
         if (wanted) setTeamId(wanted.team.id);
@@ -51,6 +52,7 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
     const parsed = postChallengeSchema.safeParse({
       teamId,
       opponentTeamId: prefill?.opponent?.id,
+      circleId: prefill?.circle?.id,
       level,
       windowStart: new Date(windowStart).toISOString(),
       windowEnd: new Date(windowEnd).toISOString(),
@@ -66,7 +68,7 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
       await postChallengeAction(parsed.data, token);
       onDone();
       // Sent to one team, they stay where they are; an open one is shown among the others.
-      if (!prefill?.opponent) navigate('/explore?tab=teams');
+      if (!prefill?.opponent && !prefill?.circle) navigate('/explore?tab=teams');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not post the challenge.');
     } finally {
@@ -75,7 +77,7 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
   };
 
   if (teams.length === 0) {
-    return <p className="muted">Create a team first — challenges are posted by a team captain.</p>;
+    return <p className="muted">{prefill?.circle ? 'A captain of one of the teams in this circle posts its challenges.' : 'Create a team first — challenges are posted by a team captain.'}</p>;
   }
 
   return (
@@ -84,6 +86,11 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
         void submit(e);
       }}
     >
+      {prefill?.circle ? (
+        <p className="m-0 text-[14px]">
+          Only teams in <strong>{prefill.circle.name}</strong> can take it.
+        </p>
+      ) : null}
       {prefill?.opponent ? (
         <p className="m-0 text-[14px]">
           To <strong>{prefill.opponent.name}</strong>. Only they see it.
@@ -153,7 +160,7 @@ export default function FindOpponentForm({ onDone, prefill }: { onDone: () => vo
           onChange={(e) => setRadiusKm(Number(e.target.value))}
         />
       </label>
-      {error ? <p className="error">{error}</p> : null}
+      <ErrorNote>{error}</ErrorNote>
       <button className="btn btn-primary" type="submit" disabled={busy}>
         {busy ? 'Sending…' : prefill?.opponent ? 'Send challenge' : 'Find opponent'}
       </button>

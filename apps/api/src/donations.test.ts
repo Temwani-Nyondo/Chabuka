@@ -25,7 +25,7 @@ const TEAM_B = id(32);
 const OUTSIDER = id(33);
 
 function world(charity = 'verified') {
-  const names = ['competitions', 'competition_donations', 'competition_entries', 'organisations', 'org_staff', 'teams', 'seasons'];
+  const names = ['competitions', 'competition_donations', 'competition_entries', 'organisations', 'org_staff', 'teams', 'seasons', 'waitapp_sale_status'];
   const t: Record<string, Map<string, Row>> = Object.fromEntries(names.map((n) => [n, new Map<string, Row>()]));
   const keys: Record<string, (x: Row) => string> = {
     competition_donations: (x) => String(x['payment_id']),

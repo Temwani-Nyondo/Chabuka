@@ -22,10 +22,12 @@ import { Avatar, Badge, Button, Card, Crest, EmptyState, ErrorNote, ListRow, Sec
 import { bannerFit, sportBackdrop } from '../lib/sportArt';
 import { sportLabel } from '../components/GameCard';
 import { Field, ImageField, fieldCls } from '../components/CompetitionForms';
-import { BannedMembers, CircleAdminExtras, InviteSheet, JoinRequests, TeamJoinSheet, circleCall } from '../components/CircleExtras';
+import { BannedMembers, CircleAdminExtras, InviteSheet, JoinRequests, MakeTeamSheet, TeamJoinSheet, circleCall } from '../components/CircleExtras';
 import { CircleJoinSheet, CircleRulesFields } from '../components/CircleRules';
 import type { CircleRulesValue } from '../components/CircleRules';
 import ConfirmButton from '../components/ConfirmButton';
+import FindOpponentForm from '../components/FindOpponentForm';
+import FeeCard from '../components/FeeCard';
 
 // A circle as a channel: admins post updates, photos and polls; the app posts new games, results and events; members
 // read, react and vote. Newest at the bottom like a messaging channel, with the pinned post on top.
@@ -55,6 +57,8 @@ export default function CircleChannelPage() {
   }, []);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [teamOpen, setTeamOpen] = useState(false);
+  const [makeOpen, setMakeOpen] = useState(false);
+  const [challengeOpen, setChallengeOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [joining, setJoining] = useState(false);
   const bottom = useRef<HTMLDivElement | null>(null);
@@ -282,6 +286,16 @@ export default function CircleChannelPage() {
             ))}
           </Card>
           {!view.isMember && !staff ? <p className="m-0 text-[13px] text-muted">Join to see who else is in it.</p> : null}
+          {view.isMember && token && !view.archived ? (
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => setMakeOpen(true)}>Make a team</Button>
+              {view.teams?.length ? <Button size="sm" onClick={() => setChallengeOpen(true)}>Challenge in this circle</Button> : null}
+              <MakeTeamSheet open={makeOpen} onClose={() => setMakeOpen(false)} circleId={c.id} members={view.members} token={token} onDone={() => void load()} />
+              <Sheet open={challengeOpen} onClose={() => setChallengeOpen(false)} title="Challenge in this circle">
+                <FindOpponentForm prefill={{ area: c.area, circle: { id: c.id, name: c.name, teamIds: (view.teams ?? []).map((t) => t.id) } }} onDone={() => setChallengeOpen(false)} />
+              </Sheet>
+            </div>
+          ) : null}
           {view.teams?.length ? (
             <Section title="Teams">
               <Card className="overflow-hidden">
@@ -291,6 +305,8 @@ export default function CircleChannelPage() {
               </Card>
             </Section>
           ) : null}
+          {/* Admins may pay a team's fee. Cards show only once fees are on. */}
+          {view.role && token ? (view.teams ?? []).slice(0, 20).map((t) => <FeeCard key={t.id} token={token} teamId={t.id} label={t.name} />) : null}
           {rules.length ? (
             <Section title="Circle rules">
               <ol className="m-0 flex flex-col gap-1 pl-5 text-[14px] text-muted">

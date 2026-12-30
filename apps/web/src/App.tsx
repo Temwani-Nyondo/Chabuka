@@ -30,6 +30,9 @@ const FamilyPage = lazy(() => import('./pages/FamilyPage'));
 const FamilyJoinPage = lazy(() => import('./pages/FamilyJoinPage'));
 const ChildPassPage = lazy(() => import('./pages/ChildPassPage'));
 const OrgsPage = lazy(() => import('./pages/OrgsPage'));
+const PlansPage = lazy(() => import('./pages/PlansPage'));
+const SafeguardingReportPage = lazy(() => import('./pages/SafeguardingReportPage'));
+const AdminSafeguardingPage = lazy(() => import('./pages/AdminSafeguardingPage'));
 const MyPlacesPage = lazy(() => import('./pages/MyPlacesPage'));
 const SeasonsPage = lazy(() => import('./pages/SeasonPages').then((m) => ({ default: m.SeasonsPage })));
 const SeasonPage = lazy(() => import('./pages/SeasonPages').then((m) => ({ default: m.SeasonPage })));
@@ -41,6 +44,7 @@ const PoolRankingPage = lazy(() => import('./pages/PoolRankingPage'));
 const PoolSharedPage = lazy(() => import('./pages/PoolEventPage').then((m) => ({ default: m.PoolSharedPage })));
 const OrgPage = lazy(() => import('./pages/OrgPage'));
 const StaffJoinPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.StaffJoinPage })));
+const ParentConsentPage = lazy(() => import('./pages/ParentConsentPage'));
 const RosterClaimPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.RosterClaimPage })));
 const ScoreboardViewPage = lazy(() => import('./pages/ScoreboardViewPage'));
 const CourtPage = lazy(() => import('./pages/CourtPage'));
@@ -91,6 +95,9 @@ const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
 const CommunityPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.CommunityPage })));
 const DataDeletionPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.DataDeletionPage })));
 const PrivacyPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.PrivacyPage })));
+const SafeguardingPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.SafeguardingPage })));
+const ConsentNoticePage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.ConsentNoticePage })));
+const SchoolAgreementPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.SchoolAgreementPage })));
 const TermsPage = lazy(() => import('./pages/PolicyPages').then((m) => ({ default: m.TermsPage })));
 const CreatorPage = lazy(() => import('./pages/CreatorPage'));
 const CreatorPostPage = lazy(() => import('./pages/CreatorPage').then((m) => ({ default: m.CreatorPostPage })));
@@ -118,6 +125,9 @@ export default function App() {
       <Route path="/terms" element={<TermsPage />} />
       <Route path="/community" element={<CommunityPage />} />
       <Route path="/data-deletion" element={<DataDeletionPage />} />
+      <Route path="/safeguarding" element={<SafeguardingPage />} />
+      <Route path="/consent-notice" element={<ConsentNoticePage />} />
+      <Route path="/school-agreement" element={<SchoolAgreementPage />} />
       <Route path="/s/:code" element={<ScoreboardViewPage />} />
       <Route path="/match/:kind/:id" element={<MatchCentrePage />} />
       <Route path="/score" element={<QuickScorePage />} />
@@ -143,6 +153,7 @@ export default function App() {
       <Route path="/org/join/:code" element={<StaffJoinPage />} />
       <Route path="/venue/join/:code" element={<VenueJoinPage />} />
       <Route path="/r/:code" element={<RosterClaimPage />} />
+      <Route path="/consent/:code" element={<ParentConsentPage />} />
       {/* A booking made without an account, opened from its email. */}
       <Route path="/booking/:token" element={<GuestBookingPage />} />
       {/* A venue's page is for anyone it is shared with; signed in, it sits inside the app below. */}
@@ -201,6 +212,8 @@ export default function App() {
           <Route path="you/settings" element={<SettingsPage />} />
             <Route path="family" element={<FamilyPage />} />
             <Route path="orgs" element={<OrgsPage />} />
+            <Route path="plans" element={<PlansPage />} />
+            <Route path="safeguarding/report" element={<SafeguardingReportPage />} />
             <Route path="seasons" element={<SeasonsPage />} />
             <Route path="seasons/:id" element={<SeasonPage />} />
             <Route path="pool" element={<PoolHomePage />} />
@@ -212,6 +225,7 @@ export default function App() {
           <Route path="profile" element={<Navigate to="/you" replace />} />
           <Route path="venues/dashboard" element={<VenueDashboardPage />} />
           <Route path="admin/venues" element={<AdminVenuesPage />} />
+          <Route path="admin/safeguarding" element={<AdminSafeguardingPage />} />
           <Route path="venues/:venueId" element={<VenueProfilePage />} />
           <Route path="venues/:venueId/manage" element={<VenueManagePage />} />
         </Route>

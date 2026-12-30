@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ACTIVITY_PRESETS, ACTIVITY_TYPES, BETWEEN, placePoints, pointsRules, pointsSchema, pointsTable } from '@chabuka/shared';
 import type { ActivityType, Between, PointsRules } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
+import { requireCanRun } from './plans.js';
 import { createOrgTeam, requireApproved, requireStaff, staffRole } from './orgs.js';
 
 // School activities, points and shared houses (plan Part B, phase 4). An activity is a season with a kind. Its table
@@ -253,6 +254,7 @@ export async function orgActivities(svc: SupabaseClient, userId: string, orgId: 
 export async function createActivity(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = z.object({ orgId: uuid, type: z.enum(ACTIVITY_TYPES), between: z.enum(BETWEEN), name: z.string().trim().min(2).max(120), date: dateStr, setId: uuid.optional() }).parse(raw);
   await requireStaff(svc, input.orgId, userId, [...MANAGE]);
+  await requireCanRun(svc, input.orgId, 'run school activities');
   const preset = ACTIVITY_PRESETS[input.type];
   if (!preset.between.includes(input.between)) throw new ActionError(400, 'That activity is not played that way.');
   if (input.between === 'houses') {

@@ -27,6 +27,7 @@ import { usePlaces } from '../lib/places';
 import { addEntryTeamAction, captainLinksAction, followCompetitionAction, groupInviteLinkAction, runAction } from '../lib/api';
 import LinkShare from '../components/LinkShare';
 import SpectatorTickets from '../components/SpectatorTickets';
+import EntryFee from '../components/EntryFee';
 import Fundraising from '../components/Fundraising';
 import Sponsorship from '../components/Sponsorship';
 import ImpactTools from '../components/ImpactTools';
@@ -285,6 +286,7 @@ export default function CompetitionPage() {
         <ErrorNote>{error}</ErrorNote>
 
         {tab === 'overview' ? <Overview view={view} open={open} closesAt={closesAt} /> : null}
+        {tab === 'overview' && token && (c.kind === 'tournament' || c.kind === 'league') ? <EntryFee token={token} competitionId={c.id} /> : null}
         {tab === 'overview' && token ? <Fundraising token={token} competitionId={c.id} manage={false} /> : null}
 
         {tab === 'table' && !hasTable ? <p className="m-0 text-[14px] text-muted">The table appears once the games are made.</p> : null}

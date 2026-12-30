@@ -1,4 +1,6 @@
+import YouthSafetyIntro from '../components/YouthSafetyIntro';
 import { useCallback, useEffect, useState } from 'react';
+import { planKindOf } from '@chabuka/shared';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Building2, CalendarRange, Plus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
@@ -49,11 +51,16 @@ export default function OrgsPage() {
   }, [token]);
   useEffect(load, [load]);
 
+  // Schools and academies work with children; a club says whether it does.
+  const [youth, setYouth] = useState(false);
+  const [agreed, setAgreed] = useState(false);
+  const withChildren = kind === 'school' || kind === 'academy' || (kind === 'club' && youth);
+
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
-      const { orgId } = await api.createOrg(token, { kind, name, area: area || undefined });
+      const { orgId } = await api.createOrg(token, { kind, name, area: area || undefined, ...(withChildren ? { safeguardingAccepted: agreed } : {}) });
       navigate(`/orgs/${orgId}/setup`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not create it.');
@@ -124,12 +131,19 @@ export default function OrgsPage() {
           <Field label="Area (optional)">
             <input className={fieldCls} value={area} onChange={(e) => setArea(e.target.value)} placeholder="Kabulonga" />
           </Field>
-          {['school', 'college', 'university'].includes(kind) && token ? <FeeNote token={token} kind="school" noun={kind} /> : null}
+          {token ? <FeeNote token={token} kind={planKindOf(kind)} noun={kind} /> : null}
           <p className="text-[13px] text-muted">
             You become its director. Chabuka checks every new organisation, usually within a day.
             {kind === 'club' || kind === 'academy' ? ' A club can start straight away with adult teams and players.' : ''}
           </p>
-          <Button variant="primary" disabled={busy || name.trim().length < 2} onClick={() => void create()}>
+          {kind === 'club' ? (
+            <label className="flex items-center gap-2 text-[14px]">
+              <input type="checkbox" checked={youth} onChange={(e) => setYouth(e.target.checked)} />
+              We have players under 18
+            </label>
+          ) : null}
+          {withChildren ? <YouthSafetyIntro kind={kind === 'school' ? 'school' : 'club'} agreed={agreed} onAgree={setAgreed} /> : null}
+          <Button variant="primary" disabled={busy || name.trim().length < 2 || (withChildren && !agreed)} onClick={() => void create()}>
             Create
           </Button>
         </div>

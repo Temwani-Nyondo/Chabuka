@@ -9,7 +9,7 @@ import { Button, Card, ErrorNote } from './ui';
 // Where one team's (or school's) yearly fee stands, with the way to pay it. Shown only once fees are switched on, and
 // only to people who may pay. Inside the Android app there is no price and no pay button (Google's billing rules).
 
-export default function FeeCard({ token, teamId, orgId }: { token: string; teamId?: string; orgId?: string }) {
+export default function FeeCard({ token, teamId, orgId, label }: { token: string; teamId?: string; orgId?: string; label?: string }) {
   const [status, setStatus] = useState<FeeStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,10 +32,10 @@ export default function FeeCard({ token, teamId, orgId }: { token: string; teamI
     paid: `Paid until ${fee.until ? longDay(fee.until) : ''}`,
     grace: `Ran out. Everything keeps working until ${fee.until ? longDay(fee.until) : ''}`,
     trial: `Free until ${fee.until ? longDay(fee.until) : ''}`,
-    unclaimed: `Free in leagues until ${fee.until ? longDay(fee.until) : ''}`,
+    name: 'Only a name until its captain claims it.',
     listed: 'Due. Squads, line-ups, invites and challenges are locked. Fixtures and the table carry on.',
   }[fee.state];
-  const due = fee.state !== 'paid';
+  const due = fee.state !== 'paid' && fee.state !== 'name';
   const outlasts = teamId ? status.teams[0]?.outlasts : undefined;
   const price = !isNativeApp() && fee.price ? `${formatMoney(fee.price.amount, fee.price.currency)} a year` : null;
 
@@ -56,8 +56,9 @@ export default function FeeCard({ token, teamId, orgId }: { token: string; teamI
       <div className="flex items-start gap-3">
         {fee.active ? <BadgeCheck size={20} className="mt-0.5 shrink-0 text-brand" /> : <CircleAlert size={20} className="mt-0.5 shrink-0 text-danger" />}
         <p className="m-0 flex-1 text-[14px]">
-          <strong>{who}{price ? ` · ${price}` : ''}</strong>
+          <strong>{label ? `${label}: ` : ''}{who}{price ? ` · ${price}` : ''}</strong>
           <span className="block text-muted">{line}</span>
+          <a href="/plans" className="text-[13px] font-semibold text-ink underline">See plans</a>
           {outlasts ? <span className="block text-muted">{outlasts.name} runs to {longDay(outlasts.endsOn)}. Renewing now adds a year to your date.</span> : null}
         </p>
         {!isNativeApp() ? (
