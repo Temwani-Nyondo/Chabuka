@@ -1921,6 +1921,16 @@ app.get('/api/venue-join/:code', async (req, res) => {
     sendError(res, err, 'venue manager link preview');
   }
 });
+// The school's consent link opens signed out: it names the school and the class, nothing about any child.
+app.get('/api/parent-links/:code', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const { parentLinkPreview } = await import('./consent.js');
+    res.json(await parentLinkPreview(createServiceClient(), String(req.params['code']).slice(0, 40)));
+  } catch (err) {
+    sendError(res, err, 'parent link preview');
+  }
+});
 app.get('/api/orgs/roster-claim/:code', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
@@ -1947,7 +1957,6 @@ socialGet('/api/teams-find', 'find teams', (u, _p, q) => teamClaims.findTeams(cr
 // The yearly fee: where each of these stands, for the people who can pay it.
 socialGet('/api/fees/quote', 'yearly fee price', (u, _p, q) => import('./fees.js').then((f) => f.feeQuote(createServiceClient(), u, q['kind'] === 'school' || q['kind'] === 'organisation' ? q['kind'] : 'team')));
 socialGet('/api/orgs/:id/consents', 'parent consents', (u, p) => import('./consent.js').then((m) => m.consentBoard(createServiceClient(), u, { orgId: uuidOr404(p['id']) })));
-socialGet('/api/parent-links/:code', 'parent link', (_u, p) => import('./consent.js').then((m) => m.parentLinkPreview(createServiceClient(), String(p['code'] ?? '').slice(0, 40))));
 socialGet('/api/policies', 'the terms', (u) => import('./safeguarding.js').then((m) => m.policyStatus(createServiceClient(), u)));
 socialGet('/api/admin/safeguarding', 'safeguarding reports', (u) => import('./safeguarding.js').then((m) => m.listConcerns(createServiceClient(), u)));
 socialGet('/api/plans', 'plan prices', (u) => import('./fees.js').then((f) => f.planPrices(createServiceClient(), u)));
