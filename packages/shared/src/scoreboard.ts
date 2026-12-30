@@ -61,6 +61,8 @@ export interface FramesConfig {
   firstBreak: ScoreSide;
   /** Show an innings counter (straight pool, billiards). */
   innings?: boolean;
+  /** Frames each side begins with (a handicap). */
+  start?: { home: number; away: number };
 }
 
 export type ScoreboardConfig = PeriodsConfig | RacketConfig | FramesConfig;
@@ -321,7 +323,7 @@ const emptySide = (): FrameSideStats => ({ frames: 0, breakAndWins: 0, stolen: 0
 export function initialState(config: ScoreboardConfig, roster: RosterPlayer[] = []): ScoreboardState {
   if (config.kind === 'frames') {
     return {
-      kind: 'frames', sport: config.sport, status: 'setup', score: { home: 0, away: 0 }, raceTo: config.raceTo, frames: [],
+      kind: 'frames', sport: config.sport, status: 'setup', score: { home: config.start?.home ?? 0, away: config.start?.away ?? 0 }, raceTo: config.raceTo, frames: [],
       nextBreaker: config.firstBreak, stats: { home: emptySide(), away: emptySide() }, startedAt: null, frameStartedAt: null,
       timeline: [], winner: null, lastSeq: 0,
     };

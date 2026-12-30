@@ -20,6 +20,7 @@ function Body({ token, competitionId, teamId }: { token: string; competitionId: 
   const [squad, setSquad] = useState<Squad | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [text, setText] = useState('');
+  const [linking, setLinking] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,6 +36,7 @@ function Body({ token, competitionId, teamId }: { token: string; competitionId: 
       await work();
       setPicked([]);
       setText('');
+      setLinking(null);
       load();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong.');
@@ -56,11 +58,25 @@ function Body({ token, competitionId, teamId }: { token: string; competitionId: 
       {squad.players.length ? (
         <Card>
           {squad.players.map((p) => (
-            <ListRow
-              key={p.id}
-              title={p.name}
-              trailing={squad.canEdit ? <Button size="sm" disabled={busy} onClick={() => window.confirm(`Take ${p.name} out of the squad?`) && void act(() => api.releaseFromSquad(token, p.id))}>Remove</Button> : null}
-            />
+            <div key={p.id} className="[&+&]:border-t [&+&]:border-line">
+              <ListRow
+                title={p.name}
+                trailing={
+                  <span className="flex gap-1.5">
+                    {squad.canLink && !p.userId && squad.members.length ? <Button size="sm" disabled={busy} onClick={() => setLinking(linking === p.id ? null : p.id)}>This is…</Button> : null}
+                    {squad.canEdit ? <Button size="sm" disabled={busy} onClick={() => window.confirm(`Take ${p.name} out of the squad?`) && void act(() => api.releaseFromSquad(token, p.id))}>Remove</Button> : null}
+                  </span>
+                }
+              />
+              {linking === p.id ? (
+                <div className="flex flex-col gap-1.5 px-3.5 pb-3">
+                  <span className="text-[13px] text-muted">Who is {p.name}? Their games move to that person’s account.</span>
+                  {squad.members.map((m) => (
+                    <Button key={m.id} size="sm" className="self-start" disabled={busy} onClick={() => window.confirm(`Is ${p.name} the same person as ${m.name}?`) && void act(() => api.linkSquadPlayer(token, p.id, m.id))}>{m.name}</Button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           ))}
         </Card>
       ) : null}
@@ -76,6 +92,7 @@ function Body({ token, competitionId, teamId }: { token: string; competitionId: 
         </>
       ) : null}
       {squad.canTypeNames ? <textarea className={`${fieldCls} h-32 py-2`} value={text} onChange={(e) => setText(e.target.value)} placeholder="One player name per line" aria-label="Player names" /> : null}
+      {squad.canTypeNames && squad.claimed ? <p className="m-0 text-[13px] text-muted">They don’t need Chabuka to play. When they join your team, tap “This is…” to give them their games.</p> : null}
       {squad.canTypeNames ? <FileUpload onRows={(rows) => setText((t) => appendLines(t, namesFromRows(rows).join('\n')))} /> : null}
       {!squad.claimed && squad.youth ? <p className="m-0 text-[13px] text-muted">Names can't be typed in for under-18 teams. Their captain or coach adds them after claiming the team.</p> : null}
       <ErrorNote>{error}</ErrorNote>

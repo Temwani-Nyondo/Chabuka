@@ -22,6 +22,9 @@ export interface TvMatch {
   live: boolean;
   finished: boolean;
   raceTo: number | null;
+  startA?: number;
+  startB?: number;
+  given?: 'walkover' | 'retired' | null;
   shareCode: string | null;
   stage: string | null;
   winner?: 'a' | 'b' | null;

@@ -37,8 +37,23 @@ function wording(e: Event): string | null {
       return 'Both sides agreed the score';
     case 'dispute':
       return has(d, 'theirHome', 'theirAway') ? `Disputed: ${score(d)} against ${score(d, 'theirHome', 'theirAway')}` : 'Result disputed';
-    case 'tie_game':
-      return `Game ${String(d['gameNo'])}: ${score(d)}`;
+    // The games themselves are on the page: this is the running score as each one went in.
+    case 'tie_game': {
+      const games = Array.isArray(d['games']) ? (d['games'] as number[]) : d['gameNo'] != null ? [Number(d['gameNo'])] : [];
+      return games.length > 1 ? `${games.length} games entered: ${score(d)}` : `${score(d)} after game ${games[0] ?? ''}`.trim();
+    }
+    case 'tie_undo':
+      return `Game ${String(d['gameNo'])}: the last score was taken back`;
+    case 'tie_decider':
+      return 'A deciding game was added';
+    case 'lineup':
+      return `${d['side'] === 'home' ? 'Home' : 'Away'} line-up ${d['first'] ? 'handed in' : 'changed'}`;
+    case 'substitute':
+      return `${d['side'] === 'home' ? 'Home' : 'Away'} side swapped a player`;
+    case 'move_asked':
+      return 'A captain asked for a new date';
+    case 'move_declined':
+      return d['withdrawn'] ? 'The request for a new date was taken back' : 'The new date was turned down';
     case 'postpone':
       return 'Postponed';
     case 'cancel':
@@ -69,7 +84,7 @@ export async function gameHistory(svc: SupabaseClient, userId: string, kind: 'ma
   if (!(await mayRead(svc, g, kind, userId))) throw new ActionError(404, 'Game not found.');
   const [board, { data }] = await Promise.all([
     boardOf(svc, table, id),
-    svc.from('lifecycle_events').select('type,actor_id,data,created_at').eq('entity', table).eq('entity_id', id).order('created_at', { ascending: true }).limit(200),
+    svc.from('lifecycle_events').select('type,actor_id,data,created_at').eq('entity', table).eq('entity_id', id).order('created_at', { ascending: true }).limit(1000),
   ]);
   const { started_at: startedAt = null, official_id: official = null } = (board as unknown as { started_at?: string | null; official_id?: string | null } | null) ?? {};
   const organiser = kind === 'match' ? String(g['organiser_id']) : null;

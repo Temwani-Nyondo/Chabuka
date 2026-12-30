@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { presetFor } from '@chabuka/shared';
 import type { CourtKind, TieView } from '@chabuka/shared';
+import { startsIn } from './poolStarts.js';
 import { ActionError } from './actions.js';
-import { recordTieGameForCourt, tieForCourt } from './ties.js';
+import { addDeciderForCourt, recordTieFrameForCourt, recordTieGameForCourt, tieForCourt, undoTieForCourt } from './ties.js';
 import { addScoreboardEvents, bundleOf, createScoreboard, finishScoreboard, knockoutOf, loadBoard, undoLastEvent } from './scoreboard.js';
 import type { BoardBundle } from './scoreboard.js';
 
@@ -136,6 +137,16 @@ async function currentMatch(svc: SupabaseClient, court: CourtRow): Promise<(Cour
   return { kind: 'fixture', id: m.id, matchNo: m.match_no, roundLabel: m.round_label, a: names.get(m.home_team_id) ?? 'Home', b: names.get(m.away_team_id) ?? 'Away', raceTo: null };
 }
 
+/** The frames each player of a pool match begins on. */
+async function startFor(svc: SupabaseClient, matchId: string): Promise<{ a: number; b: number }> {
+  const { data } = await svc.from('pool_matches').select('*').eq('id', matchId).maybeSingle();
+  const m = data as Parameters<typeof startsIn>[0] | null;
+  if (!m) return { a: 0, b: 0 };
+  const { data: es } = await svc.from('pool_entries').select('id,head_start').in('id', [m.entry_a, m.entry_b].filter((x): x is string => !!x));
+  const of = new Map(((es ?? []) as { id: string; head_start?: number }[]).map((e) => [e.id, e.head_start ?? 0]));
+  return startsIn(m, (id) => of.get(id) ?? 0);
+}
+
 /** The board for this match on this court, made the first time the court looks (a sent-to-court match always has one). */
 async function boardFor(svc: SupabaseClient, court: CourtRow, m: CourtMatch): Promise<{ id: string } | null> {
   const col = m.kind === 'pool' ? 'pool_match_id' : 'fixture_id';
@@ -156,7 +167,8 @@ async function boardFor(svc: SupabaseClient, court: CourtRow, m: CourtMatch): Pr
   } else {
     const base = presetFor('pool');
     if (!base || base.kind !== 'frames') return null;
-    const config = { ...base, raceTo: m.raceTo ?? base.raceTo, breakRule: c.pool_settings?.breakRule ?? base.breakRule };
+    const start = await startFor(svc, m.id);
+    const config = { ...base, raceTo: m.raceTo ?? base.raceTo, breakRule: c.pool_settings?.breakRule ?? base.breakRule, ...(start.a || start.b ? { start: { home: start.a, away: start.b } } : {}) };
     let created: { id: string } | null = null;
     for (let attempt = 0; attempt < 3 && !created; attempt++) {
       const { data: row, error } = await svc
@@ -171,8 +183,8 @@ async function boardFor(svc: SupabaseClient, court: CourtRow, m: CourtMatch): Pr
           away_name: m.b,
           created_by: c.organiser_id,
           status: 'setup',
-          home_score: 0,
-          away_score: 0,
+          home_score: start.a,
+          away_score: start.b,
           result_posted: false,
           last_seq: 0,
         })
@@ -243,8 +255,21 @@ export async function courtFinish(svc: SupabaseClient, token: string | undefined
 
 /** Enter one game of the team match on this court. */
 export async function courtTieGame(svc: SupabaseClient, token: string | undefined, raw: unknown) {
+  return recordTieGameForCourt(svc, await ownTie(svc, token), raw);
+}
+/** One frame of the game being played on this court. */
+export async function courtTieFrame(svc: SupabaseClient, token: string | undefined, raw: unknown) {
+  return recordTieFrameForCourt(svc, await ownTie(svc, token), raw);
+}
+export async function courtTieUndo(svc: SupabaseClient, token: string | undefined) {
+  return undoTieForCourt(svc, await ownTie(svc, token));
+}
+export async function courtTieDecider(svc: SupabaseClient, token: string | undefined, raw: unknown) {
+  return addDeciderForCourt(svc, await ownTie(svc, token), raw);
+}
+async function ownTie(svc: SupabaseClient, token: string | undefined): Promise<string> {
   const session = await courtSession(svc, token);
   const m = await currentMatch(svc, session.court);
   if (!m || m.kind !== 'fixture') throw new ActionError(409, 'No team match is on this court right now.');
-  return recordTieGameForCourt(svc, m.id, raw);
+  return m.id;
 }

@@ -15,16 +15,21 @@ import {
   poolCompetitionIdSchema,
   poolEntryIdSchema,
   poolMatchIdSchema,
-  poolRatingChange,
   poolStandings,
+  poolAwardSchema,
+  poolWentBy,
   poolWinner,
   qualifiersToSeeds,
   reportFramesSchema,
+  roundStartsAt,
   roundName,
   seedEntries as orderSeeds,
   updatePoolSettingsSchema,
 } from '@chabuka/shared';
-import type { DrawFormat, DrawTarget, PoolSettings } from '@chabuka/shared';
+import type { DrawFormat, DrawTarget, PoolResultKind, PoolSettings } from '@chabuka/shared';
+import { startsIn } from './poolStarts.js';
+import { NEW_RATING, keepRating, ratingsOf } from './poolRatings.js';
+import type { Rating } from './poolRatings.js';
 import { POOL_PLACES, movePlaces } from './drawPlaces.js';
 import type { PlaceRow } from './drawPlaces.js';
 import { decidesEvent, planRows } from './drawStore.js';
@@ -33,7 +38,7 @@ import { detailColumns } from './competitions.js';
 import { courtLabels } from './courts.js';
 import { boardInUse, moveGame } from './games.js';
 import type { GameBoard } from './games.js';
-import { DbError, StaleError, applyChange, change, commit, follows, versionOf } from './lifecycle.js';
+import { applyChange, change, commit, follows, versionOf } from './lifecycle.js';
 import { ENTRY_TRIES, cancelEntry, entriesRefunded, entryPaid, saveEntry } from './entries.js';
 import type { Check, Json, LifecycleEvent, Write } from './lifecycle.js';
 import { isMinor } from './guardians.js';
@@ -50,7 +55,7 @@ import { notes } from './notes.js';
 const PENDING_HOLD_MS = 30 * 60_000;
 type Deps = { now?: Date; fetch?: typeof fetch };
 
-interface PoolRow {
+export interface PoolRow {
   id: string;
   org_id?: string | null;
   circle_id?: string | null;
@@ -69,7 +74,7 @@ interface PoolRow {
   [k: string]: unknown;
 }
 
-interface EntryRow {
+export interface EntryRow {
   id: string;
   competition_id: string;
   user_id: string | null;
@@ -80,10 +85,16 @@ interface EntryRow {
   seed: number | null;
   paid_ref: string | null;
   ticket_ids: string[] | null;
+  typed?: boolean;
+  added_by?: string | null;
+  claim_by?: string | null;
+  cash_paid_at?: string | null;
+  head_start?: number;
   created_at: string;
+  version?: number | null;
 }
 
-interface MatchRow {
+export interface MatchRow {
   id: string;
   competition_id: string | null;
   stage: 'knockout' | 'league' | 'group' | 'casual';
@@ -115,6 +126,9 @@ interface MatchRow {
   venue_id: string | null;
   starts_at: string | null;
   created_by: string | null;
+  result_kind?: PoolResultKind;
+  start_a?: number | null;
+  start_b?: number | null;
 }
 
 export async function loadPool(svc: SupabaseClient, id: string): Promise<PoolRow & { pool_settings: PoolSettings }> {
@@ -124,25 +138,25 @@ export async function loadPool(svc: SupabaseClient, id: string): Promise<PoolRow
   return g as PoolRow & { pool_settings: PoolSettings };
 }
 
-const requireOrganiser = (g: PoolRow, userId: string) => {
+export const requireOrganiser = (g: PoolRow, userId: string) => {
   if (g.organiser_id !== userId) throw new ActionError(403, 'Only the organiser can do that.');
 };
-function refuseCancelled(g: PoolRow) {
+export function refuseCancelled(g: PoolRow) {
   if (g.status === 'cancelled') throw new ActionError(409, 'This tournament was cancelled.');
 }
-const holding = (e: EntryRow, now: Date) => e.status === 'confirmed' || (e.status === 'pending_payment' && now.getTime() - new Date(e.created_at).getTime() < PENDING_HOLD_MS);
+export const holding = (e: EntryRow, now: Date) => e.status === 'confirmed' || (e.status === 'pending_payment' && now.getTime() - new Date(e.created_at).getTime() < PENDING_HOLD_MS);
 
-async function entriesOf(svc: SupabaseClient, id: string): Promise<EntryRow[]> {
+export async function entriesOf(svc: SupabaseClient, id: string): Promise<EntryRow[]> {
   const { data } = await svc.from('pool_entries').select('*').eq('competition_id', id);
   return (data ?? []) as EntryRow[];
 }
 
-async function matchesOf(svc: SupabaseClient, id: string): Promise<MatchRow[]> {
+export async function matchesOf(svc: SupabaseClient, id: string): Promise<MatchRow[]> {
   const { data } = await svc.from('pool_matches').select('*').eq('competition_id', id);
   return ((data ?? []) as MatchRow[]).sort((a, b) => a.round - b.round || a.slot - b.slot);
 }
 
-async function approvedVenue(svc: SupabaseClient, venueId: string | null | undefined): Promise<string | null> {
+export async function approvedVenue(svc: SupabaseClient, venueId: string | null | undefined): Promise<string | null> {
   if (!venueId) return null;
   const { data } = await svc.from('venues').select('name,status').eq('id', venueId).maybeSingle();
   const v = data as { name: string; status: string } | null;
@@ -188,7 +202,7 @@ export async function updatePoolSettings(svc: SupabaseClient, userId: string, ra
   const s = g.pool_settings;
   const drawn = (await matchesOf(svc, g.id)).length > 0;
   const n = input.settings;
-  if (drawn && (n.format !== s.format || n.raceTo !== s.raceTo || n.play !== s.play || n.game !== s.game)) {
+  if (drawn && (n.format !== s.format || n.raceTo !== s.raceTo || n.play !== s.play || n.game !== s.game || (n.legs ?? 1) !== (s.legs ?? 1) || (n.roundEveryDays ?? 0) !== (s.roundEveryDays ?? 0))) {
     throw new ActionError(409, 'The draw is made: the game, format and race can no longer change.');
   }
   if (g.waitapp_event_id && n.entryFee !== s.entryFee) throw new ActionError(409, 'Paid entries are on sale: change the fee on WaitApp instead.');
@@ -254,6 +268,7 @@ export async function enterPool(svc: SupabaseClient, userId: string | null, raw:
   const s = g.pool_settings;
   if (g.status !== 'registration') throw new ActionError(409, 'Entries for this tournament are closed.');
   if (g.registration_closes_at && new Date(g.registration_closes_at) < now) throw new ActionError(409, 'Entries for this tournament have closed.');
+  if (poolWentBy(g.status, s.startsAt, now.getTime())) throw new ActionError(409, 'The date of this tournament has passed.');
   if (s.play === 'doubles' && !input.partnerName) throw new ActionError(400, 'This is a doubles tournament: add your partner.');
   if (s.adultsOnly && userId && (await isMinor(svc, userId, now))) throw new ActionError(403, 'This tournament is 18+.');
   const entries = await entriesOf(svc, g.id);
@@ -375,7 +390,7 @@ export async function poolEntryForm(svc: SupabaseClient, id: string, now: Date) 
     raceTo: s.raceTo,
     prizes: s.prizes ?? null,
     adultsOnly: s.adultsOnly,
-    open: g.status === 'registration' && !(g.registration_closes_at && new Date(g.registration_closes_at) < now),
+    open: g.status === 'registration' && !poolWentBy(g.status, s.startsAt, now.getTime()) && !(g.registration_closes_at && new Date(g.registration_closes_at) < now),
     closesAt: g.registration_closes_at,
     entryFee: s.entryFee,
     currency: (g['fee_currency'] as string | null) ?? currencyFor(g['country_code'] as string | null),
@@ -384,22 +399,16 @@ export async function poolEntryForm(svc: SupabaseClient, id: string, now: Date) 
 }
 
 // --- the draw -----------------------------------------------------------------------------------------------------
-async function ratingsOf(svc: SupabaseClient, ids: string[]): Promise<Map<string, { rating: number; played: number; won: number }>> {
-  if (!ids.length) return new Map();
-  const { data } = await svc.from('pool_ratings').select('user_id,rating,played,won').in('user_id', ids);
-  return new Map(((data ?? []) as { user_id: string; rating: number; played: number; won: number }[]).map((r) => [r.user_id, r]));
-}
-
 /** Seeds, best first, by the organiser's method: ratings (unrated players last, in random order), random, or their own order. */
 async function seedEntries(svc: SupabaseClient, entries: EntryRow[], s: PoolSettings): Promise<string[]> {
-  const ratings = await ratingsOf(svc, entries.flatMap((e) => (e.user_id ? [e.user_id] : [])));
+  const ratings = await ratingsOf(svc, entries.flatMap((e) => (e.user_id ? [e.user_id] : [])), s.game);
   const shuffled = orderSeeds(entries.map((e) => e.id), 'random', { random: () => crypto.randomInt(1_000_000_000) / 1_000_000_000 });
   const ratingOf = new Map(entries.map((e) => [e.id, e.user_id ? ratings.get(e.user_id)?.rating ?? 0 : 0]));
   const manual = [...entries].filter((e) => e.seed != null).sort((a, b) => (a.seed ?? 0) - (b.seed ?? 0)).map((e) => e.id);
   return orderSeeds(shuffled, s.seedingMethod, { ratings: ratingOf, manual, protectedSeeds: s.protectedSeeds, random: () => crypto.randomInt(1_000_000_000) / 1_000_000_000 });
 }
 
-function matchRow(g: PoolRow & { pool_settings: PoolSettings }, m: Partial<MatchRow>): Record<string, unknown> {
+export function matchRow(g: PoolRow & { pool_settings: PoolSettings }, m: Partial<MatchRow>): Record<string, unknown> {
   return {
     id: crypto.randomUUID(),
     competition_id: g.id,
@@ -491,7 +500,7 @@ export async function drawPool(svc: SupabaseClient, userId: string, raw: unknown
     if (isDrawFormat(s.format)) {
       rows = knockoutRows(g, seeds, s.format);
     } else if (s.format === 'round_robin') {
-      rows = leagueRounds(seeds).map((p, i) => matchRow(g, { stage: 'league', round: p.round, slot: i + 1, entry_a: p.home, entry_b: p.away }));
+      rows = leagueRounds(seeds, s.legs ?? 1).map((p, i) => matchRow(g, { stage: 'league', round: p.round, starts_at: roundStartsAt(s, p.round), slot: i + 1, entry_a: p.home, entry_b: p.away }));
     } else {
       for (const [label, ids] of groupDraw(seeds, Math.max(1, Math.round(seeds.length / s.groupSize)))) {
         leagueRounds(ids).forEach((p, i) => rows.push(matchRow(g, { stage: 'group', group_label: label, round: p.round, slot: i + 1, entry_a: p.home, entry_b: p.away })));
@@ -558,6 +567,17 @@ async function loadMatch(svc: SupabaseClient, id: string): Promise<MatchRow> {
   return data as MatchRow;
 }
 
+/** The frames each side starts on: fixed once the match has been reported, otherwise from the players' own starts. */
+async function startsOf(svc: SupabaseClient, m: MatchRow): Promise<{ a: number; b: number }> {
+  if (m.start_a != null || m.start_b != null || !m.competition_id) return startsIn(m, () => 0);
+  const ids = [m.entry_a, m.entry_b].filter((x): x is string => !!x);
+  const { data } = ids.length ? await svc.from('pool_entries').select('id,head_start').in('id', ids) : { data: [] };
+  const of = new Map(((data ?? []) as { id: string; head_start?: number }[]).map((e) => [e.id, e.head_start ?? 0]));
+  return startsIn(m, (id) => of.get(id) ?? 0);
+}
+/** Kept on the match only when somebody has a start. */
+const pinned = (n: { a: number; b: number }) => (n.a || n.b ? { start_a: n.a, start_b: n.b } : {});
+
 /** The Chabuka accounts on each side of a match (tournament entries or casual players). */
 async function sidesOf(svc: SupabaseClient, m: MatchRow): Promise<{ a: string | null; b: string | null }> {
   if (!m.competition_id) return { a: m.player_a, b: m.player_b };
@@ -573,56 +593,17 @@ async function organiserOf(svc: SupabaseClient, m: MatchRow): Promise<string | n
   return (data as { organiser_id?: string } | null)?.organiser_id ?? null;
 }
 
-/** What a match did to the two players' ratings, kept in step with its result: applied once, and taken back when the result changes. */
-async function keepRatings(svc: SupabaseClient, matchId: string): Promise<void> {
-  await change(async () => {
+/** What a match did to the two players' ratings in its game, kept in step with its result. */
+const keepRatings = (svc: SupabaseClient, matchId: string): Promise<void> =>
+  keepRating(svc, async () => {
     const m = await loadMatch(svc, matchId);
     const sides = await sidesOf(svc, m);
-    const singles = !m.competition_id || (await loadPool(svc, m.competition_id)).pool_settings.play === 'singles';
-    const winner = m.status === 'finished' && singles ? (m.winner_side === 'a' ? sides.a : sides.b) : null;
-    const loser = m.status === 'finished' && singles ? (m.winner_side === 'a' ? sides.b : sides.a) : null;
-    const { data } = await svc.from('pool_rating_events').select('*').eq('match_id', matchId).maybeSingle();
-    const old = data as { winner_id: string; loser_id: string; winner_change: number; loser_change: number } | null;
-    const counts = !!winner && !!loser && winner !== loser;
-    if (old ? counts && old.winner_id === winner && old.loser_id === loser : !counts) return;
-    const people = [...new Set([old?.winner_id, old?.loser_id, winner, loser].filter((x): x is string => !!x))];
-    const { data: rows } = await svc.from('pool_ratings').select('*').in('user_id', people);
-    const read = new Map(((rows ?? []) as { user_id: string; rating: number; played: number; won: number }[]).map((r) => [r.user_id, r]));
-    const now = new Map(people.map((u) => [u, { rating: read.get(u)?.rating ?? 1200, played: read.get(u)?.played ?? 0, won: read.get(u)?.won ?? 0 }]));
-    const writes: Write[] = [];
-    if (old) {
-      const w = now.get(old.winner_id)!;
-      const l = now.get(old.loser_id)!;
-      Object.assign(w, { rating: w.rating - old.winner_change, played: Math.max(0, w.played - 1), won: Math.max(0, w.won - 1) });
-      Object.assign(l, { rating: l.rating - old.loser_change, played: Math.max(0, l.played - 1) });
-      writes.push({ op: 'delete', table: 'pool_rating_events', where: { match_id: matchId }, expect: 1 });
-    }
-    if (counts) {
-      const w = now.get(winner!)!;
-      const l = now.get(loser!)!;
-      const moved = poolRatingChange(w, l);
-      Object.assign(w, { rating: w.rating + moved.winner, played: w.played + 1, won: w.won + 1 });
-      Object.assign(l, { rating: l.rating + moved.loser, played: l.played + 1 });
-      writes.push({ op: 'insert', table: 'pool_rating_events', row: { match_id: matchId, winner_id: winner, loser_id: loser, winner_change: moved.winner, loser_change: moved.loser } });
-    }
-    const at = new Date().toISOString();
-    for (const u of people) {
-      const was = read.get(u);
-      writes.push(
-        was
-          ? { op: 'update', table: 'pool_ratings', where: { user_id: u, rating: was.rating, played: was.played }, set: { ...now.get(u)!, updated_at: at }, expect: 1 }
-          : { op: 'insert', table: 'pool_ratings', row: { user_id: u, ...now.get(u)!, updated_at: at } },
-      );
-    }
-    try {
-      await applyChange(svc, { writes });
-    } catch (err) {
-      // Two first matches of the same player at once: both tried to start their rating.
-      if (err instanceof DbError && err.code === '23505') throw new StaleError();
-      throw err;
-    }
+    // A match given to someone, or played with a start, says nothing about how good either player is.
+    const level = (m.result_kind ?? 'played') === 'played' && !m.start_a && !m.start_b;
+    const counts = m.status === 'finished' && level && (!m.competition_id || (await loadPool(svc, m.competition_id)).pool_settings.play === 'singles');
+    const [winner, loser] = m.winner_side === 'a' ? [sides.a, sides.b] : [sides.b, sides.a];
+    return { source: { match_id: matchId }, game: m.game, winner: counts ? winner ?? null : null, loser: counts ? loser ?? null : null };
   });
-}
 
 interface FramesResult {
   a: number;
@@ -630,12 +611,15 @@ interface FramesResult {
   source: 'manual' | 'scoreboard' | 'auto';
   replace?: boolean;
   endBoard?: boolean;
+  /** Given to one side: they never came (walkover), or stopped part way (retired). */
+  award?: { kind: 'walkover' | 'retired'; winner: 'a' | 'b' };
   boardVersion?: number | null;
   /** Looks again at the match as it is when it is saved; throws to refuse. */
   guard?: (m: MatchRow) => void;
 }
 
 const OPEN_FOR_RESULT = ['scheduled', 'awaiting_confirmation', 'disputed'];
+const startLine = (n: { a: number; b: number }) => (n.a ? `The first player starts on ${n.a}.` : `The second player starts on ${n.b}.`);
 const notDecided = (raceTo: number) => `It's a race to ${raceTo}: one side must have exactly ${raceTo} frames and the other fewer.`;
 
 interface PoolEvent {
@@ -675,19 +659,24 @@ export async function recordFrames(svc: SupabaseClient, actor: string | null, ma
   return moveGame(svc, { table: 'pool_matches', id: matchId, actor }, async (row, board) => {
     const m = row as unknown as MatchRow;
     r.guard?.(m);
-    const winner = poolWinner(r.a, r.b, m.race_to);
+    const kind: PoolResultKind = r.award?.kind ?? 'played';
+    const starts = await startsOf(svc, m);
+    const winner = r.award ? r.award.winner : poolWinner(r.a, r.b, m.race_to);
     if (!winner) throw new ActionError(400, notDecided(m.race_to));
+    if (kind === 'retired' && (r.a >= m.race_to || r.b >= m.race_to)) throw new ActionError(400, 'Someone had already won at that score. Enter it as a normal result.');
+    if (kind !== 'walkover' && (r.a < starts.a || r.b < starts.b)) throw new ActionError(400, startLine(starts));
     const e = await poolEvent(svc, m);
     if (e?.g.status === 'cancelled') throw new ActionError(409, 'This tournament was cancelled.');
     if (e && (!m.entry_a || !m.entry_b)) throw new ActionError(409, 'Both players are not known yet.');
     const had = m.status === 'finished';
-    if (had && m.frames_a === r.a && m.frames_b === r.b) return null;
+    if (had && m.frames_a === r.a && m.frames_b === r.b && m.winner_side === winner && (m.result_kind ?? 'played') === kind) return null;
     if (had && (!e || r.source !== 'manual' || !r.replace)) throw new ActionError(409, `This match already has a result: ${m.frames_a}-${m.frames_b}.`);
     if (!had && !OPEN_FOR_RESULT.includes(m.status)) throw new ActionError(409, 'This match is not open for a result.');
+    if (kind === 'walkover' && boardInUse(board)) throw new ActionError(409, 'This match has started. If a player stopped, say they retired.');
     if (r.source === 'manual' && boardInUse(board) && !r.endBoard && (board.home_score !== r.a || board.away_score !== r.b)) {
       throw new ActionError(409, `The scoreboard for this match says ${board.home_score}-${board.away_score}. Use that score, or say yours replaces it.`);
     }
-    const set = { frames_a: r.a, frames_b: r.b, winner_side: winner, status: 'finished' as const, confirmed_by: actor };
+    const set = { frames_a: r.a, frames_b: r.b, winner_side: winner, status: 'finished' as const, confirmed_by: actor, result_kind: kind, ...(kind === 'walkover' ? {} : pinned(starts)) };
     const after = { ...m, ...set };
     const places = e && m.stage === 'knockout' ? await movePlayers(svc, e, m, winnerEntry(m), winnerEntry(after)) : { checks: [], writes: [], matches: [] };
     const isOver = !!e && poolOver(e, after);
@@ -698,7 +687,7 @@ export async function recordFrames(svc: SupabaseClient, actor: string | null, ma
       boardVersion: r.boardVersion,
       checks: [...(e ? [{ table: 'competitions', id: e.g.id, version: e.version, touch: true }] : []), ...places.checks],
       writes: [...places.writes, ...(e ? poolStatus(e, isOver) : [])],
-      data: { home: r.a, away: r.b, source: r.source, next: places.matches, ...(had ? { oldHome: m.frames_a, oldAway: m.frames_b } : {}), ...(isOver && e?.g.status === 'live' ? { over: true } : {}) },
+      data: { home: r.a, away: r.b, source: r.source, ...(kind === 'played' ? {} : { kind }), next: places.matches, ...(had ? { oldHome: m.frames_a, oldAway: m.frames_b } : {}), ...(isOver && e?.g.status === 'live' ? { over: true } : {}) },
       result: 'finished' as const,
     };
   });
@@ -715,7 +704,7 @@ export async function reopenFrames(svc: SupabaseClient, actor: string | null, ma
     const places = m.stage === 'knockout' ? await movePlayers(svc, e, m, winnerEntry(m), null) : { checks: [], writes: [] };
     return {
       type: 'reopen',
-      set: { status: 'scheduled', frames_a: 0, frames_b: 0, winner_side: null, confirmed_by: null, reported_by: null, reported_at: null },
+      set: { status: 'scheduled', frames_a: 0, frames_b: 0, winner_side: null, confirmed_by: null, reported_by: null, reported_at: null, result_kind: 'played', ...(board ? {} : { start_a: null, start_b: null }) },
       board: board ? { to: 'unposted', set: opts.boardSet ?? {} } : null,
       boardVersion: opts.boardVersion,
       checks: [{ table: 'competitions', id: e.g.id, version: e.version, touch: true }, ...places.checks, ...(opts.checks ?? [])],
@@ -734,6 +723,23 @@ export async function withdrawFrames(svc: SupabaseClient, userId: string, raw: u
   return { state: 'scheduled' };
 }
 
+/** The organiser gives a match to one side: the other player never came, or stopped part way. */
+export async function awardMatch(svc: SupabaseClient, userId: string, raw: unknown) {
+  const input = poolAwardSchema.parse(raw);
+  const m = await loadMatch(svc, input.matchId);
+  if (!m.competition_id) throw new ActionError(409, 'Only tournament matches can be given to someone.');
+  if ((await organiserOf(svc, m)) !== userId) throw new ActionError(403, 'Only the organiser can do that.');
+  let [a, b] = input.winner === 'a' ? [m.race_to, 0] : [0, m.race_to];
+  if (input.kind === 'retired') {
+    const [{ data }, starts] = await Promise.all([svc.from('scoreboards').select('home_score,away_score').eq('pool_match_id', m.id).maybeSingle(), startsOf(svc, m)]);
+    const board = data as { home_score: number; away_score: number } | null;
+    a = input.framesA ?? board?.home_score ?? starts.a;
+    b = input.framesB ?? board?.away_score ?? starts.b;
+  }
+  await recordFrames(svc, userId, m.id, { a, b, source: 'manual', replace: true, endBoard: true, award: { kind: input.kind, winner: input.winner } });
+  return { state: 'finished' };
+}
+
 /** A player in the match (or the organiser) reports the frames. The organiser's word is final; a player's waits for the opponent. */
 export async function reportFrames(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = reportFramesSchema.parse(raw);
@@ -745,18 +751,20 @@ export async function reportFrames(svc: SupabaseClient, userId: string, raw: unk
   }
   if (userId !== sides.a && userId !== sides.b) throw new ActionError(403, 'Only the players or the organiser can report this result.');
   const opponent = userId === sides.a ? sides.b : sides.a;
-  const out = await moveGame<'awaiting_confirmation' | 'agreed'>(svc, { table: 'pool_matches', id: first.id, actor: userId }, (row, board) => {
+  const out = await moveGame<'awaiting_confirmation' | 'agreed'>(svc, { table: 'pool_matches', id: first.id, actor: userId }, async (row, board) => {
     const m = row as unknown as MatchRow;
     if (!OPEN_FOR_RESULT.includes(m.status)) throw new ActionError(409, 'This match is not open for a result.');
     if (m.competition_id && (!m.entry_a || !m.entry_b)) throw new ActionError(409, 'Both players are not known yet.');
     const winner = poolWinner(input.framesA, input.framesB, m.race_to);
     if (!winner) throw new ActionError(400, notDecided(m.race_to));
+    const starts = await startsOf(svc, m);
+    if (input.framesA < starts.a || input.framesB < starts.b) throw new ActionError(400, startLine(starts));
     if (boardInUse(board)) throw new ActionError(409, `This match is being scored on its table (${board.home_score}-${board.away_score}). The result comes from there.`);
     // The other player already reported exactly this: they agree, so it is final.
     if (m.status === 'awaiting_confirmation' && m.reported_by === opponent && opponent && m.frames_a === input.framesA && m.frames_b === input.framesB) return { type: 'agree', set: {}, result: 'agreed' as const };
     return {
       type: 'report',
-      set: { frames_a: input.framesA, frames_b: input.framesB, winner_side: winner, status: 'awaiting_confirmation', reported_by: userId, reported_at: new Date().toISOString() },
+      set: { frames_a: input.framesA, frames_b: input.framesB, winner_side: winner, status: 'awaiting_confirmation', reported_by: userId, reported_at: new Date().toISOString(), ...pinned(starts) },
       // No account on the other side (a guest entry): the organiser confirms instead.
       data: { home: input.framesA, away: input.framesB, tell: opponent ?? organiser },
       result: 'awaiting_confirmation' as const,
@@ -854,6 +862,16 @@ follows(['pool_matches:finish', 'pool_matches:correct'], [
   },
 ]);
 follows('pool_matches:reopen', [poolRatings]);
+/** A typed name turned out to be someone with an account: the matches they played under it count for their rating. */
+follows('pool_entries:linked', [
+  {
+    name: 'ratings',
+    run: async (svc, e) => {
+      const [a, b] = await Promise.all((['entry_a', 'entry_b'] as const).map((side) => svc.from('pool_matches').select('*').eq(side, e.entity_id).eq('status', 'finished')));
+      for (const m of ([...(a!.data ?? []), ...(b!.data ?? [])] as MatchRow[]).sort((x, y) => String(x.reported_at ?? '').localeCompare(String(y.reported_at ?? '')) || x.round - y.round || x.slot - y.slot)) await keepRatings(svc, m.id);
+    },
+  },
+]);
 follows('pool_matches:report', [
   {
     name: 'people',
@@ -1005,14 +1023,25 @@ async function namesOf(svc: SupabaseClient, ids: string[]): Promise<Map<string, 
   return new Map(((data ?? []) as { id: string; name: string | null }[]).map((p) => [p.id, p.name ?? 'Player']));
 }
 
+/** The rankings this tournament counts towards. */
+async function rankingsWith(svc: SupabaseClient, id: string): Promise<{ id: string; name: string }[]> {
+  const { data } = await svc.from('pool_ranking_events').select('ranking_id').eq('competition_id', id);
+  const ids = ((data ?? []) as { ranking_id: string }[]).map((x) => x.ranking_id);
+  if (!ids.length) return [];
+  const { data: rows } = await svc.from('pool_rankings').select('id,name').in('id', ids);
+  return (rows ?? []) as { id: string; name: string }[];
+}
+
 /** The tournament page: settings, the field, the draw or tables, and what this viewer can do. */
-export async function poolView(svc: SupabaseClient, userId: string, id: string, deps: Deps = {}) {
+export async function poolView(svc: SupabaseClient, userId: string | null, id: string, deps: Deps = {}) {
   const now = deps.now ?? new Date();
   const g = await loadPool(svc, id);
+  if (!userId && g['visibility'] === 'private') throw new ActionError(404, 'Pool tournament not found.');
   const s = g.pool_settings;
+  const organiser = !!userId && g.organiser_id === userId;
   const found = (await entriesOf(svc, g.id)).filter((e) => holding(e, now) || e.status === 'confirmed');
   // Children's names are shortened for everyone but the organiser, their guardians and themselves.
-  const entries = g.organiser_id === userId ? found : await maskedEntryNames(svc, found, 'player_name', userId);
+  const entries = organiser ? found : await maskedEntryNames(svc, found, 'player_name', userId);
   const matches = await matchesOf(svc, g.id);
   const label = (e: EntryRow | undefined) => (e ? (e.partner_name ? `${e.player_name} & ${e.partner_name}` : e.player_name) : 'To be decided');
   const byId = new Map(entries.map((e) => [e.id, e]));
@@ -1023,7 +1052,12 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
     return poolStandings(ids, ms.map((m) => ({ a: m.entry_a, b: m.entry_b, framesA: m.frames_a, framesB: m.frames_b, winner: m.winner_side }))).map((r) => ({ ...r, name: label(byId.get(r.id)) }));
   };
   const groups = [...new Set(matches.filter((m) => m.stage === 'group').map((m) => m.group_label ?? 'A'))].sort();
-  const mine = entries.filter((e) => e.user_id === userId);
+  const mine = entries.filter((e) => !!userId && e.user_id === userId);
+  const startOf = (eid: string) => byId.get(eid)?.head_start ?? 0;
+  const [ratings, askers] = organiser
+    ? await Promise.all([ratingsOf(svc, entries.flatMap((e) => (e.user_id ? [e.user_id] : [])), s.game), namesOf(svc, entries.flatMap((e) => (e.claim_by ? [e.claim_by] : [])))])
+    : [new Map<string, { rating: number }>(), new Map<string, string>()];
+  const played = matches.some((m) => m.status === 'finished');
   const courtName = new Map((await courtLabels(svc, g.id)).map((c) => [c.id, c.label]));
   return {
     id: g.id,
@@ -1035,13 +1069,32 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
     bannerUrl: g.banner_url,
     settings: s,
     currency: (g['fee_currency'] as string | null) ?? currencyFor(g['country_code'] as string | null),
-    organiser: g.organiser_id === userId,
+    organiser,
+    signedIn: !!userId,
+    rankings: await rankingsWith(svc, g.id),
+    /** Its date came and went without a draw. */
+    wentBy: poolWentBy(g.status, s.startsAt, now.getTime()),
+    onSale: !!g.waitapp_event_id,
     checkoutOpen: !!g.waitapp_checkout_url || s.entryFee <= 0,
     spotsLeft: Math.max(0, s.fieldLimit - entries.filter((e) => holding(e, now)).length),
-    entries: entries.map((e) => ({ id: e.id, name: label(e), status: e.status, seed: e.seed, mine: e.user_id === userId })),
+    entries: entries.map((e) => ({
+      id: e.id,
+      name: label(e),
+      status: e.status,
+      seed: e.seed,
+      mine: !!userId && e.user_id === userId,
+      start: e.head_start ?? 0,
+      // A typed name nobody has taken: "that's me".
+      open: !!e.typed && !e.user_id,
+      asked: !!userId && e.claim_by === userId,
+      ...(organiser
+        ? { typed: !!e.typed, paid: e.paid_ref ? ('online' as const) : e.cash_paid_at ? ('cash' as const) : null, claim: e.claim_by ? askers.get(e.claim_by) ?? 'Someone' : null, rating: e.user_id ? ratings.get(e.user_id)?.rating ?? null : null }
+        : {}),
+    })),
     myEntries: mine.map((e) => ({ id: e.id, status: e.status })),
     matches: matches.map((m) => ({
       id: m.id,
+      raceTo: m.race_to,
       stage: m.stage,
       round: m.round,
       roundName: m.round_label ?? (m.stage === 'knockout' && rounds ? roundName(m.round, rounds) : m.stage === 'group' ? `Group ${m.group_label ?? 'A'}` : `Round ${m.round}`),
@@ -1063,11 +1116,16 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
       framesA: m.frames_a,
       framesB: m.frames_b,
       winner: m.winner_side,
+      kind: m.result_kind ?? ('played' as const),
+      startA: startsIn(m, startOf).a,
+      startB: startsIn(m, startOf).b,
       status: m.status,
       table: m.table_label,
       mine: mine.some((e) => e.id === m.entry_a || e.id === m.entry_b),
-      reportedByMe: m.reported_by === userId,
+      reportedByMe: !!userId && m.reported_by === userId,
     })),
+    /** Everyone's record in this tournament, whatever the format (a league has its table instead). */
+    players: played && s.format !== 'round_robin' ? tableFor(matches.filter((m) => m.status === 'finished')) : null,
     league: s.format === 'round_robin' ? tableFor(matches.filter((m) => m.stage === 'league')) : null,
     groups: groups.map((gl) => ({ label: gl, table: tableFor(matches.filter((m) => m.stage === 'group' && (m.group_label ?? 'A') === gl)) })),
   };
@@ -1075,18 +1133,29 @@ export async function poolView(svc: SupabaseClient, userId: string, id: string, 
 
 /** A player's pool: rating, open challenges, results to confirm, and recent matches. */
 export async function myPool(svc: SupabaseClient, userId: string) {
-  const [{ data: rating }, { data: asA }, { data: asB }, { data: myEntries }] = await Promise.all([
-    svc.from('pool_ratings').select('rating,played,won').eq('user_id', userId).maybeSingle(),
+  const [{ data: rated }, { data: asA }, { data: asB }, { data: myEntries }] = await Promise.all([
+    svc.from('pool_ratings').select('game,rating,played,won').eq('user_id', userId),
     svc.from('pool_matches').select('*').eq('player_a', userId),
     svc.from('pool_matches').select('*').eq('player_b', userId),
     svc.from('pool_entries').select('id,competition_id,status').eq('user_id', userId),
   ]);
+  const ratings = ((rated ?? []) as (Rating & { game: string })[]).filter((r) => r.played > 0).sort((x, y) => y.played - x.played);
   const casual = [...((asA ?? []) as MatchRow[]), ...((asB ?? []) as MatchRow[])];
   const names = await namesOf(svc, casual.flatMap((m) => [m.player_a ?? '', m.player_b ?? '']));
   const compIds = [...new Set(((myEntries ?? []) as { competition_id: string }[]).map((e) => e.competition_id))];
-  const { data: comps } = compIds.length ? await svc.from('competitions').select('id,name,status,pool_settings').in('id', compIds) : { data: [] };
+  type Mine = { id: string; name: string; status: string; organiser_id: string; pool_settings: PoolSettings | null };
+  const [{ data: entered }, { data: run }] = await Promise.all([
+    compIds.length ? svc.from('competitions').select('id,name,status,organiser_id,pool_settings').in('id', compIds) : Promise.resolve({ data: [] }),
+    svc.from('competitions').select('id,name,status,organiser_id,pool_settings').eq('kind', 'pool').eq('organiser_id', userId),
+  ]);
+  const comps = [...new Map([...((entered ?? []) as Mine[]), ...((run ?? []) as Mine[])].map((c) => [c.id, c])).values()]
+    .filter((c) => c.status !== 'cancelled')
+    .sort((x, y) => String(y.pool_settings?.startsAt ?? '').localeCompare(String(x.pool_settings?.startsAt ?? '')))
+    .slice(0, 30);
   return {
-    rating: (rating as { rating: number; played: number; won: number } | null) ?? { rating: 1200, played: 0, won: 0 },
+    /** One for each game they play, the most played first. `rating` is that first one. */
+    ratings,
+    rating: ratings[0] ?? NEW_RATING,
     challenges: casual
       .filter((m) => m.status !== 'cancelled' && m.status !== 'declined')
       .sort((a, b) => String(b.starts_at ?? '').localeCompare(String(a.starts_at ?? '')))
@@ -1108,20 +1177,13 @@ export async function myPool(svc: SupabaseClient, userId: string) {
           toConfirm: m.status === 'awaiting_confirmation' && m.reported_by !== userId,
         };
       }),
-    tournaments: ((comps ?? []) as { id: string; name: string; status: string; pool_settings: PoolSettings | null }[]).map((c) => ({
+    tournaments: comps.map((c) => ({
       id: c.id,
       name: c.name,
       status: c.status,
       startsAt: c.pool_settings?.startsAt ?? null,
+      wentBy: poolWentBy(c.status, c.pool_settings?.startsAt),
+      runs: c.organiser_id === userId,
     })),
   };
-}
-
-export async function poolLeaderboard(svc: SupabaseClient) {
-  const { data } = await svc.from('pool_ratings').select('user_id,rating,played,won').gte('played', 3).order('rating', { ascending: false }).limit(50);
-  const rows = (data ?? []) as { user_id: string; rating: number; played: number; won: number }[];
-  // Names through the public view, so a minor (in a junior event) shows only as first name and initial.
-  const { data: people } = rows.length ? await svc.from('public_profiles').select('id,name').in('id', rows.map((r) => r.user_id)) : { data: [] };
-  const name = new Map(((people ?? []) as { id: string; name: string | null }[]).map((p) => [p.id, p.name ?? 'Player']));
-  return { players: rows.map((r, i) => ({ rank: i + 1, userId: r.user_id, name: name.get(r.user_id) ?? 'Player', rating: r.rating, played: r.played, won: r.won })) };
 }

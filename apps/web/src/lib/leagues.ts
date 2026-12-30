@@ -1,4 +1,4 @@
-import type { CreateLeagueInput, LeagueRole, TableRow } from '@chabuka/shared';
+import type { CreateLeagueInput, LeagueRole, PointsRule, TableRow, TieRules } from '@chabuka/shared';
 import { API_BASE } from './api';
 import { supabase } from './supabase';
 import { myZone } from './place';
@@ -20,6 +20,8 @@ export interface LeagueGame {
   venue: string | null;
   resultKind: string;
   note: string | null;
+  /** A new date one captain has asked the other for. */
+  move: { side: 'home' | 'away'; startsAt: string } | null;
 }
 export interface Division {
   id: string;
@@ -27,6 +29,11 @@ export interface Division {
   rank: number;
   status: string;
   table: TableRow[];
+  points: PointsRule;
+  /** What the match score counts: frames, games, goals. */
+  unit: string;
+  /** The organiser shows each player's record. */
+  showPlayers: boolean;
   corrections: { id: string; teamId: string; points: number; reason: string }[];
   fixtures: LeagueGame[];
 }
@@ -46,8 +53,8 @@ export interface LeagueDesk {
   role: LeagueRole;
   timeZone?: string;
   seasonId: string | null;
-  divisions: { id: string; name: string | null; rank: number; status: string; games: number; played: number; totalsEntered: boolean }[];
-  needs: { toConfirm: DeskGame[]; late: DeskGame[]; undated: number; claims: { id: string; teamId: string; teamName: string; person: string; message: string | null; at: string }[] };
+  divisions: { id: string; name: string | null; rank: number; status: string; games: number; played: number; totalsEntered: boolean; ties: unknown; tieRules: TieRules; points: PointsRule; walkover: number }[];
+  needs: { toConfirm: DeskGame[]; late: DeskGame[]; moving: DeskGame[]; undated: number; claims: { id: string; teamId: string; teamName: string; person: string; message: string | null; at: string }[] };
   next: DeskGame[];
   teams: { teamId: string; name: string; competitionId: string; claimed: boolean; left: boolean; claimUrl: string | null }[];
   people: { userId: string; role: LeagueRole; name: string; you: boolean }[];
@@ -94,6 +101,14 @@ export const createLeague = (token: string, body: CreateLeagueInput) => call<{ l
 export const matchTeams = (token: string, sportId: string, names: string[]) => call<{ matches: TeamMatch[] }>('/api/leagues/match-teams', token, { sportId, names });
 /** Every other league write: /api/leagues/<name>. */
 export const leagueAction = <T = unknown>(token: string, name: string, body: unknown) => call<T>(`/api/leagues/${name}`, token, body);
+export interface CuescoreLeague {
+  id: number;
+  name: string;
+  /** Who runs it there. */
+  owner: string;
+  games: { home: string; away: string; homeScore: number | null; awayScore: number | null; startsAt: string | null; round: number | null }[];
+}
+export const readCuescore = (token: string, link: string) => leagueAction<CuescoreLeague>(token, 'cuescore', { link });
 export const claimTeam = (token: string, teamId: string, message?: string) => call('/api/teams/claim', token, { teamId, message: message || undefined });
 export const decideClaim = (token: string, requestId: string, approve: boolean) => call('/api/teams/claim/decide', token, { requestId, approve });
 
@@ -109,12 +124,15 @@ export const gameTime = (iso: string | null, zone?: string) =>
 export const whatsappShare = (text: string) => `https://wa.me/?text=${encodeURIComponent(text)}`;
 
 export interface Squad {
-  players: { id: string; name: string }[];
+  players: { id: string; name: string; userId: string | null }[];
   left: { id: string; name: string }[];
   choices: { id: string; name: string }[];
   claimed: boolean;
   canEdit: boolean;
   canTypeNames: boolean;
+  /** A typed name can be given to someone in the team, with every game played under it. */
+  canLink: boolean;
+  members: { id: string; name: string }[];
   youth: boolean;
   open: boolean;
   lockAt: string | null;
@@ -124,6 +142,8 @@ export interface Squad {
 export const fetchSquad = (token: string, competitionId: string, teamId: string) => call<Squad>(`/api/competitions/${competitionId}/squads/${teamId}`, token);
 export const registerSquad = (token: string, competitionId: string, teamId: string, playerIds: string[], names: string[]) => call('/api/squads/register', token, { competitionId, teamId, playerIds, names });
 export const releaseFromSquad = (token: string, squadId: string) => call('/api/squads/release', token, { squadId });
+
+export const linkSquadPlayer = (token: string, squadId: string, userId: string) => call('/api/squads/link', token, { squadId, userId });
 
 export const reverseClaim = (token: string, teamId: string) => call('/api/teams/claim/reverse', token, { teamId });
 export const mergeTeams = (token: string, keepTeamId: string, dropTeamId: string) => call('/api/teams/merge', token, { keepTeamId, dropTeamId });

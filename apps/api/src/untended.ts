@@ -1,11 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { GAME_LENGTH_MS, RESULT_WAIT_MS, hasSides, poolWinner } from '@chabuka/shared';
+import { GAME_LENGTH_MS, RESULT_WAIT_MS, hasSides, poolWentBy, poolWinner } from '@chabuka/shared';
 import { ActionError, expireBooking, expireChallenge, notifyUsers } from './actions.js';
 import { loadCompetitionV2, organisersOf } from './competitions.js';
 import { FROM_BOARD_NOTE, recordFixture } from './fixtures.js';
 import { closeWithoutResult, finishUnscored, loadGame, recordMatchResult } from './games.js';
 import type { GameBoard, GameRow, GameTable } from './games.js';
 import { commit, follows, settleWaiting } from './lifecycle.js';
+import { notes } from './notes.js';
 import { phaseOf } from './needsYou.js';
 import { recordFrames } from './pool.js';
 
@@ -148,6 +149,22 @@ export async function askForResults(svc: SupabaseClient, now: Date = new Date())
   return { asked };
 }
 
+/** Pool tournaments whose date went by without a draw: the organiser is asked, once for each date, to run, move or close it. */
+export async function askAboutPool(svc: SupabaseClient, now: Date = new Date()): Promise<{ asked: number }> {
+  const { data, error } = await svc.from('competitions').select('id,name,status,organiser_id,pool_settings').eq('kind', 'pool').eq('status', 'registration').lte('starts_on', now.toISOString().slice(0, 10)).limit(LIMIT);
+  if (error) throw new ActionError(500, 'Could not load the tournaments.');
+  type P = { id: string; name: string; status: string; organiser_id: string; pool_settings: { startsAt?: string } | null };
+  const due = ((data ?? []) as P[]).filter((c) => poolWentBy(c.status, c.pool_settings?.startsAt, now.getTime()));
+  const asked = await each(due, 'pool reminder', async (c) => {
+    const out = await commit(svc, {
+      event: { entity: 'competitions', entity_id: c.id, type: 'pool_went_by', key: `went-by:${c.id}:${c.pool_settings?.startsAt}`, data: notes(null, [{ to: [c.organiser_id], type: 'pool_went_by', payload: { competitionId: c.id, title: c.name } }]) as unknown as Record<string, unknown> },
+      writes: [],
+    });
+    return !out.duplicate;
+  });
+  return { asked };
+}
+
 follows('matches:needs_result', [
   {
     name: 'people',
@@ -181,6 +198,7 @@ export async function tendGames(svc: SupabaseClient, now: Date = new Date()) {
     closed: await part('closing', () => closeUntended(svc, now)),
     lapsed: await part('lapsing', () => expireOffers(svc, now)),
     asked: await part('asking', () => askForResults(svc, now)),
+    pool: await part('pool dates', () => askAboutPool(svc, now)),
     followUps: await part('follow-ups', () => settleWaiting(svc)),
   };
 }

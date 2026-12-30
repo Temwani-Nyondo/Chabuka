@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { leagueTable, roundName } from '@chabuka/shared';
+import { leagueTable, pointsRuleOf, roundName } from '@chabuka/shared';
 import { ActionError } from './actions.js';
 import { adjustmentsOf } from './competitions.js';
 import { fundraisingSummary } from './donations.js';
@@ -54,11 +54,12 @@ export async function getPublicEvent(svc: SupabaseClient, id: string) {
     status: String(f['status'] ?? 'scheduled'),
     startsAt: s(f['starts_at']),
     venue: s(f['venue_name']),
+    resultKind: s(f['result_kind']),
   }));
-  const points = { win: n(c['points_win']) ?? 3, draw: n(c['points_draw']) ?? 1, loss: n(c['points_loss']) ?? 0 };
+  const points = pointsRuleOf(c);
   const tiebreak = Array.isArray(c['tiebreak_order']) ? (c['tiebreak_order'] as string[]) : null;
   const forTable = (list: typeof scored) =>
-    list.map((f) => ({ home_team_id: f.homeTeamId ?? '', away_team_id: f.awayTeamId ?? '', home_score: f.homeScore, away_score: f.awayScore, status: f.status }));
+    list.map((f) => ({ home_team_id: f.homeTeamId ?? '', away_team_id: f.awayTeamId ?? '', home_score: f.homeScore, away_score: f.awayScore, status: f.status, result_kind: f.resultKind }));
   const adjustments = await adjustmentsOf(svc, id);
   const tables: { label: string | null; rows: ReturnType<typeof leagueTable> }[] = [];
   if (c['format'] === 'groups_knockout') {
@@ -189,6 +190,18 @@ export async function leaguePageHtml(svc: SupabaseClient, id: string, fetcher: t
   const l = data as Row | null;
   if (!l || l['visibility'] !== 'public') return html;
   return withEventMeta(html, { title: `${String(l['name'])} | Chabuka`, description: `Table, fixtures and results${s(l['area']) ? ` from ${String(l['area'])}` : ''}. Follow it on Chabuka.`, image: s(l['logo_url']), url: `${APP_URL()}/l/${id}` });
+}
+
+/** A shared pool tournament: its name, game, date and where, or who won. A private one shows nothing. */
+export async function poolPageHtml(svc: SupabaseClient, id: string, fetcher: typeof fetch = fetch): Promise<string> {
+  const html = await appIndexHtml(fetcher);
+  const { data } = await svc.from('competitions').select('*').eq('id', id).eq('kind', 'pool').maybeSingle();
+  const c = data as Row | null;
+  if (!c || c['visibility'] === 'private') return html;
+  const day = s(c['starts_on']) ? new Date(`${String(c['starts_on'])}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) : null;
+  const state = c['status'] === 'registration' ? 'Enter on Chabuka.' : c['status'] === 'finished' ? 'Draw, results and players.' : c['status'] === 'cancelled' ? 'Cancelled.' : 'Draw and live results.';
+  const lead = [day, s(c['location']) ?? s(c['area'])].filter(Boolean).join(' · ');
+  return withEventMeta(html, { title: `${String(c['name'])} | Chabuka`, description: [lead ? `${lead}.` : null, state].filter(Boolean).join(' '), image: s(c['banner_url']), url: `${APP_URL()}/p/${id}` });
 }
 
 // --- public organisation page (/o/:id) --------------------------------------------------------------------------------

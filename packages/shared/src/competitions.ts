@@ -202,6 +202,8 @@ export interface ScoredFixture {
   home_score?: number | null;
   away_score?: number | null;
   status: string;
+  /** Not simply played: bonus points are only for games that were. */
+  result_kind?: string | null;
 }
 
 export interface TableRow {
@@ -228,10 +230,52 @@ export interface TableAdjustment {
   points?: number;
 }
 
+/** Points on top of win, draw and loss. Nothing is set until the organiser sets it. */
+export const extraPointsSchema = z.object({
+  /** For each frame, goal or game in a side's score. */
+  perScore: z.number().int().min(0).max(5).default(0),
+  /** For winning without the other side scoring. */
+  cleanWin: z.number().int().min(0).max(10).default(0),
+  /** For losing by no more than `within`. */
+  closeLoss: z.object({ within: z.number().int().min(1).max(50), points: z.number().int().min(1).max(10) }).nullable().default(null),
+  /** Taken off a side that gives a walkover. */
+  forfeitPenalty: z.number().int().min(0).max(20).default(0),
+});
+export type ExtraPoints = z.infer<typeof extraPointsSchema>;
+export const setExtraPointsSchema = extraPointsSchema.extend({ competitionId: z.string().uuid(), win: z.number().int().min(0).max(10), draw: z.number().int().min(0).max(10), loss: z.number().int().min(0).max(10), everyDivision: z.boolean().default(false) });
+
 export interface PointsRule {
   win: number;
   draw: number;
   loss: number;
+  extra?: ExtraPoints | null;
+}
+
+/** A competition's points, from its row. */
+export function pointsRuleOf(c: { points_win?: number | null; points_draw?: number | null; points_loss?: number | null; points_extra?: unknown }): PointsRule {
+  const extra = c.points_extra ? extraPointsSchema.safeParse(c.points_extra) : null;
+  return { win: c.points_win ?? 3, draw: c.points_draw ?? 1, loss: c.points_loss ?? 0, extra: extra?.success ? extra.data : null };
+}
+
+/** What a side gets on top of win, draw or loss for one game. */
+export function extraPoints(x: ExtraPoints | null | undefined, mine: number, theirs: number, kind?: string | null): number {
+  if (!x) return 0;
+  let n = x.perScore * mine;
+  if (kind === 'walkover') return mine < theirs ? n - x.forfeitPenalty : n;
+  if (kind && kind !== 'played') return n;
+  if (mine > theirs && theirs === 0) n += x.cleanWin;
+  if (x.closeLoss && mine < theirs && theirs - mine <= x.closeLoss.within) n += x.closeLoss.points;
+  return n;
+}
+
+/** "Win 3, draw 1, loss 0. 1 for each frame, 1 for a clean win." */
+export function pointsLine(p: PointsRule, unit = 'frames'): string {
+  const x = p.extra;
+  const one = unit.replace(/s$/, '');
+  const more = x
+    ? [x.perScore ? `${x.perScore} for each ${one}` : '', x.cleanWin ? `${x.cleanWin} more for a win to nil` : '', x.closeLoss ? `${x.closeLoss.points} for losing by ${x.closeLoss.within} or less` : '', x.forfeitPenalty ? `${x.forfeitPenalty} off for a walkover` : ''].filter(Boolean)
+    : [];
+  return `Win ${p.win}, draw ${p.draw}, loss ${p.loss}.${more.length ? ` Also ${more.join(', ')}.` : ''}`;
 }
 
 const played = (f: ScoredFixture): f is ScoredFixture & { home_team_id: string; away_team_id: string; home_score: number; away_score: number } =>
@@ -261,6 +305,8 @@ export function leagueTable(
     h.goalsAgainst += f.away_score;
     a.goalsFor += f.away_score;
     a.goalsAgainst += f.home_score;
+    h.points += extraPoints(points.extra, f.home_score, f.away_score, f.result_kind);
+    a.points += extraPoints(points.extra, f.away_score, f.home_score, f.result_kind);
     if (f.home_score > f.away_score) {
       h.won += 1;
       a.lost += 1;

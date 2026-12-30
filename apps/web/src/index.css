@@ -2786,3 +2786,15 @@ button.sheet-item {
 .tvm-sting .tvx-word { width: 72vw; height: auto; }
 .tvm-sting .tvx-sting p { font-size: 8vw; }
 .tvm-sting .tvx-sting p.is-under { font-size: 4.5vw; }
+
+/* The score strip for a livestream: only the strip is painted, so the video shows through the rest. */
+html.see-through, html.see-through body, html.see-through #root { background: transparent !important; }
+.strip { position: fixed; left: 50%; bottom: 4vh; transform: translateX(-50%); width: min(92vw, 1500px); color: #fff; font-variant-numeric: tabular-nums; }
+.strip.is-top { bottom: auto; top: 4vh; }
+.strip-line { display: grid; grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr); align-items: stretch; gap: 2px; font-size: clamp(18px, 4.6vh, 52px); font-weight: 700; line-height: 1.2; }
+.strip-line > * { background: #141414; padding: 0.3em 0.6em; }
+.strip-line > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strip-line > span:first-child { text-align: right; border-radius: 8px 0 0 0; }
+.strip-line > span:last-child { border-radius: 0 8px 0 0; }
+.strip-line > b { min-width: 1.9em; text-align: center; background: #fff; color: #141414; }
+.strip > p { margin: 0; padding: 0.35em 0.9em; background: #2a2a2a; border-radius: 0 0 8px 8px; text-align: center; font-size: clamp(12px, 2.2vh, 24px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

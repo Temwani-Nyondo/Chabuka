@@ -129,6 +129,12 @@ class PgQuery implements PromiseLike<Answer> {
     this.conds.push(`t.${ident(c)} in (select (jsonb_populate_record(null::${ident(this.table)}, jsonb_build_object(${this.p(c)}::text, x))).${ident(c)} from jsonb_array_elements(${this.p(JSON.stringify(vals))}::jsonb) x)`);
     return this;
   }
+  contains(c: string, vals: unknown[]): this {
+    return this.cmp(c, '@>', vals);
+  }
+  overlaps(c: string, vals: unknown[]): this {
+    return this.cmp(c, '&&', vals);
+  }
   ilike(c: string, pattern: string): this {
     this.conds.push(`t.${ident(c)} ilike ${this.p(pattern)}`);
     return this;

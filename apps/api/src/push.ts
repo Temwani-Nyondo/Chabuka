@@ -19,6 +19,8 @@ const enabledSchema = z.object({ enabled: z.boolean() });
 /** The notification types worth a buzz on a phone. The rest stay in the bell list. */
 export const PUSH_TYPES = new Set([
   'match_called',
+  'lineup_in',
+  'move_asked',
   'next_opponent',
   'pool_result_to_confirm',
   'pool_result_disputed',

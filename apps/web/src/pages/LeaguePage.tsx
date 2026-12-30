@@ -6,7 +6,9 @@ import * as api from '../lib/leagues';
 import type { AllTimeRow, ClaimState, LeagueGame, LeagueView } from '../lib/leagues';
 import { runAction } from '../lib/api';
 import { fetchFollowState } from '../lib/social';
+import { pointsLine, standingsProfile } from '@chabuka/shared';
 import LeagueTable from '../components/league/LeagueTable';
+import PlayerTable from '../components/tie/PlayerTable';
 import Organise from '../components/league/Organise';
 import { sportLabel } from '../components/GameCard';
 import { fieldCls } from '../components/CompetitionForms';
@@ -142,10 +144,12 @@ export default function LeaguePage() {
           {span === 'season' ? (
             division && division.table.length ? (
               <>
-                <LeagueTable rows={division.table} name={name} onTeam={setTeam} />
+                <LeagueTable rows={division.table} name={name} sport={view.league.sport} unit={division.unit} onTeam={setTeam} />
+                {division.points.extra ? <p className="m-0 text-[13px] text-muted">{pointsLine(division.points, division.unit)}</p> : null}
                 {division.corrections.map((c) => (
                   <p key={c.id} className="m-0 text-[13px] text-muted">{name(c.teamId)}: {c.points > 0 ? '+' : ''}{c.points} points. {c.reason}</p>
                 ))}
+                {division.showPlayers ? <PlayerTable token={token} competitionId={division.id} unit={standingsProfile(view.league.sport).unit} /> : null}
               </>
             ) : (
               <EmptyState title="No teams yet" />
@@ -159,7 +163,7 @@ export default function LeaguePage() {
                   <ListRow key={s.id} title={s.label} trailing={<span className="text-[14px] text-muted">{s.champion ?? (s.status === 'open' ? 'Being played' : 'No champion')}</span>} />
                 ))}
               </Card>
-              <LeagueTable rows={allTime} name={(t) => allTime.find((r) => r.teamId === t)?.name ?? 'Team'} />
+              <LeagueTable rows={allTime} sport={view.league.sport} name={(t) => allTime.find((r) => r.teamId === t)?.name ?? 'Team'} />
             </>
           )}
         </>

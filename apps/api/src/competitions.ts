@@ -11,6 +11,7 @@ import {
   isDrawFormat,
   leagueRounds,
   leagueTable,
+  pointsRuleOf,
   nextSeriesDates,
   qualifiersToSeeds,
   seedEntries,
@@ -677,7 +678,7 @@ export async function groupSeeder(service: SupabaseClient, c: Competition): Prom
     const byGroup = new Map<string, string[]>();
     for (const label of [...new Set(entries.map((e) => e.group_label as string))].sort()) {
       const teams = entries.filter((e) => e.group_label === label).map((e) => e.team_id);
-      const table = leagueTable(teams, fixtures.filter((f) => f.group_label === label), { win: c.points_win, draw: c.points_draw, loss: c.points_loss }, c.tiebreak_order ?? null, adjustments);
+      const table = leagueTable(teams, fixtures.filter((f) => f.group_label === label), pointsRuleOf(c), c.tiebreak_order ?? null, adjustments);
       byGroup.set(label, table.map((r) => r.teamId));
     }
     return qualifiersToSeeds(byGroup, c.advance_per_group ?? 2);

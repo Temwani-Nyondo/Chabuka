@@ -1,4 +1,4 @@
-import { challengeSchema, sportListSchema, teamSchema } from '@chabuka/shared';
+import { challengeSchema, sportListSchema, teamSchema, madeOfGames } from '@chabuka/shared';
 import type { Challenge, Sport, Team, TeamRole } from '@chabuka/shared';
 import { supabase } from './supabase';
 
@@ -69,6 +69,8 @@ export interface TeamFixture {
   awayScore: number | null;
   status: string;
   isHome: boolean | null;
+  /** A match made of individual games: its line-up is handed in on the match page. */
+  games?: boolean;
   /** The game behind an accepted challenge: availability and lineups hang off it. */
   matchId: string | null;
 }
@@ -148,6 +150,7 @@ export async function fetchTeamDetail(teamId: string, userId: string): Promise<T
     entryCompIds.add(e.competition_id);
   }
   const compNames = new Map<string, string>();
+  const compGames = new Set<string>();
   let fixtureRows: {
     id: string;
     competition_id: string;
@@ -161,7 +164,7 @@ export async function fetchTeamDetail(teamId: string, userId: string): Promise<T
   if (entryCompIds.size > 0) {
     const ids_ = [...entryCompIds];
     const [{ data: compRows }, { data: fixRows }] = await Promise.all([
-      supabase.from('competitions').select('id,name').in('id', ids_),
+      supabase.from('competitions').select('id,name,ties').in('id', ids_),
       supabase
         .from('fixtures')
         .select('id,competition_id,home_team_id,away_team_id,starts_at,home_score,away_score,status')
@@ -170,7 +173,10 @@ export async function fetchTeamDetail(teamId: string, userId: string): Promise<T
         .order('starts_at', { ascending: false })
         .limit(30),
     ]);
-    for (const c of (compRows ?? []) as { id: string; name: string }[]) compNames.set(c.id, c.name);
+    for (const c of (compRows ?? []) as { id: string; name: string; ties: unknown }[]) {
+      compNames.set(c.id, c.name);
+      if (madeOfGames(c)) compGames.add(c.id);
+    }
     fixtureRows = (fixRows ?? []) as typeof fixtureRows;
   }
 
@@ -224,6 +230,7 @@ export async function fetchTeamDetail(teamId: string, userId: string): Promise<T
         startsAt: f.starts_at,
         competition: compNames.get(f.competition_id) ?? null,
         competitionId: f.competition_id,
+        games: compGames.has(f.competition_id),
         opponentId,
         opponentName: teamNames.get(opponentId) ?? 'Unknown',
         homeScore: f.home_score,

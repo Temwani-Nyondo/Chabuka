@@ -1,6 +1,7 @@
 // The scenes the venue TV cuts between. Each is read from across a room: big names, big numbers, one idea.
 import type { CSSProperties, ReactNode } from 'react';
 import type { TvMatch, TvView } from '../../lib/tv';
+import { startNote } from '../../lib/draw';
 import { Bib, kitColour } from '../ui/index';
 import { recordOf, roundsOf, winnerName } from './story';
 
@@ -47,7 +48,7 @@ export function NowScene({ v, courts }: { v: TvView; courts: TvView['courts'] })
                     {scored ? <b><Score n={score} /></b> : null}
                   </div>
                 ))}
-                {m.raceTo ? <p className="tvx-meta">First to {m.raceTo}</p> : null}
+                {m.raceTo ? <p className="tvx-meta">First to {m.raceTo}{startNote(m) ? ` · ${startNote(m)}` : ''}</p> : null}
               </>
             ) : (
               <p className="tvx-free">Free</p>
@@ -212,7 +213,7 @@ export function Results({ v }: { v: TvView }) {
             {m.a ? <Crest v={v} name={m.a} size={52} /> : null}
           </span>
           <b>
-            {m.scoreA ?? ''} - {m.scoreB ?? ''}
+            {m.given === 'walkover' ? 'w/o' : `${m.scoreA ?? ''} - ${m.scoreB ?? ''}`}
           </b>
           <span className={m.winner === 'b' ? 'is-won' : ''}>
             {m.b ? <Crest v={v} name={m.b} size={52} /> : null}
@@ -308,5 +309,6 @@ export function resultLine(m: TvMatch): string {
   const w = winnerName(m);
   if (!w) return `${nameOf(m.a)} ${m.scoreA ?? ''} - ${m.scoreB ?? ''} ${nameOf(m.b)}`;
   const [mine, theirs, other] = m.winner === 'a' ? [m.scoreA, m.scoreB, m.b] : [m.scoreB, m.scoreA, m.a];
+  if (m.given === 'walkover') return `walkover against ${nameOf(other)}`;
   return `beat ${nameOf(other)} ${mine ?? ''}-${theirs ?? ''}${mine === theirs ? ' on penalties' : ''}`;
 }

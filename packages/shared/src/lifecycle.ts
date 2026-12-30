@@ -22,7 +22,8 @@ export const LIFECYCLES = {
   fixture_games: {
     scheduled: ['live', 'finished', 'cancelled'],
     live: ['scheduled', 'finished', 'cancelled'],
-    finished: ['scheduled', 'cancelled'],
+    // Back to live when the frame that finished it is taken back.
+    finished: ['scheduled', 'live', 'cancelled'],
     cancelled: ['scheduled'],
   },
   pool_matches: {

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ActionError } from './actions.js';
+import { startsIn } from './poolStarts.js';
 import { isMinorProfile } from './guardians.js';
 
 // The match centre: one match, told as a story. Who is playing, how each side got here, how they have been playing and
@@ -33,6 +34,10 @@ export interface MatchCentre {
   scoreB: number | null;
   winner: 'a' | 'b' | null;
   raceTo: number | null;
+  /** Pool: frames each side began on, and a match given rather than played. */
+  startA?: number;
+  startB?: number;
+  given?: 'walkover' | 'retired' | null;
   headToHead: { a: number; b: number; draws: number } | null;
   /** The live scoreboard for this match, if one has been opened. */
   shareCode: string | null;
@@ -175,6 +180,9 @@ interface PoolRow {
   court_id: string | null;
   winner_side: 'a' | 'b' | null;
   started_at: string | null;
+  result_kind?: string | null;
+  start_a?: number | null;
+  start_b?: number | null;
 }
 
 async function poolCentre(svc: SupabaseClient, id: string): Promise<MatchCentre> {
@@ -184,8 +192,8 @@ async function poolCentre(svc: SupabaseClient, id: string): Promise<MatchCentre>
   const { data: c } = await svc.from('competitions').select('name,sport_id,stream_url').eq('id', m.competition_id).maybeSingle();
   const comp = c as { name: string; sport_id: string; stream_url?: string | null } | null;
   if (!comp) throw new ActionError(404, 'Match not found.');
-  const { data: entries } = await svc.from('pool_entries').select('id,player_name,partner_name,seed').eq('competition_id', m.competition_id);
-  const byId = new Map(((entries ?? []) as { id: string; player_name: string; partner_name: string | null; seed: number | null }[]).map((e) => [e.id, e]));
+  const { data: entries } = await svc.from('pool_entries').select('id,player_name,partner_name,seed,head_start').eq('competition_id', m.competition_id);
+  const byId = new Map(((entries ?? []) as { id: string; player_name: string; partner_name: string | null; seed: number | null; head_start?: number }[]).map((e) => [e.id, e]));
   const label = (e?: { player_name: string; partner_name: string | null }) => (e ? (e.partner_name ? `${e.player_name} & ${e.partner_name}` : e.player_name) : 'To be decided');
   const { data: all } = await svc.from('pool_matches').select('*').eq('competition_id', m.competition_id).eq('status', 'finished');
   const done = ((all ?? []) as PoolRow[]).sort((x, y) => (x.match_no ?? 0) - (y.match_no ?? 0));
@@ -197,7 +205,7 @@ async function poolCentre(svc: SupabaseClient, id: string): Promise<MatchCentre>
       const opp = byId.get((isA ? x.entry_b : x.entry_a) ?? '');
       const my = isA ? x.frames_a : x.frames_b;
       const their = isA ? x.frames_b : x.frames_a;
-      return { opponent: label(opp), score: `${my}-${their}`, won: my > their };
+      return { opponent: label(opp), score: x.result_kind === 'walkover' ? 'w/o' : `${my}-${their}`, won: x.winner_side === (isA ? 'a' : 'b') };
     });
     return {
       name: label(e),
@@ -208,6 +216,7 @@ async function poolCentre(svc: SupabaseClient, id: string): Promise<MatchCentre>
       path,
     };
   };
+  const starts = startsIn(m, (e) => byId.get(e)?.head_start ?? 0);
   const finished = m.status === 'finished';
   return {
     kind: 'pool',
@@ -226,6 +235,9 @@ async function poolCentre(svc: SupabaseClient, id: string): Promise<MatchCentre>
     scoreB: finished || m.frames_a + m.frames_b > 0 ? m.frames_b : null,
     winner: finished ? m.winner_side : null,
     raceTo: m.race_to,
+    startA: starts.a,
+    startB: starts.b,
+    given: m.result_kind === 'walkover' || m.result_kind === 'retired' ? m.result_kind : null,
     headToHead: null,
     shareCode: await shareCodeOf(svc, 'pool_match_id', m.id),
     streamUrl: await courtStream(svc, m.court_id, comp.stream_url ?? null),

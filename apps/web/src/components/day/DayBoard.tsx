@@ -118,6 +118,7 @@ export default function DayBoard({ token, competitionId, onChanged }: { token: s
               onTakeOff={(m) => void send(m, null)}
               onNewCode={() => void run(() => api.updateCourt(token, { courtId: c.id, newCode: true }))}
               onToggleCode={() => void run(() => api.updateCourt(token, { courtId: c.id, codeActive: !c.codeActive }))}
+              stripUrl={`${window.location.origin}/tv/${competitionId}/strip?table=${c.id}`}
               onSaveStream={(url) => void run(() => api.updateCourt(token, { courtId: c.id, streamUrl: url }))}
               onRemoveAsk={() => setConfirmRemove(c.id)}
               onRemove={() => void run(() => api.removeCourt(token, c.id)).then(() => setConfirmRemove(null))}
@@ -187,6 +188,7 @@ function CourtCard({
   onTakeOff,
   onNewCode,
   onToggleCode,
+  stripUrl,
   onSaveStream,
   onRemoveAsk,
   onRemove,
@@ -205,6 +207,7 @@ function CourtCard({
   onTakeOff: (m: DayMatch) => void;
   onNewCode: () => void;
   onToggleCode: () => void;
+  stripUrl: string;
   onSaveStream: (url: string) => void;
   onRemoveAsk: () => void;
   onRemove: () => void;
@@ -212,6 +215,7 @@ function CourtCard({
 }) {
   const m = court.current;
   const [streamText, setStreamText] = useState<string | null>(null);
+  const [strip, setStrip] = useState(false);
   const score = m && m.scoreA != null && m.scoreB != null ? `${m.scoreA}-${m.scoreB}` : null;
   return (
     <Card className={cx('flex flex-col gap-2.5 p-3.5', m && 'border-ink/50')}>
@@ -279,6 +283,9 @@ function CourtCard({
           </button>
         )}
       </div>
+      <button type="button" className="self-start text-left text-[12px] font-semibold text-muted underline" onClick={() => void navigator.clipboard?.writeText(stripUrl).then(() => setStrip(true))}>
+        {strip ? 'Copied. In OBS, add it as a Browser source, 1920 by 1080' : 'Copy the score strip for your livestream (OBS)'}
+      </button>
       {streamText === null ? (
         <button type="button" className="self-start text-[12px] font-semibold text-muted underline" onClick={() => setStreamText(court.streamUrl ?? '')}>
           {court.streamUrl ? 'Change this table\'s stream link' : 'Add a stream link for this table'}

@@ -6,6 +6,7 @@ import * as billing from './billing.js';
 import * as guardians from './guardians.js';
 import * as orgs from './orgs.js';
 import * as pool from './pool.js';
+import * as poolRankings from './poolRankings.js';
 import { refusePast } from './pastDates.js';
 import * as seasons from './seasons.js';
 import * as donations from './donations.js';
@@ -140,7 +141,7 @@ export const DOMAINS: Record<string, Domain> = {
     description: 'Pool, snooker and billiards: the person\'s rating and challenges, rankings, tournaments, frame results.',
     actions: {
       me: { read: true, fields: '{}', run: (c) => pool.myPool(c.svc, c.userId) },
-      rankings: { read: true, fields: '{}', run: (c) => pool.poolLeaderboard(c.svc) },
+      rankings: { read: true, fields: '{game? 8-ball|9-ball|10-ball|blackball|snooker|billiards, town?}', run: (c, f) => poolRankings.poolLeaderboard(c.svc, c.userId, { ...(typeof f['game'] === 'string' ? { game: f['game'] } : {}), ...(typeof f['town'] === 'string' ? { town: f['town'] } : {}) }) },
       view: { read: true, fields: '{competitionId}', run: (c, f) => pool.poolView(c.svc, c.userId, str(f, 'competitionId')) },
       create_tournament: {
         fields: '{name, area, location?, settings: {game 8-ball|9-ball|10-ball|blackball|snooker|billiards, play singles|doubles, format knockout|double_elimination|second_chance|round_robin|groups_knockout, raceTo, startsAt ISO with offset, entryFee?, prizes?, fieldLimit?, adultsOnly?}}',

@@ -32,6 +32,9 @@ import * as circleTools from './circles.js';
 import * as invites from './invites.js';
 import * as prompts from './prompts.js';
 import * as pool from './pool.js';
+import * as leagueImport from './leagueImport.js';
+import * as poolNight from './poolNight.js';
+import * as poolRankings from './poolRankings.js';
 import * as seasons from './seasons.js';
 import * as activities from './activities.js';
 import * as schoolLife from './schoolLife.js';
@@ -818,6 +821,41 @@ app.get('/api/public/leagues/:id/all-time', async (req, res) => {
     sendError(res, err, 'league history');
   }
 });
+app.get('/api/public/pool-ranking/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await poolRankings.rankingView(createServiceClient(), await viewerId(req), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'pool ranking');
+  }
+});
+app.get('/api/public/pool/:id', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-cache');
+    res.json(await pool.poolView(createServiceClient(), await viewerId(req), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'pool tournament');
+  }
+});
+app.get('/p/:id', async (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '');
+    const html = await publicEvents.poolPageHtml(createServiceClient(), /^[0-9a-f-]{36}$/i.test(id) ? id : '00000000-0000-0000-0000-000000000000');
+    res.set('Cache-Control', 'public, max-age=60');
+    res.type('html').send(html);
+  } catch (err) {
+    console.error('pool page failed:', err);
+    res.redirect(302, '/');
+  }
+});
+app.get('/api/public/competitions/:id/players', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-cache');
+    res.json(await ties.tiePlayers(createServiceClient(), await viewerId(req), uuidOr404(String(req.params['id'] ?? ''))));
+  } catch (err) {
+    sendError(res, err, 'player table');
+  }
+});
 app.get('/l/:id', async (req, res) => {
   try {
     const id = String(req.params['id'] ?? '');
@@ -1130,6 +1168,16 @@ app.post('/api/court/tie-game', async (req, res) => {
     sendError(res, err, 'court tie game');
   }
 });
+
+for (const [path, run] of [['frame', courtScoring.courtTieFrame], ['undo', courtScoring.courtTieUndo], ['decider', courtScoring.courtTieDecider]] as const) {
+  app.post(`/api/court/tie-${path}`, async (req, res) => {
+    try {
+      res.json(await run(createServiceClient(), courtToken(req), req.body ?? {}));
+    } catch (err) {
+      sendError(res, err, `court tie ${path}`);
+    }
+  });
+}
 
 app.get('/api/public/activities/:id', async (req, res) => {
   try {
@@ -1895,6 +1943,14 @@ const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: stri
   ['/api/ties/template', ties.setTieTemplate],
   ['/api/ties/lineup', ties.setTieLineup],
   ['/api/ties/record', ties.recordTieGame],
+  ['/api/ties/submit-lineup', ties.submitLineup],
+  ['/api/ties/substitute', ties.substitute],
+  ['/api/ties/sheet', ties.recordTieSheet],
+  ['/api/ties/frame', ties.recordTieFrame],
+  ['/api/ties/undo', ties.undoTie],
+  ['/api/ties/decider', ties.addDecider],
+  ['/api/fixtures/ask-move', ties.proposeMove],
+  ['/api/fixtures/answer-move', ties.answerMove],
   ['/api/leagues/create', leagues.createLeague],
   ['/api/leagues/update', leagues.updateLeague],
   ['/api/leagues/match-teams', leagues.matchTeams],
@@ -1902,11 +1958,14 @@ const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: stri
   ['/api/leagues/leave', leagues.leaveLeague],
   ['/api/leagues/fill-fixtures', leagues.fillFixtures],
   ['/api/leagues/add-games', leagues.addGames],
+  ['/api/leagues/bring-season', leagueImport.bringSeason],
+  ['/api/leagues/cuescore', (_svc, _u, body) => leagueImport.readCuescore(body)],
   ['/api/leagues/opening-table', leagues.openingTable],
   ['/api/leagues/adjust-points', leagues.adjustPoints],
   ['/api/leagues/remove-adjustment', leagues.removeAdjustment],
   ['/api/leagues/award-result', leagues.awardResult],
   ['/api/leagues/squad-rules', leagues.setSquadRules],
+  ['/api/leagues/points', leagues.setPoints],
   ['/api/leagues/next-season', leagues.startNextSeason],
   ['/api/leagues/close-season', leagues.closeSeason],
   ['/api/leagues/invite', leagues.inviteLeagueAdmin],
@@ -1920,6 +1979,7 @@ const courtPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: stri
   ['/api/fees/pay-link', (svc, u, body) => import('./fees.js').then((f) => f.feePayLink(svc, u, body))],
   ['/api/squads/register', teamClaims.registerPlayers],
   ['/api/squads/release', teamClaims.releasePlayer],
+  ['/api/squads/link', teamClaims.linkSquadPlayer],
   ['/api/follows/alerts', social.setFollowAlerts],
 ];
 for (const [path, run] of courtPosts) {
@@ -1938,8 +1998,20 @@ for (const [path, run] of courtPosts) {
 // --- Pool and billiards (pool.ts): tournaments, casual challenges, ratings ----------------------------------------
 socialGet('/api/pool/me', 'my pool', (u) => pool.myPool(createServiceClient(), u));
 socialGet('/api/pool/opponents', 'pool opponents', (u) => pool.poolOpponents(createServiceClient(), u));
-socialGet('/api/pool/rankings', 'pool rankings', () => pool.poolLeaderboard(createServiceClient()));
+socialGet('/api/pool/rankings', 'pool rankings', (u, _p, q) => {
+  const one = (k: string) => (typeof q[k] === 'string' && q[k] ? { [k]: q[k].slice(0, 80) } : {});
+  return poolRankings.poolLeaderboard(createServiceClient(), u, { ...one('game'), ...one('country'), ...one('town'), ...(q['club'] ? { club: uuidOr404(q['club']) } : {}) });
+});
+socialGet('/api/pool/my-rankings', 'pool rankings', (u) => poolRankings.myRankings(createServiceClient(), u));
+socialGet('/api/pool/players/:id', 'pool record', (u, p) => poolRankings.playerPool(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/pool/clubs/:id', 'club players', (u, p) => poolRankings.clubPool(createServiceClient(), u, uuidOr404(p['id'])));
 socialGet('/api/pool/events/:id', 'pool tournament', (u, p) => pool.poolView(createServiceClient(), u, uuidOr404(p['id'])));
+socialGet('/api/pool/events/:id/late', 'late places', (u, p) => poolNight.lateView(createServiceClient(), u, uuidOr404(p['id'])));
+/** A new date has to be ahead of us. */
+const ahead = (run: (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>) => (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => {
+  refusePast((body as { startsAt?: unknown } | null)?.startsAt, 'it');
+  return run(svc, u, body);
+};
 const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: string, body: unknown) => Promise<unknown>][] = [
   ['/api/pool/events', (svc, u, body) => {
     refusePast((body as { settings?: { startsAt?: unknown } } | null)?.settings?.startsAt, 'a pool tournament');
@@ -1954,6 +2026,18 @@ const poolPosts: [string, (svc: ReturnType<typeof createServiceClient>, u: strin
   ['/api/pool/events/draw-preview', pool.previewPoolDraw],
   ['/api/pool/events/seeds', pool.setPoolSeeds],
   ['/api/pool/events/start-knockout', pool.startPoolKnockout],
+  ['/api/pool/events/players', poolNight.addPlayers],
+  ['/api/pool/events/starts', poolNight.setStarts],
+  ['/api/pool/events/late-player', poolNight.addLate],
+  ['/api/pool/events/move', ahead(poolNight.movePool)],
+  ['/api/pool/events/again', ahead(poolNight.runAgain)],
+  ['/api/pool/rankings/save', poolRankings.saveRanking],
+  ['/api/pool/rankings/remove', poolRankings.removeRanking],
+  ['/api/pool/entries/cash', poolNight.markCash],
+  ['/api/pool/entries/mine', poolNight.askForName],
+  ['/api/pool/entries/mine/answer', poolNight.answerName],
+  ['/api/pool/matches/award', pool.awardMatch],
+  ['/api/pool/matches/move', poolNight.moveMatch],
   ['/api/pool/matches/report', pool.reportFrames],
   ['/api/pool/matches/confirm', pool.confirmFrames],
   ['/api/pool/matches/withdraw', pool.withdrawFrames],

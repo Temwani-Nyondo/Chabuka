@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { enterCourtCall, fetchCourtView, ScoreboardApiError } from '../lib/scoreboard';
 import type { CourtView } from '../lib/scoreboard';
 import ScoreboardControlPage from './ScoreboardControlPage';
-import CourtTie from '../components/CourtTie';
+import CourtTie from '../components/tie/CourtTie';
 
 // Scoring at a court with a code, no account. The organiser gives each court table or pitch a short code (or a QR that
 // opens /c/<code>). The code becomes a token kept on this device. The screen follows whatever match is on the court.
@@ -162,7 +162,7 @@ export default function CourtPage() {
       {view.tie && view.match ? (
         <>
           <p className="muted">{view.match.matchNo != null ? `Match ${view.match.matchNo} · ` : ''}{view.match.roundLabel ?? ''}</p>
-          <CourtTie token={session.token} tie={view.tie} onChanged={() => void refresh()} />
+          <CourtTie token={session.token} tie={view.tie} onChanged={refresh} />
         </>
       ) : null}
       <div className={view.tie ? 'hidden' : 'card court-wait'}>

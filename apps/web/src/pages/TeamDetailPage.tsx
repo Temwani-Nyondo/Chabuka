@@ -54,6 +54,7 @@ import { Bib,
   kitColour,
 } from '../components/ui';
 import type { Result } from '../components/ui';
+import { ClubPlayers } from '../components/pool/PlayerPool';
 import FeeCard from '../components/FeeCard';
 import TeamPitches from '../components/school/TeamPitches';
 
@@ -356,7 +357,7 @@ export default function TeamDetailPage() {
                   {nextSubject && myRole ? <AvailabilityCard type={nextSubject.type} id={nextSubject.id} /> : null}
                   {nextSubject && isLeader ? (
                     <div className="flex flex-wrap gap-2">
-                      <ButtonLink to={`/lineup/${nextSubject.type}/${nextSubject.id}?side=${next.isHome === false ? 'away' : 'home'}`} variant="primary" size="sm" icon={<ShirtIcon size={15} />}>
+                      <ButtonLink to={next.games ? `/match/fixture/${next.id}` : `/lineup/${nextSubject.type}/${nextSubject.id}?side=${next.isHome === false ? 'away' : 'home'}`} variant="primary" size="sm" icon={<ShirtIcon size={15} />}>
                         Pick the lineup
                       </ButtonLink>
                       {nextSubject.type === 'match' ? (
@@ -403,7 +404,7 @@ export default function TeamDetailPage() {
               </div>
               {record.p ? (
                 <p className="m-0 text-[13px] text-muted">
-                  Goals {record.gf} for, {record.ga} against ({record.gf - record.ga >= 0 ? '+' : ''}
+                  For {record.gf}, against {record.ga} ({record.gf - record.ga >= 0 ? '+' : ''}
                   {record.gf - record.ga})
                 </p>
               ) : null}
@@ -422,6 +423,8 @@ export default function TeamDetailPage() {
                 </p>
               </Section>
             ) : null}
+
+            {token ? <ClubPlayers token={token} teamId={team.id} /> : null}
 
             {isLeader ? (
               <Section title="Find a game">
@@ -453,7 +456,7 @@ export default function TeamDetailPage() {
                           <div className="flex flex-wrap gap-2">
                             {subj.type === 'match' ? <ButtonLink to={`/games/${subj.id}`} size="sm">Match centre</ButtonLink> : null}
                             {isLeader ? (
-                              <ButtonLink to={`/lineup/${subj.type}/${subj.id}?side=${f.isHome === false ? 'away' : 'home'}`} size="sm" icon={<ShirtIcon size={15} />}>
+                              <ButtonLink to={f.games ? `/match/fixture/${f.id}` : `/lineup/${subj.type}/${subj.id}?side=${f.isHome === false ? 'away' : 'home'}`} size="sm" icon={<ShirtIcon size={15} />}>
                                 Lineup
                               </ButtonLink>
                             ) : null}

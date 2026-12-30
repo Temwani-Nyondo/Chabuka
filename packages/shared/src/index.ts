@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { moveRequestSchema } from './ties.js';
 
 // Fixed value sets (brief section 6). Defined once here, reused by the web
 // app, API, helper, and MCP server.
@@ -648,6 +649,9 @@ export const competitionSchema = z.object({
   second_chance_until: z.number().int().nullable().optional(),
   tiebreak_order: z.array(z.string()).nullable().optional(),
   ties: z.unknown().nullable().optional(),
+  // How a match made of games is won (ties.ts), and points beyond win, draw and loss (competitions.ts).
+  tie_rules: z.unknown().nullable().optional(),
+  points_extra: z.unknown().nullable().optional(),
 });
 export type Competition = z.infer<typeof competitionSchema>;
 
@@ -696,6 +700,8 @@ export const fixtureSchema = z.object({
   // How the result came about, when it wasn't simply played.
   result_kind: z.enum(['played', 'walkover', 'abandoned', 'awarded']).catch('played').optional(),
   result_note: z.string().nullable().optional(),
+  // A new date one captain has asked the other for.
+  move_request: moveRequestSchema.nullable().catch(null).optional(),
 });
 export type Fixture = z.infer<typeof fixtureSchema>;
 
@@ -1666,6 +1672,7 @@ export * from './errorScrub.js';
 export * from './records.js';
 export * from './golf.js';
 export * from './pool.js';
+export * from './poolRankings.js';
 export * from './display.js';
 export * from './courts.js';
 export * from './draw.js';

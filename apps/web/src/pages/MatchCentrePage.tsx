@@ -8,7 +8,7 @@ import type { FramesState } from '@chabuka/shared';
 import { Card, ResultPill, PageSkeleton } from '../components/ui';
 import { Lineups, ScoreFace, Timeline } from '../components/scoreboard/ScoreFace';
 import StreamEmbed from '../components/StreamEmbed';
-import TiePanel from '../components/TiePanel';
+import TiePanel from '../components/tie/TiePanel';
 import { useAuth } from '../auth/AuthContext';
 import { VersusHeader } from '../components/match/VersusHeader';
 import { fetchMatchCentre } from '../lib/matchCentre';
@@ -105,6 +105,7 @@ export default function MatchCentrePage() {
         court={m.court}
         raceTo={m.raceTo}
       />
+      {m.startA || m.startB ? <p className="m-0 text-center text-[14px] text-muted">{m.startA ? `${m.a.name} starts on ${m.startA}` : `${m.b.name} starts on ${m.startB}`}</p> : null}
 
       {m.streamUrl && !finished ? <StreamEmbed url={m.streamUrl} /> : null}
 
@@ -113,13 +114,13 @@ export default function MatchCentrePage() {
           <p className="text-[12px] font-bold uppercase tracking-wide text-muted">{m.roundLabel === 'Final' ? 'Champions' : 'Winner'}</p>
           <p className="mt-1 text-[22px] font-black">{winnerSide === 'a' ? m.a.name : m.b.name}</p>
           <p className="muted">
-            {scoreA}-{scoreB}
+            {m.given === 'walkover' ? 'Walkover' : `${scoreA}-${scoreB}${m.given === 'retired' ? ', other player retired' : ''}`}
             {m.roundLabel && m.roundLabel !== 'Final' ? ` · through from ${m.roundLabel}` : ''}
           </p>
         </Card>
       ) : null}
 
-      {m.kind === 'fixture' && session?.access_token ? <TiePanel token={session.access_token} fixtureId={m.id} /> : null}
+      {m.kind === 'fixture' && session?.access_token ? <TiePanel token={session.access_token} fixtureId={m.id} onChanged={() => void fetchMatchCentre(kind, id).then(setM).catch(() => undefined)} /> : null}
 
       {framesState ? <FramesGrid state={framesState} a={m.a.name} b={m.b.name} /> : null}
       {bundle && state && state.kind !== 'frames' ? (

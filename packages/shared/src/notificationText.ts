@@ -546,6 +546,16 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: `Yearly fee paid: ${text(p.title)}`, body: p.until ? `Paid until ${text(p.until)}.` : '', href: p.teamId ? `/teams/${text(p.teamId)}` : null };
     case 'league_listed_team':
       return { title: `${text(p.teamName)} is in ${text(p.name)}`, body: 'The organiser added your team. See its fixtures and table.', href: `/competitions/${text(p.competitionId)}` };
+    case 'lineup_in':
+      return p.both === true
+        ? { title: `${text(p.name)}: both line-ups are in`, body: 'See who plays who.', href: `/match/fixture/${text(p.fixtureId)}` }
+        : { title: `${text(p.team)} handed in their line-up`, body: `${text(p.name)}. Hand in yours.`, href: `/match/fixture/${text(p.fixtureId)}` };
+    case 'move_asked':
+      return { title: `${text(p.home)} v ${text(p.away)}: can it move?`, body: `The other captain asks for ${when(p.startsAt)}.`, href: `/match/fixture/${text(p.fixtureId)}` };
+    case 'move_declined':
+      return { title: `${text(p.home)} v ${text(p.away)} stays where it is`, body: `The other captain said no to ${when(p.startsAt)}.`, href: `/match/fixture/${text(p.fixtureId)}` };
+    case 'move_agreed':
+      return { title: `${text(p.home)} v ${text(p.away)} has a new date`, body: `Both captains agreed ${when(p.startsAt)}. ${text(p.name)}.`, href: `/match/fixture/${text(p.fixtureId)}` };
     case 'points_adjusted':
       return { title: `${text(p.teamName)}: ${Number(p.points) > 0 ? '+' : ''}${text(p.points)} points`, body: `${text(p.name)}. ${text(p.reason)}`, href: `/competitions/${text(p.competitionId)}` };
     case 'team_left_league':
@@ -582,6 +592,16 @@ function describeOwn(n: Note): { title: string; body: string; href: string | nul
       return { title: 'Pool entry refunded', body: `${text(p.player)}, ${text(p.title)}`, href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
     case 'pool_entry_cancelled':
       return { title: 'Pool entry cancelled', body: `${text(p.player)}, ${text(p.title)}. The organiser cancelled it.`, href: text(p.competitionId) ? `/pool/${text(p.competitionId)}` : '/pool' };
+    case 'pool_name_claim':
+      return { title: `Is ${text(p.who)} the ${text(p.player)} you added?`, body: text(p.title), href: `/pool/${text(p.competitionId)}` };
+    case 'pool_late_opponent':
+      return { title: `You now play ${text(p.player)} first`, body: `They came late to ${text(p.title)}.`, href: `/pool/${text(p.competitionId)}` };
+    case 'pool_moved':
+      return { title: `${text(p.title)} has a new date`, body: text(p.startsAt) ? when(text(p.startsAt)) : '', href: `/pool/${text(p.competitionId)}` };
+    case 'pool_again':
+      return { title: `${text(p.title)} is on again`, body: `${text(p.startsAt) ? `${when(text(p.startsAt))}. ` : ''}Tap to enter.`, href: `/pool/${text(p.competitionId)}` };
+    case 'pool_went_by':
+      return { title: `The date of ${text(p.title)} has passed`, body: 'Run it, move it or close it.', href: `/pool/${text(p.competitionId)}` };
     case 'next_opponent':
       return {
         title: 'Your next match is set',

@@ -5,6 +5,7 @@ import {
   fixtureSchema,
   isDrawFormat,
   leagueTable,
+  pointsRuleOf,
   sportListSchema,
   teamSchema,
 } from '@chabuka/shared';
@@ -115,7 +116,7 @@ export async function fetchCompetitionView(id: string, userId: string): Promise<
   const sport = parseAll<Sport>(sportRes.data, { safeParse: (r) => sportListSchema.element.safeParse(r) })[0] ?? null;
 
   const approved = entries.filter((e) => e.status === 'approved');
-  const points = { win: competition.points_win, draw: competition.points_draw, loss: competition.points_loss };
+  const points = pointsRuleOf(competition);
   const tables: CompetitionView['tables'] = [];
   if (competition.format === 'groups_knockout') {
     const labels = [...new Set(approved.map((e) => e.group_label).filter((x): x is string => !!x))].sort();

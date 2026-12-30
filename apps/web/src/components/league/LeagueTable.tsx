@@ -1,7 +1,9 @@
+import { standingsProfile } from '@chabuka/shared';
 import type { TableRow } from '@chabuka/shared';
 import { Card } from '../ui';
 
-export default function LeagueTable({ rows, name, onTeam }: { rows: TableRow[]; name: (teamId: string) => string; onTeam?: (teamId: string) => void }) {
+export default function LeagueTable({ rows, name, sport, unit, onTeam }: { rows: TableRow[]; sport?: string | null; unit?: string; name: (teamId: string) => string; onTeam?: (teamId: string) => void }) {
+  const diff = unit === 'games' ? 'Games' : sport ? standingsProfile(sport).heads.diff : 'GD';
   return (
     <Card className="overflow-x-auto p-0">
       <table className="w-full border-collapse text-[14px]">
@@ -9,7 +11,7 @@ export default function LeagueTable({ rows, name, onTeam }: { rows: TableRow[]; 
           <tr className="text-left text-[12px] text-muted">
             <th className="px-3 py-2">#</th>
             <th className="py-2">Team</th>
-            {['P', 'W', 'D', 'L', 'GD', 'Pts'].map((h) => (
+            {['P', 'W', 'D', 'L', diff, 'Pts'].map((h) => (
               <th key={h} className="px-1.5 py-2 text-right last:pr-3">{h}</th>
             ))}
           </tr>

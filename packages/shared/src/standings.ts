@@ -24,7 +24,7 @@ export const STANDINGS_PROFILES: Record<StandingsProfile['id'], StandingsProfile
   basketball: { id: 'basketball', columns: ['played', 'won', 'lost', 'for', 'against', 'diff', 'points'], heads: { for: 'PF', against: 'PA', diff: '+/-' }, unit: 'points', defaultOrder: BASE_ORDER },
   netball: { id: 'netball', columns: ['played', 'won', 'drawn', 'lost', 'for', 'against', 'diff', 'points'], heads: { for: 'GF', against: 'GA', diff: '+/-' }, unit: 'goals', defaultOrder: BASE_ORDER },
   racket: { id: 'racket', columns: ['played', 'won', 'lost', 'for', 'against', 'diff', 'points'], heads: { for: 'SF', against: 'SA', diff: 'Sets' }, unit: 'sets', defaultOrder: BASE_ORDER },
-  pool: { id: 'pool', columns: ['played', 'won', 'lost', 'for', 'against', 'diff', 'points'], heads: { for: 'FF', against: 'FA', diff: 'Frames' }, unit: 'frames', defaultOrder: BASE_ORDER },
+  pool: { id: 'pool', columns: ['played', 'won', 'drawn', 'lost', 'for', 'against', 'diff', 'points'], heads: { for: 'FF', against: 'FA', diff: 'Frames' }, unit: 'frames', defaultOrder: BASE_ORDER },
   general: { id: 'general', columns: ['played', 'won', 'drawn', 'lost', 'diff', 'points'], heads: { for: 'For', against: 'Against', diff: 'Diff' }, unit: 'points', defaultOrder: BASE_ORDER },
 };
 

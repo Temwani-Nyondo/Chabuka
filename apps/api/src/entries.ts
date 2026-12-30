@@ -17,6 +17,8 @@ export interface PaidEntryRow {
   status: string;
   paid_ref: string | null;
   ticket_ids: string[] | null;
+  /** Pool: the organiser noted they paid in cash. */
+  cash_paid_at?: string | null;
 }
 
 /** Many people enter in the same minute when a race opens, so an entry goes round more often than other changes. */
@@ -74,7 +76,7 @@ export async function entryPaid<E extends PaidEntryRow>(
       { to: [entry.user_id], type: 'entry_payment_late', payload: { competitionId: event.id, title: event.name, why } },
     ];
     // They have already paid for this place: keep the first payment, and ask the organiser to return the second.
-    if (entry.paid_ref && entry.status === 'confirmed') {
+    if ((entry.paid_ref || entry.cash_paid_at) && entry.status === 'confirmed') {
       await save('paid_twice', {}, refund('twice'));
       return { handled: true };
     }

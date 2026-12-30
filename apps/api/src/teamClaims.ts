@@ -4,6 +4,7 @@ import {
   decideClaimSchema,
   decideMergeSchema,
   isYouthLabel,
+  madeOfGames,
   mergeTeamsSchema,
   registerPlayersSchema,
   releasePlayerSchema,
@@ -13,7 +14,9 @@ import { z } from 'zod';
 import { ActionError, notifyUsers } from './actions.js';
 import { entriesOf, isEventAdmin, leadersOf, loadCompetitionV2, organisersOf } from './competitions.js';
 import { isMinor } from './guardians.js';
-import { change, commit, follows, versionOf } from './lifecycle.js';
+import { applyChange, change, commit, follows, versionOf } from './lifecycle.js';
+import { rateSquadPlaces } from './poolRatings.js';
+import type { Write } from './lifecycle.js';
 import { notes } from './notes.js';
 import type { Told } from './notes.js';
 import { ruleProblems, type CompetitionRules } from './seasons.js';
@@ -145,7 +148,9 @@ export async function linkSquadName(svc: SupabaseClient, teamId: string, userId:
   if (!mine) return;
   for (const comp of new Set(typed.map((t) => t.competition_id))) {
     const hits = typed.filter((t) => t.competition_id === comp && clean(t.player_name) === mine);
-    if (hits.length === 1) await svc.from('competition_squads').update({ user_id: userId }).eq('id', hits[0]!.id);
+    if (hits.length !== 1) continue;
+    await svc.from('competition_squads').update({ user_id: userId }).eq('id', hits[0]!.id);
+    await rateSquadPlaces(svc, [hits[0]!.id]);
   }
 }
 
@@ -347,7 +352,7 @@ export async function getSquad(svc: SupabaseClient, userId: string, competitionI
   const youth = await isYouthTeam(svc, c, teamId);
   const canEdit = (captain && open) || (organiser && !claimed);
   let choices: { id: string; name: string }[] = [];
-  if (canEdit && claimed) {
+  if (claimed && (canEdit || captain || organiser)) {
     const { data: mem } = await svc.from('team_members').select('user_id').eq('team_id', teamId);
     const ids = ((mem ?? []) as { user_id: string }[]).map((m) => m.user_id).filter((id) => !rows.some((r) => r.user_id === id && !r.released_at));
     const { data: ps } = ids.length ? await svc.from('profiles').select('id,name').in('id', ids) : { data: [] };
@@ -357,10 +362,14 @@ export async function getSquad(svc: SupabaseClient, userId: string, competitionI
   return {
     players: rows.filter((r) => !r.released_at).map(view).sort((a, b) => a.name.localeCompare(b.name)),
     left: rows.filter((r) => r.released_at).map(view),
-    choices,
+    choices: canEdit ? choices : [],
     claimed,
     canEdit,
-    canTypeNames: organiser && !claimed && !youth,
+    // Matches made of games name their players, so a captain can add someone who isn't on Chabuka yet.
+    canTypeNames: !youth && ((organiser && !claimed) || (canEdit && madeOfGames(c))),
+    // Typed names that belong to someone now in the team can be given to them, games and all.
+    canLink: claimed ? captain || organiser : false,
+    members: claimed && (captain || organiser) ? choices : [],
     youth,
     open,
     lockAt: rules?.squadLockAt ?? null,
@@ -385,32 +394,91 @@ export async function registerPlayers(svc: SupabaseClient, userId: string, raw: 
   if (captain) await requireActiveTeam(svc, input.teamId, 'change its squad', deps);
   if (captain && !squadsOpen(rules, now)) throw new ActionError(409, 'Squads are locked for this league. Ask the organiser about the next transfer window.');
   if (input.names.length) {
-    if (claimed) throw new ActionError(409, 'Invite players to the team instead of typing their names.');
+    if (claimed && !madeOfGames(c)) throw new ActionError(409, 'Invite players to the team instead of typing their names.');
     if (await isYouthTeam(svc, c, input.teamId)) throw new ActionError(409, 'Player names can’t be typed in for under-18 teams.');
   }
-  const { data } = await svc.from('competition_squads').select('*').eq('competition_id', c.id).eq('team_id', input.teamId).is('released_at', null);
+  return addToSquad(svc, c, input.teamId, input.playerIds, input.names, userId, now);
+}
+
+/** Players named in a match who were not registered yet. The captain's own squad rules apply; the organiser can add anyone in the team. */
+export async function registerMembers(svc: SupabaseClient, competitionId: string, teamId: string, userIds: string[], by: string, opts: { organiser: boolean; now?: Date }) {
+  const now = opts.now ?? new Date();
+  const c = await loadCompetitionV2(svc, competitionId);
+  if (!opts.organiser && !squadsOpen((c.rules ?? {}) as CompetitionRules, now)) throw new ActionError(409, 'Squads are locked, so only registered players can play. Ask the organiser.');
+  return addToSquad(svc, c, teamId, userIds, [], by, now);
+}
+
+async function addToSquad(svc: SupabaseClient, c: Awaited<ReturnType<typeof loadCompetitionV2>>, teamId: string, wantedIds: string[], wantedNames: string[], userId: string, now: Date) {
+  const rules = (c.rules ?? {}) as CompetitionRules;
+  const { data } = await svc.from('competition_squads').select('*').eq('competition_id', c.id).eq('team_id', teamId).is('released_at', null);
   const current = (data ?? []) as SquadRow[];
-  const playerIds = [...new Set(input.playerIds)].filter((id) => !current.some((r) => r.user_id === id));
-  const names = [...new Map(input.names.map((n) => [n.toLowerCase(), n])).values()].filter((n) => !current.some((r) => r.player_name.toLowerCase() === n.toLowerCase()));
+  const playerIds = [...new Set(wantedIds)].filter((id) => !current.some((r) => r.user_id === id));
+  const names = [...new Map(wantedNames.map((n) => [n.toLowerCase(), n])).values()].filter((n) => !current.some((r) => r.player_name.toLowerCase() === n.toLowerCase()));
   if (!playerIds.length && !names.length) return { added: 0 };
   if (rules.maxSquad && current.length + playerIds.length + names.length > rules.maxSquad) throw new ActionError(409, `Squads can have at most ${rules.maxSquad} players. ${current.length} are registered.`);
   const rows: Record<string, unknown>[] = names.map((n) => ({ player_name: n, user_id: null }));
   if (playerIds.length) {
-    const { data: mem } = await svc.from('team_members').select('user_id').eq('team_id', input.teamId).in('user_id', playerIds);
+    const { data: mem } = await svc.from('team_members').select('user_id').eq('team_id', teamId).in('user_id', playerIds);
     if (((mem ?? []) as unknown[]).length !== playerIds.length) throw new ActionError(409, 'Only players in your team can be registered.');
     // Ages, categories and "one team per player" are this competition's own rules; the squad size is checked above.
     const { data: place } = await svc.from('competitions').select('season_id,zone_id').eq('id', c.id).maybeSingle();
     const { season_id = null, zone_id = null } = (place ?? {}) as { season_id?: string | null; zone_id?: string | null };
-    const problems = await ruleProblems(svc, { id: c.id, season_id, zone_id, league_id: c.league_id ?? null, rules: { ...rules, minSquad: undefined, maxSquad: undefined } }, input.teamId, playerIds, { now });
+    const problems = await ruleProblems(svc, { id: c.id, season_id, zone_id, league_id: c.league_id ?? null, rules: { ...rules, minSquad: undefined, maxSquad: undefined } }, teamId, playerIds, { now });
     if (problems.length) throw new ActionError(409, problems.slice(0, 6).join(' '));
     const { data: ps } = await svc.from('profiles').select('id,name').in('id', playerIds);
     const fullName = (n: string | null | undefined) => ((n ?? '').trim().length >= 2 ? (n as string).trim().slice(0, 80) : 'Player');
     const named = new Map(((ps ?? []) as { id: string; name: string | null }[]).map((p) => [p.id, p.name]));
     rows.push(...playerIds.map((id) => ({ player_name: fullName(named.get(id)), user_id: id })));
   }
-  const { error } = await svc.from('competition_squads').insert(rows.map((r) => ({ ...r, competition_id: c.id, team_id: input.teamId, registered_by: userId, registered_at: now.toISOString(), released_at: null })));
+  const { error } = await svc.from('competition_squads').insert(rows.map((r) => ({ ...r, competition_id: c.id, team_id: teamId, registered_by: userId, registered_at: now.toISOString(), released_at: null })));
   if (error) throw new ActionError(500, 'Could not register the players. Try again.');
   return { added: rows.length };
+}
+
+/**
+ * "This name is them": a typed name becomes a member's own place, with every game played under it. The captain says so, or
+ * the organiser. Someone already registered under their account keeps that place, and the games move to it.
+ */
+export async function linkSquadPlayer(svc: SupabaseClient, userId: string, raw: unknown, deps: Deps = {}) {
+  const input = z.object({ squadId: uuid, userId: uuid }).parse(raw);
+  const now = deps.now ?? new Date();
+  const { data } = await svc.from('competition_squads').select('*').eq('id', input.squadId).maybeSingle();
+  const row = data as SquadRow | null;
+  if (!row) throw new ActionError(404, 'That name is not in the squad.');
+  if (row.user_id) throw new ActionError(409, 'That name already belongs to someone.');
+  const { c, captain, organiser } = await squadAccess(svc, row.competition_id, row.team_id, userId);
+  if (!captain && !organiser) throw new ActionError(403, 'Only the captain or the organiser can do that.');
+  const { data: member } = await svc.from('team_members').select('user_id').eq('team_id', row.team_id).eq('user_id', input.userId).maybeSingle();
+  if (!member) throw new ActionError(409, 'They have to join the team first.');
+  const { data: place } = await svc.from('competitions').select('season_id,zone_id').eq('id', c.id).maybeSingle();
+  const { season_id = null, zone_id = null } = (place ?? {}) as { season_id?: string | null; zone_id?: string | null };
+  const rules = { ...((c.rules ?? {}) as CompetitionRules), minSquad: undefined, maxSquad: undefined };
+  const problems = await ruleProblems(svc, { id: c.id, season_id, zone_id, league_id: c.league_id ?? null, rules }, row.team_id, [input.userId], { now });
+  if (problems.length) throw new ActionError(409, problems.slice(0, 6).join(' '));
+  const { data: mine } = await svc.from('competition_squads').select('*').eq('competition_id', row.competition_id).eq('team_id', row.team_id).eq('user_id', input.userId).is('released_at', null).maybeSingle();
+  const theirs = mine as SquadRow | null;
+  if (!theirs) {
+    const { error } = await svc.from('competition_squads').update({ user_id: input.userId }).eq('id', row.id);
+    if (error) throw new ActionError(500, 'Could not save. Try again.');
+    await rateSquadPlaces(svc, [row.id]);
+    return { state: 'linked' as const };
+  }
+  await change(async () => {
+    const [{ data: h }, { data: a }] = await Promise.all([
+      svc.from('fixture_games').select('id,version,home_squad').contains('home_squad', [row.id]),
+      svc.from('fixture_games').select('id,version,away_squad').contains('away_squad', [row.id]),
+    ]);
+    type G = { id: string; version: number; home_squad?: string[]; away_squad?: string[] };
+    const swap = (ids: string[]) => [...new Set(ids.map((x) => (x === row.id ? theirs.id : x)))];
+    const games = [...((h ?? []) as G[]).map((g) => ({ g, set: { home_squad: swap(g.home_squad ?? []) } })), ...((a ?? []) as G[]).map((g) => ({ g, set: { away_squad: swap(g.away_squad ?? []) } }))];
+    await applyChange(svc, {
+      checks: games.map(({ g }) => ({ table: 'fixture_games', id: g.id, version: g.version })),
+      writes: games.map(({ g, set }): Write => ({ op: 'update', table: 'fixture_games', where: { id: g.id }, set, expect: 1 })),
+    });
+  });
+  await svc.from('competition_squads').update({ released_at: now.toISOString() }).eq('id', row.id);
+  await rateSquadPlaces(svc, [theirs.id]);
+  return { state: 'joined' as const };
 }
 
 /** The player leaves the squad; the dates stay on record. */

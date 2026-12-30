@@ -20,6 +20,8 @@ export interface DrawBox {
   matchNo: number | null;
   bracket: 'main' | 'losers' | 'final' | 'third';
   round: number;
+  /** Place in its round, top to bottom (a match added late sits where it belongs). */
+  slot?: number;
   label: string;
   a: DrawSideView | null;
   b: DrawSideView | null;
@@ -93,6 +95,10 @@ export function boxesFromFixtures(
   });
 }
 
+export const givenNote = (kind: string | null | undefined): string | null => (kind === 'walkover' ? 'Walkover' : kind === 'retired' ? 'Other player retired' : null);
+/** "Mutale starts on 2", when one side has a start. */
+export const startNote = (m: { a: string | null; b: string | null; startA?: number; startB?: number }): string | null => (m.startA ? `${m.a} starts on ${m.startA}` : m.startB ? `${m.b} starts on ${m.startB}` : null);
+
 export function boxesFromPool(matches: PoolMatchView[], entries: { id: string; name: string; seed: number | null }[]): DrawBox[] {
   const ko = matches.filter((m) => m.stage === 'knockout');
   const byId = new Map(entries.map((e) => [e.id, e]));
@@ -106,6 +112,7 @@ export function boxesFromPool(matches: PoolMatchView[], entries: { id: string; n
       matchNo: no,
       bracket: (m.bracket ?? 'main') as DrawBox['bracket'],
       round: m.round,
+      slot: m.slot,
       label: m.roundName,
       a: side(m.entryA, m.a),
       b: side(m.entryB, m.b),
@@ -121,6 +128,7 @@ export function boxesFromPool(matches: PoolMatchView[], entries: { id: string; n
       court: m.court ?? m.table ?? null,
       startsAt: m.startsAt ?? null,
       mine: m.mine,
+      note: givenNote(m.kind) ?? startNote(m),
     };
   });
 }
@@ -142,7 +150,7 @@ export interface DrawColumn {
  * losers' rounds on the left (latest furthest out), round 1 in the middle, winners' rounds and the finals to the right.
  */
 export function drawColumns(boxes: DrawBox[]): DrawColumn[] {
-  const sort = (list: DrawBox[]) => [...list].sort((x, y) => (x.matchNo ?? 0) - (y.matchNo ?? 0));
+  const sort = (list: DrawBox[]) => [...list].sort((x, y) => (x.slot != null && y.slot != null && x.slot !== y.slot && x.bracket === y.bracket ? x.slot - y.slot : (x.matchNo ?? 0) - (y.matchNo ?? 0)));
   const byRound = (list: DrawBox[]) => {
     const map = new Map<number, DrawBox[]>();
     for (const b of list) map.set(b.round, [...(map.get(b.round) ?? []), b]);

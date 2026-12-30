@@ -191,8 +191,9 @@ export interface CourtView {
   tie?: TieView | null;
   note: string | null;
 }
-export const courtTieGameCall = (token: string, body: { gameNo: number; homeScore: number; awayScore: number }) =>
-  call<{ state: string }>('/api/court/tie-game', 'POST', COURT_PREFIX + token, body);
+/** Scoring a team match at its court: a whole game, one frame, taking the last one back, or a deciding game. */
+export const courtTieCall = (token: string, what: 'game' | 'frame' | 'undo' | 'decider', body: object = {}) =>
+  call<{ state: string; note?: string }>(`/api/court/tie-${what}`, 'POST', COURT_PREFIX + token, body);
 export const enterCourtCall = (code: string, deviceId: string) =>
   call<{ token: string; expiresAt: string; court: CourtInfo }>('/api/court/enter', 'POST', undefined, { code, deviceId });
 export const fetchCourtView = (token: string) => call<CourtView>('/api/court/view', 'GET', COURT_PREFIX + token);

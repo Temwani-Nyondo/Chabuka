@@ -1,7 +1,9 @@
 import { adjustmentsOf } from './competitions.js';
 import { maskedEntryNames } from './roster.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { leagueTable, poolStandings } from '@chabuka/shared';
+import { leagueTable, pointsRuleOf, poolStandings } from '@chabuka/shared';
+import { startsIn } from './poolStarts.js';
+import { runningTies } from './ties.js';
 import { ActionError } from './actions.js';
 import { activityBoard, golfBoard, raceBoard } from './tvEvents.js';
 import { broadcastOf, sponsorsOf } from './broadcast.js';
@@ -30,6 +32,10 @@ export interface TvMatch {
   /** knockout, league or group: the TV draws the knockout matches as a bracket. */
   stage: string | null;
   winner: 'a' | 'b' | null;
+  /** Frames each side began on (a handicap), and a match that was given rather than played. */
+  startA?: number;
+  startB?: number;
+  given?: 'walkover' | 'retired' | null;
   /** The match number the winner plays next, and which half of a double draw this match is in. */
   winnerTo: number | null;
   bracket: string | null;
@@ -58,9 +64,9 @@ export interface TvView {
 }
 
 export async function tvView(svc: SupabaseClient, competitionId: string, opts: { allowPrivate?: boolean } = {}): Promise<TvView> {
-  const { data: c } = await svc.from('competitions').select('id,name,kind,sport_id,status,stream_url,broadcast,visibility,points_win,points_draw,points_loss,tiebreak_order').eq('id', competitionId).maybeSingle();
+  const { data: c } = await svc.from('competitions').select('id,name,kind,sport_id,status,stream_url,broadcast,visibility,points_win,points_draw,points_loss,points_extra,ties,tie_rules,tiebreak_order').eq('id', competitionId).maybeSingle();
   const onAir = async () => ({ broadcast: broadcastOf((c as { broadcast?: unknown } | null)?.broadcast), sponsors: await sponsorsOf(svc, competitionId) });
-  const comp = c as { id: string; name: string; kind: string; sport_id: string; status: string; stream_url?: string | null; visibility?: string; points_win?: number; points_draw?: number; points_loss?: number; tiebreak_order?: string[] | null } | null;
+  const comp = c as { id: string; name: string; kind: string; sport_id: string; status: string; stream_url?: string | null; visibility?: string; points_win?: number; points_draw?: number; points_loss?: number; points_extra?: unknown; ties?: unknown; tie_rules?: unknown; tiebreak_order?: string[] | null } | null;
   const empty = { streamUrl: null, courts: [], queue: [], results: [], matches: [], standings: [], crests: {} };
   // Not a competition at all: it may be a school's activity day, which only shows when the school made it public.
   if (!comp) {
@@ -85,14 +91,16 @@ export async function tvView(svc: SupabaseClient, competitionId: string, opts: {
   const names = new Map<string, string>();
   let standings: TvView['standings'] = [];
   const crests: TvView['crests'] = {};
-  let rows: { id: string; a: string | null; b: string | null; scoreA: number | null; scoreB: number | null; status: string; matchNo: number | null; roundLabel: string | null; courtId: string | null; startedAt: string | null; raceTo: number | null; stage: string | null; winner: 'a' | 'b' | null; winnerTo: number | null; bracket: string | null }[];
+  let rows: { id: string; a: string | null; b: string | null; scoreA: number | null; scoreB: number | null; status: string; matchNo: number | null; roundLabel: string | null; courtId: string | null; startedAt: string | null; raceTo: number | null; stage: string | null; winner: 'a' | 'b' | null; winnerTo: number | null; bracket: string | null; startA?: number; startB?: number; given?: 'walkover' | 'retired' | null }[];
   if (pool) {
     const [{ data: ms }, { data: es }] = await Promise.all([
       svc.from('pool_matches').select('*').eq('competition_id', competitionId),
-      svc.from('pool_entries').select('id,user_id,player_name,partner_name').eq('competition_id', competitionId),
+      svc.from('pool_entries').select('id,user_id,player_name,partner_name,head_start').eq('competition_id', competitionId),
     ]);
     const shown = await maskedEntryNames(svc, (es ?? []) as { id: string; user_id: string | null; player_name: string; partner_name: string | null }[], 'player_name', null);
     for (const e of shown) names.set(e.id, e.partner_name ? `${e.player_name} & ${e.partner_name}` : e.player_name);
+    const starts = new Map(((es ?? []) as { id: string; head_start?: number }[]).map((e) => [e.id, e.head_start ?? 0]));
+    const startIn = (m: Record<string, unknown>) => startsIn(m as unknown as Parameters<typeof startsIn>[0], (e) => starts.get(e) ?? 0);
     const league = ((ms ?? []) as Record<string, unknown>[]).filter((m) => m['stage'] === 'league' || m['stage'] === 'group');
     if (league.length > 0) {
       const ids = [...new Set(league.flatMap((m) => [m['entry_a'], m['entry_b']]).filter((x): x is string => !!x))];
@@ -105,6 +113,7 @@ export async function tvView(svc: SupabaseClient, competitionId: string, opts: {
       status: String(m['status']), matchNo: (m['match_no'] as number | null) ?? null, roundLabel: (m['round_label'] as string | null) ?? null,
       courtId: (m['court_id'] as string | null) ?? null, startedAt: (m['started_at'] as string | null) ?? null, raceTo: Number(m['race_to']) || null, stage: (m['stage'] as string | null) ?? null,
       winner: (m['winner_side'] as 'a' | 'b' | null) ?? null, winnerTo: (m['winner_to'] as { matchNo?: number } | null)?.matchNo ?? null, bracket: (m['bracket'] as string | null) ?? null,
+      startA: startIn(m).a, startB: startIn(m).b, given: m['result_kind'] === 'walkover' || m['result_kind'] === 'retired' ? m['result_kind'] : null,
     }));
   } else {
     const { data: fs } = await svc.from('fixtures').select('*').eq('competition_id', competitionId);
@@ -119,7 +128,7 @@ export async function tvView(svc: SupabaseClient, competitionId: string, opts: {
     const leagueFx = ((fs ?? []) as Record<string, unknown>[]).filter((f) => f['stage'] === 'league');
     if (leagueFx.length > 0) {
       const teamIds = [...new Set(leagueFx.flatMap((f) => [f['home_team_id'], f['away_team_id']]).filter((x): x is string => !!x))];
-      standings = leagueTable(teamIds, leagueFx.map((f) => ({ home_team_id: (f['home_team_id'] as string | null) ?? null, away_team_id: (f['away_team_id'] as string | null) ?? null, home_score: f['home_score'] as number | null, away_score: f['away_score'] as number | null, status: String(f['status']) })), { win: comp.points_win ?? 3, draw: comp.points_draw ?? 1, loss: comp.points_loss ?? 0 }, comp.tiebreak_order ?? null, await adjustmentsOf(svc, competitionId))
+      standings = leagueTable(teamIds, leagueFx.map((f) => ({ home_team_id: (f['home_team_id'] as string | null) ?? null, away_team_id: (f['away_team_id'] as string | null) ?? null, home_score: f['home_score'] as number | null, away_score: f['away_score'] as number | null, status: String(f['status']), result_kind: f['result_kind'] as string | null })), pointsRuleOf(comp), comp.tiebreak_order ?? null, await adjustmentsOf(svc, competitionId))
         .map((r) => ({ name: names.get(r.teamId) ?? 'Team', played: r.played, won: r.won, drawn: r.drawn, lost: r.lost, diff: r.goalDifference, points: r.points }));
     }
     rows = ((fs ?? []) as Record<string, unknown>[]).map((f) => ({
@@ -135,12 +144,18 @@ export async function tvView(svc: SupabaseClient, competitionId: string, opts: {
     }));
   }
   // Live scores and share codes from running scoreboards.
-  const boards = new Map<string, { code: string; home: number; away: number; status: string }>();
+  const boards = new Map<string, { code: string | null; home: number; away: number; status: string }>();
   if (rows.length) {
     const { data: bs } = await svc.from(pool ? 'scoreboards' : 'scoreboards').select('share_code,home_score,away_score,status,fixture_id,pool_match_id').in(pool ? 'pool_match_id' : 'fixture_id', rows.map((r) => r.id));
     for (const b of (bs ?? []) as { share_code: string; home_score: number; away_score: number; status: string; fixture_id: string | null; pool_match_id: string | null }[]) {
       const key = pool ? b.pool_match_id : b.fixture_id;
       if (key) boards.set(key, { code: b.share_code, home: b.home_score, away: b.away_score, status: b.status });
+    }
+  }
+  // A team match made of games has no scoreboard of its own: its running score is its games.
+  if (!pool && comp.ties) {
+    for (const [fixtureId, s] of await runningTies(svc, rows.filter((r) => r.status === 'scheduled' && r.startedAt).map((r) => r.id), comp.tie_rules)) {
+      if (!boards.has(fixtureId)) boards.set(fixtureId, { code: null, home: s.home, away: s.away, status: 'live' });
     }
   }
   const matches: TvMatch[] = rows
@@ -153,6 +168,7 @@ export async function tvView(svc: SupabaseClient, competitionId: string, opts: {
         id: r.id, kind: pool ? 'pool' : 'fixture', matchNo: r.matchNo, roundLabel: r.roundLabel, a: r.a, b: r.b,
         scoreA: running ? board!.home : r.scoreA, scoreB: running ? board!.away : r.scoreB, status: r.status, courtId: r.courtId,
         live: running || (!finished && !!r.startedAt), finished, raceTo: r.raceTo, shareCode: board?.code ?? null, stage: r.stage, winner: finished ? r.winner : null, winnerTo: r.winnerTo, bracket: r.bracket,
+        ...(r.startA || r.startB ? { startA: r.startA ?? 0, startB: r.startB ?? 0 } : {}), ...(r.given ? { given: r.given } : {}),
       };
     });
   const open = (m: TvMatch) => !m.finished && m.status !== 'cancelled' && m.status !== 'declined';

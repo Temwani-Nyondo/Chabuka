@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
-import { hasSides, RESULT_WAIT_MS, gamePhase } from '@chabuka/shared';
+import { hasSides, RESULT_WAIT_MS, gamePhase, poolWentBy } from '@chabuka/shared';
 import type { NeedsItem, NoteNow } from '@chabuka/shared';
 import { leadersOf } from './competitions.js';
 import type { GameBoard } from './games.js';
@@ -166,6 +166,8 @@ async function organising(svc: SupabaseClient, userId: string, now: number): Pro
       out.push({ kind: 'dispute', id: `dispute-${c.id}`, target: about(c.id, disputed), title: `${plural(disputed.length, 'disputed result')} in ${name}`, sub: 'The captains disagree. Your decision is final.', to: `/competitions/${c.id}?tab=${disputed.length === 1 ? `fixtures&result=${disputed[0]}` : 'manage'}`, cta: 'Settle' });
     const tables = pool.filter((m) => m['competition_id'] === c.id).map((m) => m.id);
     if (tables.length) out.push({ kind: 'dispute', id: `dispute-pool-${c.id}`, target: about(c.id, tables), title: `${plural(tables.length, 'disputed match', 'disputed matches')} in ${name}`, sub: 'The players disagree. Your decision is final.', to: `/pool/${c.id}`, cta: 'Settle' });
+    if (c['kind'] === 'pool' && poolWentBy(String(c['status']), (c['pool_settings'] as { startsAt?: string } | null)?.startsAt, now))
+      out.push({ kind: 'result', id: `went-by-${c.id}`, target: about(c.id, [c.id]), title: `The date of ${name} has passed`, sub: 'Run it, move it or close it.', to: `/pool/${c.id}`, cta: 'Open' });
     if (c['status'] !== 'live') continue;
     const missing: string[] = [];
     const unheard: string[] = [];

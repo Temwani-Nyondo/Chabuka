@@ -10,6 +10,7 @@ import type { PlayerView } from '../lib/social';
 import { sportLabel } from '../components/GameCard';
 import { RecordCard } from '../components/Records';
 import { Avatar, Badge, Button, ButtonLink, Card, Crest, ErrorNote, ListRow, Section, Sheet, Skeleton, StatTile } from '../components/ui';
+import PlayerPool from '../components/pool/PlayerPool';
 import { PoolChallengeButton } from './PoolPages';
 import { fieldCls } from '../components/CompetitionForms';
 
@@ -129,6 +130,7 @@ export default function PlayerPage() {
                 </Card>
               </Section>
             ) : null}
+            {token ? <PlayerPool token={token} playerId={p.id} myId={session?.user.id ?? null} /> : null}
             {p.races?.length ? (
               <Section title="Races">
                 {pbs.size ? (

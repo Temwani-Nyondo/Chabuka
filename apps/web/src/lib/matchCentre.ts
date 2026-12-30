@@ -26,6 +26,9 @@ export interface MatchCentre {
   scoreB: number | null;
   winner: 'a' | 'b' | null;
   raceTo: number | null;
+  startA?: number;
+  startB?: number;
+  given?: 'walkover' | 'retired' | null;
   headToHead: { a: number; b: number; draws: number } | null;
   shareCode: string | null;
   streamUrl: string | null;

@@ -39,7 +39,9 @@ describe('team ties', () => {
     await expect(ties.setTieLineup(w.svc, CAP_H, { fixtureId: FX, gameNo: 1, side: 'home', players: [P1, P2] })).rejects.toThrow(/singles/);
     await expect(ties.setTieLineup(w.svc, CAP_H, { fixtureId: FX, gameNo: 1, side: 'home', players: [P2] })).rejects.toThrow(/on that team/);
     await ties.setTieLineup(w.svc, CAP_H, { fixtureId: FX, gameNo: 1, side: 'home', players: [P1] });
-    expect((await ties.tieView(w.svc, ORG, FX))?.games[0]?.home).toEqual([{ id: P1, name: 'Chanda' }]);
+    // Picking someone in the team registers them, and the game points at that place in the squad.
+    const place = [...w.t['competition_squads']!.values()].find((r) => r['user_id'] === P1)!;
+    expect((await ties.tieView(w.svc, ORG, FX))?.games[0]?.home).toEqual([{ id: place['id'], name: 'Chanda' }]);
 
     await expect(ties.recordTieGame(w.svc, STRANGER, { fixtureId: FX, gameNo: 1, homeScore: 2, awayScore: 0 })).rejects.toThrow(/captain/);
     await expect(ties.recordTieGame(w.svc, CAP_H, { fixtureId: FX, gameNo: 1, homeScore: 1, awayScore: 1 })).rejects.toThrow(/race to 2/);

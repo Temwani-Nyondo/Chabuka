@@ -108,6 +108,10 @@ async function requalify(svc: SupabaseClient, c: Competition, all: (Fixture & { 
   };
 }
 
+/** Is this match so far off that nothing about it can be scored yet? */
+export const tooEarly = (startsAt: string | null | undefined, now = Date.now()): boolean => !!startsAt && new Date(startsAt).getTime() - now > BOARD_EARLY_MS;
+export const TOO_EARLY = 'This game is not until later. Change its date first if it was played early.';
+
 /** The one way a tournament or league match gets a result. */
 export async function recordFixture(svc: SupabaseClient, actor: string | null, fixtureId: string, r: FixtureResult) {
   const kind = r.kind ?? 'played';
@@ -119,9 +123,7 @@ export async function recordFixture(svc: SupabaseClient, actor: string | null, f
     if (e.c.status === 'registration') throw new ActionError(409, 'This competition has not started yet.');
     if (!f.home_team_id || !f.away_team_id) throw new ActionError(409, 'Both teams are not known yet.');
     if (f.status === 'cancelled' && kind === 'played') throw new ActionError(409, 'This game was cancelled. Put it back on the schedule first.');
-    if (kind === 'played' && f.starts_at && new Date(f.starts_at).getTime() - Date.now() > BOARD_EARLY_MS) {
-      throw new ActionError(409, 'This game is not until later. Change its date first if it was played early.');
-    }
+    if (kind === 'played' && tooEarly(f.starts_at)) throw new ActionError(409, TOO_EARLY);
     const level = r.home === r.away;
     if (kind === 'walkover' && level) throw new ActionError(400, 'A walkover needs a winner.');
     let winner: string | null = null;
@@ -217,10 +219,12 @@ export function rescheduledBoard(board: GameBoard | null, status: string | undef
 }
 
 /** The organiser gives a match a date and place, postpones it, calls it off, or puts it back. */
-export async function changeFixture(svc: SupabaseClient, actor: string, input: ScheduleFixtureInput) {
+export async function changeFixture(svc: SupabaseClient, actor: string, input: ScheduleFixtureInput, opts: { answering?: string } = {}) {
   return moveGame(svc, { table: 'fixtures', id: input.fixtureId, actor }, async (g, board) => {
     const f = fixtureSchema.parse(g);
     if (f.status === 'finished') throw new ActionError(409, 'This game has a result.');
+    // Saying yes to the other captain's date: only while that is still the date being asked for.
+    if (opts.answering && f.move_request?.at !== opts.answering) throw new ActionError(409, 'The request has changed. Look again.');
     const e = await competitionRow(svc, f.competition_id);
     if (e.c.status === 'cancelled') throw new ActionError(409, 'This competition was cancelled.');
     if (input.status === 'cancelled' && f.stage === 'knockout') throw new ActionError(409, 'The next round needs a winner from this match. Postpone it, or award it to one side.');
@@ -236,7 +240,9 @@ export async function changeFixture(svc: SupabaseClient, actor: string, input: S
       if (f.status === 'disputed' && status === 'scheduled') throw new ActionError(409, 'The two captains reported different scores. Enter the right one.');
       set['status'] = status;
     }
-    if (Object.keys(set).length === 0) return null;
+    if (Object.keys(set).length === 0 && !opts.answering) return null;
+    // The date is settled one way or another, so nobody is asking any more.
+    if (f.move_request && (moving || opts.answering || set['status'])) set['move_request'] = null;
     const off = set['status'] === 'cancelled' || set['status'] === 'postponed';
     if (off) Object.assign(set, { court_id: null, called_at: null, started_at: null });
     const change = off || moving || set['status'] === 'scheduled' ? rescheduledBoard(board, status, moving || set['status'] === 'scheduled') : null;
@@ -250,7 +256,7 @@ export async function changeFixture(svc: SupabaseClient, actor: string, input: S
       board: change,
       checks: [eventCheck(e)],
       writes: isOver === null ? [] : statusWrite(e.c, isOver),
-      data: { startsAt: (set['starts_at'] as string | null | undefined) ?? f.starts_at ?? '', ...(isOver && e.c.status === 'live' ? { over: true } : {}) },
+      data: { ...(opts.answering ? { agreed: true } : {}), startsAt: (set['starts_at'] as string | null | undefined) ?? f.starts_at ?? '', ...(isOver && e.c.status === 'live' ? { over: true } : {}) },
       result: 'saved',
     };
   });

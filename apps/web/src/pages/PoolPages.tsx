@@ -2,26 +2,23 @@ import { useDataChanged } from '../lib/dataChanged';
 import PlacePin, { type Pinned } from '../components/PlacePin';
 import { useCallback, useEffect, useState } from 'react';
 import SportHeader from '../components/ui/SportHeader';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { CircleDot, Plus, Trophy } from 'lucide-react';
-import { POOL_FORMAT_LABELS, POOL_FORMATS, POOL_GAME_LABELS, POOL_GAMES, formatMoney, isDrawFormat, instantIn } from '@chabuka/shared';
+import { Link, useNavigate } from 'react-router-dom';
+import { CircleDot, Plus } from 'lucide-react';
+import { POOL_FORMAT_LABELS, POOL_FORMATS, POOL_GAME_LABELS, POOL_GAMES, instantIn } from '@chabuka/shared';
 import type { PoolFormat } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
-import ScoreInput from '../components/ScoreInput';
+import Leaders from '../components/pool/Leaders';
+import RankingForm from '../components/pool/RankingForm';
+import ReportFrames from '../components/pool/ReportFrames';
+import { when } from '../components/pool/bits';
+import { Check } from '../components/tie/parts';
 import * as api from '../lib/pool';
-import type { MyPool, PoolEventView, PoolMatchView, PoolTableRow } from '../lib/pool';
-import { Badge, Button, ButtonLink, Card, EmptyState, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet, PageSkeleton } from '../components/ui';
+import type { MyPool } from '../lib/pool';
+import { Badge, Button, ButtonLink, Card, ErrorNote, ListRow, PageHeader, Section, Segmented, Sheet } from '../components/ui';
 import { Field, fieldCls } from '../components/CompetitionForms';
-import DrawView from '../components/draw/DrawView';
-import DrawSetup from '../components/draw/DrawSetup';
-import DayBoard from '../components/day/DayBoard';
-import { boxesFromPool } from '../lib/draw';
 import { myZone, myToday } from '../lib/place';
 
 // Pool and billiards: a player's rating and challenges, the rankings, tournaments and their draws.
-
-const when = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: myZone() }) : '';
 
 const STATUS: Record<string, string> = {
   proposed: 'Challenge sent',
@@ -33,64 +30,22 @@ const STATUS: Record<string, string> = {
   cancelled: 'Cancelled',
 };
 
-/** Frames entry for one match: the two scores, then report. A scoreboard's score is only replaced after saying so. */
-function ReportFrames({
-  raceTo,
-  names,
-  current,
-  busy,
-  onSave,
-}: {
-  raceTo: number;
-  names: [string, string];
-  /** The result being corrected. */
-  current?: [number, number];
-  busy: boolean;
-  onSave: (a: number, b: number, over: { replace?: boolean; endBoard?: boolean }) => Promise<unknown>;
-}) {
-  const [a, setA] = useState<number | null>(current?.[0] ?? null);
-  const [b, setB] = useState<number | null>(current?.[1] ?? null);
-  const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const valid = a !== null && b !== null && ((a === raceTo && b < raceTo) || (b === raceTo && a < raceTo));
-  const boardDiffers = !!problem?.includes('yours replaces it');
-  const save = (endBoard: boolean) => {
-    if (a === null || b === null) return;
-    setSaving(true);
-    setProblem(null);
-    onSave(a, b, { ...(current ? { replace: true } : {}), ...(endBoard ? { endBoard: true } : {}) })
-      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : 'That did not work.'))
-      .finally(() => setSaving(false));
-  };
-  const off = busy || saving;
-  return (
-    <div className="mt-2 flex flex-col gap-2">
-      <div className="grid grid-cols-2 gap-2">
-        <ScoreInput name={names[0]} unit="frames" max={raceTo} value={a} onChange={setA} disabled={off} />
-        <ScoreInput name={names[1]} unit="frames" max={raceTo} value={b} onChange={setB} disabled={off} />
-      </div>
-      <p className="m-0 text-center text-[12px] text-muted">Race to {raceTo}: one side has exactly {raceTo}.</p>
-      <ErrorNote>{problem}</ErrorNote>
-      <Button size="sm" variant="primary" disabled={off || !valid || (!!current && a === current[0] && b === current[1])} onClick={() => save(boardDiffers)}>
-        {saving ? 'Saving…' : boardDiffers ? `Use ${a}-${b} and close the scoreboard` : current && valid ? `Change ${current[0]}-${current[1]} to ${a}-${b}` : 'Report the result'}
-      </Button>
-    </div>
-  );
-}
-
 // --- /pool -----------------------------------------------------------------------------------------------------
 export function PoolHomePage() {
   const { session } = useAuth();
   const token = session?.access_token ?? '';
   const [mine, setMine] = useState<MyPool | null>(null);
-  const [ranks, setRanks] = useState<Awaited<ReturnType<typeof api.fetchRankings>>['players']>([]);
+  const navigate = useNavigate();
+  const [rankings, setRankings] = useState<{ id: string; name: string; runs: boolean }[]>([]);
+  const [making, setMaking] = useState(false);
+  const stopMaking = useCallback(() => setMaking(false), []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
     if (!token) return;
     api.fetchMyPool(token).then(setMine).catch((e: Error) => setError(e.message));
-    api.fetchRankings(token).then((r) => setRanks(r.players)).catch(() => setRanks([]));
+    api.fetchMyRankings(token).then((r) => setRankings(r.rankings)).catch(() => setRankings([]));
   }, [token]);
   useEffect(load, [load]);
   useDataChanged(load);
@@ -113,14 +68,16 @@ export function PoolHomePage() {
       <PageHeader title="Pool and billiards" sub="Challenges, tournaments and the rankings." actions={<ButtonLink to="/pool/new" size="sm" variant="primary" icon={<Plus size={15} />}>Tournament</ButtonLink>} />
       {error ? <ErrorNote>{error}</ErrorNote> : null}
       {mine ? (
-        <Card>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[13px] text-muted">Your rating</p>
-              <p className="text-[28px] font-bold">{mine.rating.rating}</p>
+        <Card className="flex flex-col gap-1 p-3.5">
+          {(mine.ratings.length ? mine.ratings : [{ ...mine.rating, game: '8-ball' }]).map((r) => (
+            <div key={r.game} className="flex items-center justify-between">
+              <div>
+                <p className="text-[13px] text-muted">Your {POOL_GAME_LABELS[r.game as keyof typeof POOL_GAME_LABELS] ?? r.game} rating</p>
+                <p className="text-[28px] font-bold">{r.rating}</p>
+              </div>
+              <p className="text-[14px] text-muted">{r.played} played · {r.won} won</p>
             </div>
-            <p className="text-[14px] text-muted">{mine.rating.played} played · {mine.rating.won} won</p>
-          </div>
+          ))}
           <p className="mt-1 text-[13px] text-muted">Challenge someone from their profile. Results confirmed by both players count.</p>
         </Card>
       ) : null}
@@ -171,27 +128,16 @@ export function PoolHomePage() {
       {mine?.tournaments.length ? (
         <Section title="Your tournaments">
           {mine.tournaments.map((t) => (
-            <ListRow key={t.id} to={`/pool/${t.id}`} title={t.name} sub={`${when(t.startsAt)} · ${t.status === 'registration' ? 'Entries open' : t.status === 'live' ? 'In play' : t.status}`} />
+            <ListRow key={t.id} to={`/pool/${t.id}`} title={t.name} sub={`${when(t.startsAt)} · ${t.wentBy ? 'Date has passed' : t.status === 'registration' ? 'Entries open' : t.status === 'live' ? 'In play' : t.status === 'finished' ? 'Finished' : t.status === 'cancelled' ? 'Cancelled' : t.status}${t.runs ? ' · You run it' : ''}`} />
           ))}
         </Section>
       ) : null}
 
-      <Section title="Rankings">
-        {ranks.length === 0 ? (
-          <EmptyState icon={<Trophy size={22} />} title="No rankings yet" body="Players appear here after three confirmed matches." />
-        ) : (
-          <ol className="flex flex-col divide-y divide-line">
-            {ranks.map((r) => (
-              <li key={r.userId} className="flex items-center gap-3 py-2 text-[14px]">
-                <span className="w-6 text-right font-semibold text-muted">{r.rank}</span>
-                <Link to={`/players/${r.userId}`} className="flex-1 font-semibold">{r.name}</Link>
-                <span className="text-muted">{r.won}/{r.played}</span>
-                <span className="w-12 text-right font-bold">{r.rating}</span>
-              </li>
-            ))}
-          </ol>
-        )}
+      <Section title="Rankings" action={<Button size="sm" onClick={() => setMaking(true)}>New ranking</Button>}>
+        {rankings.length ? <Card>{rankings.map((r) => <ListRow key={r.id} to={`/pool/ranking/${r.id}`} title={r.name} sub={r.runs ? 'You run it' : undefined} />)}</Card> : <p className="m-0 text-[14px] text-muted">Run several tournaments? A ranking adds up everyone’s finishes.</p>}
       </Section>
+      {mine ? <Leaders token={token} first={mine.ratings[0]?.game ?? '8-ball'} /> : null}
+      <RankingForm open={making} onClose={stopMaking} token={token} onSaved={(id) => navigate(`/pool/ranking/${id}`)} />
     </div>
   );
 }
@@ -259,6 +205,8 @@ export function PoolCreatePage() {
   const [adultsOnly, setAdultsOnly] = useState(true);
   const [groupSize, setGroupSize] = useState(4);
   const [advance, setAdvance] = useState(2);
+  const [twice, setTwice] = useState(false);
+  const [everyDays, setEveryDays] = useState(7);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -278,6 +226,7 @@ export function PoolCreatePage() {
           raceTo,
           groupSize,
           advancePerGroup: advance,
+          ...(format === 'round_robin' ? { legs: twice ? 2 : 1, roundEveryDays: everyDays } : {}),
           startsAt: instantIn(date, time, myZone()).toISOString(),
           entryFee: Number(fee) || 0,
           ...(prizes ? { prizes } : {}),
@@ -321,6 +270,18 @@ export function PoolCreatePage() {
           <Field label="Go through per group"><input className={fieldCls} type="number" min={1} max={4} value={advance} onChange={(e) => setAdvance(Number(e.target.value) || 2)} /></Field>
         </div>
       ) : null}
+      {format === 'round_robin' ? (
+        <>
+          <Field label="When are the rounds?">
+            <select className={fieldCls} value={everyDays} onChange={(e) => setEveryDays(Number(e.target.value))}>
+              <option value={7}>One round a week</option>
+              <option value={14}>One round every two weeks</option>
+              <option value={0}>All on the same day</option>
+            </select>
+          </Field>
+          <Check label="Everyone plays everyone twice" on={twice} onChange={setTwice} />
+        </>
+      ) : null}
       <div className="grid grid-cols-2 gap-3">
         <Field label="Race to (frames)"><input className={fieldCls} type="number" min={1} max={25} value={raceTo} onChange={(e) => setRaceTo(Number(e.target.value) || 3)} /></Field>
         <Field label="Most entries"><input className={fieldCls} type="number" min={2} max={128} value={field} onChange={(e) => setField(Number(e.target.value) || 16)} /></Field>
@@ -331,267 +292,6 @@ export function PoolCreatePage() {
       <Button variant="primary" disabled={busy || name.trim().length < 1 || !area.trim() || !date} onClick={() => void create()}>
         Create tournament
       </Button>
-    </div>
-  );
-}
-
-// --- /pool/:id -------------------------------------------------------------------------------------------------
-function Table({ rows }: { rows: PoolTableRow[] }) {
-  return (
-    <table className="w-full text-[14px]">
-      <thead className="text-left text-[12px] text-muted">
-        <tr><th className="py-1">Player</th><th>P</th><th>W</th><th>L</th><th>Frames</th></tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.id} className="border-t border-line">
-            <td className="py-1.5">{r.name}</td><td>{r.played}</td><td>{r.won}</td><td>{r.lost}</td><td>{r.framesFor}-{r.framesAgainst}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-export function PoolEventPage() {
-  const navigate = useNavigate();
-  const { id = '' } = useParams();
-  const { session, profile } = useAuth();
-  const token = session?.access_token ?? '';
-  const [v, setV] = useState<PoolEventView | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [player, setPlayer] = useState('');
-  const [partner, setPartner] = useState('');
-
-  const load = useCallback(() => {
-    if (!token) return;
-    api.fetchPoolEvent(token, id).then(setV).catch((e: Error) => setError(e.message));
-  }, [token, id]);
-  useEffect(load, [load]);
-  useDataChanged(load);
-  useEffect(() => {
-    if (profile?.name && !player) setPlayer(profile.name);
-  }, [profile?.name, player]);
-
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-      load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'That did not work.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const [correcting, setCorrecting] = useState<string | null>(null);
-
-  if (!v) return <div className="mx-auto max-w-2xl px-4 pt-4">{error ? <ErrorNote>{error}</ErrorNote> : <PageSkeleton />}</div>;
-  const s = v.settings;
-  // Matches grouped by stage and round in playing order (the draw's bracket keeps losers' rounds apart).
-  const keyOf = (m: PoolMatchView) => `${m.stage}|${m.bracket ?? ''}|${m.stage === 'group' ? m.group : m.round}`;
-  const ordered = [...v.matches].sort((x, y) => (x.matchNo ?? 0) - (y.matchNo ?? 0));
-  const rounds = [...new Set(ordered.map(keyOf))];
-  const drawBoxes = boxesFromPool(v.matches, v.entries);
-  const matchLine = (m: PoolMatchView) => (
-    <li key={m.id} id={`match-${m.id}`} className="rounded-xl border border-line px-3 py-2 text-[14px]">
-      <div className="flex items-center justify-between gap-2">
-        <span>
-          {m.matchNo != null ? <span className="tnum mr-1.5 text-[12px] font-extrabold text-muted">#{m.matchNo}</span> : null}
-          {m.court ? <span className="mr-1.5 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-bold text-muted">{m.court}</span> : null}
-          <span className={m.winner === 'a' ? 'font-bold' : ''}>{m.a}</span>
-          <span className="text-muted"> v </span>
-          <span className={m.winner === 'b' ? 'font-bold' : ''}>{m.b}</span>
-        </span>
-        <span className="text-muted">{m.status === 'finished' || m.status === 'awaiting_confirmation' ? `${m.framesA}-${m.framesB}` : ''} {m.status !== 'scheduled' && m.status !== 'finished' ? `· ${STATUS[m.status] ?? m.status}` : ''}</span>
-      </div>
-      {v.status !== 'cancelled' && (v.organiser || m.mine) && m.a !== 'To be decided' && m.b !== 'To be decided' && ['scheduled', 'disputed', 'awaiting_confirmation'].includes(m.status) && !(m.status === 'awaiting_confirmation' && !v.organiser) ? (
-        <ReportFrames raceTo={s.raceTo} names={[m.a, m.b]} busy={busy} onSave={(a, b, over) => api.reportFrames(token, m.id, a, b, over).then(load)} />
-      ) : null}
-      {v.status !== 'cancelled' && v.organiser && m.status === 'finished' && m.a !== 'To be decided' && m.b !== 'To be decided' ? (
-        correcting === m.id ? (
-          <>
-            <ReportFrames
-              raceTo={s.raceTo}
-              names={[m.a, m.b]}
-              current={[m.framesA, m.framesB]}
-              busy={busy}
-              onSave={(a, b, over) =>
-                api.reportFrames(token, m.id, a, b, over).then(() => {
-                  setCorrecting(null);
-                  load();
-                })
-              }
-            />
-            <Button size="sm" variant="ghost" onClick={() => setCorrecting(null)}>Keep it as it is</Button>
-          </>
-        ) : (
-          <Button size="sm" variant="ghost" onClick={() => setCorrecting(m.id)}>Correct result</Button>
-        )
-      ) : null}
-      {m.status === 'awaiting_confirmation' && m.mine && !m.reportedByMe ? (
-        <div className="mt-2 flex gap-2">
-          <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(() => api.confirmFrames(token, m.id))}>Confirm {m.framesA}-{m.framesB}</Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.disputeFrames(token, m.id))}>Dispute</Button>
-        </div>
-      ) : null}
-    </li>
-  );
-
-  return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-5 px-4 pb-24 pt-4">
-      <PageHeader
-        title={v.name}
-        sub={`${when(s.startsAt)}${v.location ? ` · ${v.location}` : ''}${v.area ? ` · ${v.area}` : ''}`}
-        back="/pool"
-      />
-      {error ? <ErrorNote>{error}</ErrorNote> : null}
-      {v.status === 'cancelled' ? (
-        <Card className="flex flex-col gap-1 p-3.5">
-          <strong className="text-[16px] text-danger">This tournament was cancelled</strong>
-          <span className="text-[13px] text-muted">No more matches will be played.{v.myEntries.length && s.entryFee > 0 ? ' If you paid for an entry, ask the organiser for your refund.' : ''}</span>
-        </Card>
-      ) : null}
-      <Card className="p-3.5">
-        <div className="flex flex-wrap gap-2">
-          <Badge>{POOL_GAME_LABELS[s.game]}</Badge>
-          <Badge>{s.play === 'doubles' ? 'Doubles' : 'Singles'}</Badge>
-          <Badge>{POOL_FORMAT_LABELS[s.format]}</Badge>
-          <Badge>Race to {s.raceTo}</Badge>
-          {s.adultsOnly ? <Badge>18+</Badge> : null}
-          <Badge tone="brand">{s.entryFee > 0 ? formatMoney(s.entryFee, v.currency) : 'Free entry'}</Badge>
-        </div>
-        {s.prizes ? <p className="mt-2 text-[14px]"><strong>Prizes:</strong> {s.prizes}</p> : null}
-        {v.description ? <p className="mt-2 text-[14px] text-muted">{v.description}</p> : null}
-      </Card>
-
-      {v.status === 'registration' ? (
-        <Section title={`Enter (${v.spotsLeft} ${v.spotsLeft === 1 ? 'place' : 'places'} left)`}>
-          {v.myEntries.length ? (
-            <div className="flex items-center justify-between gap-2 text-[14px]">
-              <span>You're entered{v.myEntries.some((e) => e.status === 'pending_payment') ? ' (payment pending)' : ''}.</span>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (window.confirm('Withdraw your entry?')) void run(() => api.cancelPoolEntry(token, v.myEntries[0]!.id)); }}>Withdraw</Button>
-            </div>
-          ) : !v.checkoutOpen ? (
-            <p className="text-[14px] text-muted">Paid entry opens soon.</p>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <Field label="Player name"><input className={fieldCls} value={player} onChange={(e) => setPlayer(e.target.value)} /></Field>
-              {s.play === 'doubles' ? <Field label="Partner"><input className={fieldCls} value={partner} onChange={(e) => setPartner(e.target.value)} /></Field> : null}
-              <Button
-                variant="primary"
-                disabled={busy || player.trim().length < 2 || (s.play === 'doubles' && partner.trim().length < 2)}
-                onClick={() =>
-                  void run(async () => {
-                    const r = await api.enterPool(token, { competitionId: v.id, playerName: player, ...(s.play === 'doubles' ? { partnerName: partner } : {}) });
-                    if (r.checkoutUrl) window.location.href = r.checkoutUrl;
-                  })
-                }
-              >
-                {s.entryFee > 0 ? `Enter and pay ${formatMoney(s.entryFee, v.currency)}` : 'Enter'}
-              </Button>
-            </div>
-          )}
-        </Section>
-      ) : null}
-
-      {v.organiser && v.status !== 'cancelled' ? (
-        <Section title="Organiser">
-          <div className="flex flex-wrap gap-2">
-            {s.entryFee > 0 && !v.checkoutOpen ? <Button size="sm" disabled={busy} onClick={() => void run(() => api.openPoolEntries(token, v.id))}>Open paid entries</Button> : null}
-            {v.status === 'registration' || (v.status === 'live' && !v.matches.some((m) => m.status === 'finished')) ? (
-              <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(() => api.drawPool(token, v.id))}>{v.matches.length ? 'Redo the draw' : 'Make the draw'}</Button>
-            ) : null}
-            {s.format === 'groups_knockout' && v.status === 'live' && !v.matches.some((m) => m.stage === 'knockout') ? (
-              <Button size="sm" disabled={busy} onClick={() => void run(() => api.startPoolKnockout(token, v.id))}>Start the knockout</Button>
-            ) : null}
-            {v.status !== 'finished' ? (
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={busy}
-                onClick={() => {
-                  if (!window.confirm(`Cancel ${v.name}? Entrants are told and it cannot be undone.${s.entryFee > 0 ? ' Paid entries are not refunded automatically: refund them on WaitApp.' : ''}`)) return;
-                  void run(() => api.cancelPool(token, v.id));
-                }}
-              >
-                Cancel the tournament
-              </Button>
-            ) : null}
-          </div>
-          {v.status === 'registration' && s.format !== 'round_robin' ? (
-            <div className="mt-3">
-              <DrawSetup
-                format={s.format}
-                entrants={v.entries.filter((e) => e.status === 'confirmed').length}
-                noun="players"
-                ratingHelp="Chabuka pool rating (unrated players go last)"
-                value={{ seedingMethod: s.seedingMethod, protectedSeeds: s.protectedSeeds, thirdPlace: s.thirdPlace, secondChanceUntil: s.secondChanceUntil }}
-                onChange={async (patch) => {
-                  await api.updatePoolSettings(token, v.id, { ...s, ...patch, secondChanceUntil: patch.secondChanceUntil ?? s.secondChanceUntil });
-                  load();
-                }}
-                loadPreview={async () => {
-                  const p = await api.previewPoolDraw(token, v.id);
-                  return { ...p, seeds: p.seeds.map((x) => ({ seed: x.seed, id: x.entryId, name: x.name })) };
-                }}
-                saveOrder={async (order) => {
-                  await api.setPoolSeeds(token, v.id, order);
-                  load();
-                }}
-              />
-            </div>
-          ) : null}
-          <p className="mt-2 text-[13px] text-muted">You can enter or correct any result; a correction moves the right players on until their next match is played. Players report and the opponent confirms.</p>
-        </Section>
-      ) : null}
-
-      {drawBoxes.length && (isDrawFormat(s.format) || s.format === 'groups_knockout') ? (
-        <Section title={s.format === 'groups_knockout' ? 'Knockout' : 'The draw'}>
-          <DrawView boxes={drawBoxes} onOpen={(b) => navigate(`/match/pool/${b.id}`)} />
-        </Section>
-      ) : null}
-
-      {v.organiser && v.status === 'live' ? (
-        <Section title="Day board">
-          <DayBoard token={token} competitionId={v.id} onChanged={load} />
-        </Section>
-      ) : null}
-
-      {v.league ? <Section title="Table"><Table rows={v.league} /></Section> : null}
-      {v.groups.map((g) => (
-        <Section key={g.label} title={`Group ${g.label}`}><Table rows={g.table} /></Section>
-      ))}
-
-      {rounds.length ? (
-        <Section title="Matches">
-          <div className="flex flex-col gap-4">
-            {rounds.map((key) => {
-              const ms = ordered.filter((m) => keyOf(m) === key);
-              return (
-                <div key={key}>
-                  <h3 className="mb-2 text-[13px] font-semibold text-muted">{ms[0]?.roundName}</h3>
-                  <ul className="flex flex-col gap-2">{ms.map(matchLine)}</ul>
-                </div>
-              );
-            })}
-          </div>
-        </Section>
-      ) : null}
-
-      <Section title={`Entries (${v.entries.filter((e) => e.status === 'confirmed').length})`}>
-        <ul className="flex flex-col gap-1 text-[14px]">
-          {v.entries.map((e) => (
-            <li key={e.id} className="flex justify-between">
-              <span>{e.seed ? <span className="text-muted">{e.seed}. </span> : null}{e.name}{e.mine ? ' (you)' : ''}</span>
-              {e.status !== 'confirmed' ? <span className="text-muted">payment pending</span> : null}
-            </li>
-          ))}
-        </ul>
-      </Section>
     </div>
   );
 }

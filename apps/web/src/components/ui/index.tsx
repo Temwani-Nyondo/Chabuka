@@ -155,13 +155,13 @@ export function SectionLink({ to, children }: { to: string; children: ReactNode 
 
 export function PageHeader({ title, sub, back, actions }: { title: string; sub?: ReactNode; back?: string; actions?: ReactNode }) {
   return (
-    <header className="mb-4 flex items-start gap-2">
+    <header className="mb-4 flex flex-wrap items-start gap-2">
       {back ? (
         <Link to={back} aria-label="Back" className="-ml-2 inline-flex h-11 w-11 items-center justify-center rounded-xl text-ink hover:bg-surface-2">
           <ChevronLeft size={22} />
         </Link>
       ) : null}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-[180px]">
         <h1 className="m-0">{title}</h1>
         {sub ? <p className="mt-0.5 text-[14px] text-muted">{sub}</p> : null}
       </div>

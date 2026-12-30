@@ -96,6 +96,27 @@ function readDate(text: string): { date: string | null; time: string | null; res
   return { date, time, rest };
 }
 
+/** One written game: the names as they were typed, before they are matched to teams. Null when it can't be read. */
+function readGame(original: string): { home: string; away: string; hs: number | null; as: number | null; date: string | null; time: string | null } | null {
+  const { date, time, rest } = readDate(original);
+  const cells = rest.split(/[,;\t]/).map((c) => c.trim()).filter(Boolean);
+  if (cells.length >= 4 && /^\d{1,3}$/.test(cells[1]!) && /^\d{1,3}$/.test(cells[2]!)) return { home: cells[0]!, away: cells[3]!, hs: Number(cells[1]), as: Number(cells[2]), date, time };
+  if (cells.length === 3 && /^\d{1,3}\s*[-–:]\s*\d{1,3}$/.test(cells[1]!)) {
+    const [hs, as] = cells[1]!.split(/[-–:]/).map((x) => Number(x.trim())) as [number, number];
+    return { home: cells[0]!, away: cells[2]!, hs, as, date, time };
+  }
+  if (cells.length === 2) return { home: cells[0]!, away: cells[1]!, hs: null, as: null, date, time };
+  const flat = cells.join(' ').replace(/\s+/g, ' ').trim();
+  const scored = /^(.+?)\s+(\d{1,3})\s*[-–:]\s*(\d{1,3})\s+(.+)$/.exec(flat);
+  if (scored) return { home: scored[1]!, away: scored[4]!, hs: Number(scored[2]), as: Number(scored[3]), date, time };
+  const versus = /^(.+?)\s+(?:vs?\.?|versus)\s+(.+)$/i.exec(flat);
+  return versus ? { home: versus[1]!, away: versus[2]!, hs: null, as: null, date, time } : null;
+}
+const NOT_READ = 'Write it as "Home 2-1 Away" or "Home vs Away".';
+/** Lines with something on them, without a heading row. */
+const gameLines = (text: string): { line: number; text: string }[] =>
+  text.split(/\r?\n/).map((raw, i) => ({ line: i + 1, text: raw.trim() })).filter((l) => l.text && !/^(date|home)\b.*\b(away|score)\b/i.test(l.text));
+
 /**
  * Fixtures and results as people write them, one per line:
  *   Matero United 2-1 Kabwata FC            02/11/2026 Matero United 2 - 1 Kabwata FC
@@ -105,51 +126,116 @@ function readDate(text: string): { date: string | null; time: string | null; res
 export function parseGames(text: string, teams: { id: string; name: string }[]): { games: PastedGame[]; problems: { line: number; text: string; reason: string }[] } {
   const games: PastedGame[] = [];
   const problems: { line: number; text: string; reason: string }[] = [];
-  text.split(/\r?\n/).forEach((raw, i) => {
-    const line = i + 1;
-    const original = raw.trim();
-    if (!original || /^(date|home)\b.*\b(away|score)\b/i.test(original)) return;
-    const { date, time, rest } = readDate(original);
-    const cells = rest.split(/[,;\t]/).map((c) => c.trim()).filter(Boolean);
-    let home = '';
-    let away = '';
-    let hs: number | null = null;
-    let as: number | null = null;
-    if (cells.length >= 4 && /^\d{1,3}$/.test(cells[1]!) && /^\d{1,3}$/.test(cells[2]!)) {
-      [home, away] = [cells[0]!, cells[3]!];
-      [hs, as] = [Number(cells[1]), Number(cells[2])];
-    } else if (cells.length === 3 && /^\d{1,3}\s*[-–:]\s*\d{1,3}$/.test(cells[1]!)) {
-      [home, away] = [cells[0]!, cells[2]!];
-      [hs, as] = cells[1]!.split(/[-–:]/).map((x) => Number(x.trim())) as [number, number];
-    } else if (cells.length === 2) {
-      [home, away] = [cells[0]!, cells[1]!];
-    } else {
-      const flat = cells.join(' ').replace(/\s+/g, ' ').trim();
-      const scored = /^(.+?)\s+(\d{1,3})\s*[-–:]\s*(\d{1,3})\s+(.+)$/.exec(flat);
-      const versus = scored ? null : /^(.+?)\s+(?:vs?\.?|versus)\s+(.+)$/i.exec(flat);
-      if (scored) {
-        [home, away] = [scored[1]!, scored[4]!];
-        [hs, as] = [Number(scored[2]), Number(scored[3])];
-      } else if (versus) {
-        [home, away] = [versus[1]!, versus[2]!];
-      } else {
-        problems.push({ line, text: original, reason: 'Write it as "Home 2-1 Away" or "Home vs Away".' });
-        return;
-      }
+  for (const { line, text: original } of gameLines(text)) {
+    const g = readGame(original);
+    if (!g) {
+      problems.push({ line, text: original, reason: NOT_READ });
+      continue;
     }
-    const h = findTeam(home, teams);
-    const a = findTeam(away, teams);
-    if (!h || !a) {
-      problems.push({ line, text: original, reason: `${[!h ? home : null, !a ? away : null].filter(Boolean).join(' and ')} is not a team in this division.` });
-      return;
-    }
-    if (h.id === a.id) {
-      problems.push({ line, text: original, reason: 'A team cannot play itself.' });
-      return;
-    }
-    games.push({ line, homeTeamId: h.id, awayTeamId: a.id, homeScore: hs, awayScore: as, date, time });
-  });
+    const h = findTeam(g.home, teams);
+    const a = findTeam(g.away, teams);
+    if (!h || !a) problems.push({ line, text: original, reason: `${[!h ? g.home : null, !a ? g.away : null].filter(Boolean).join(' and ')} is not a team in this division.` });
+    else if (h.id === a.id) problems.push({ line, text: original, reason: 'A team cannot play itself.' });
+    else games.push({ line, homeTeamId: h.id, awayTeamId: a.id, homeScore: g.hs, awayScore: g.as, date: g.date, time: g.time });
+  }
   return { games, problems };
+}
+
+// --- Bringing a season over from somewhere else ------------------------------------------------------------------------
+
+export interface SeasonGame {
+  line: number;
+  /** As written, then the team it was read as (a team already here, or a new one). */
+  typed: { home: string; away: string };
+  home: string;
+  away: string;
+  homeScore: number | null;
+  awayScore: number | null;
+  date: string | null;
+  time: string | null;
+  /** From a feed: the exact moment, and the round. */
+  startsAt?: string | null;
+  round?: number | null;
+}
+export interface SeasonRead {
+  games: SeasonGame[];
+  /** Teams in the list that are not in the league yet. */
+  fresh: string[];
+  problems: { line: number; text: string; reason: string }[];
+}
+
+/** Matches written names to teams already here, and collects the rest as new teams, once each however they are spelled. */
+export function teamReader(here: { id: string; name: string }[]): { read: (name: string) => string; fresh: () => string[] } {
+  const added: { id: string; name: string }[] = [];
+  return {
+    read: (written) => {
+      const name = written.replace(/\s+/g, ' ').trim().slice(0, 80);
+      const known = findTeam(name, here);
+      if (known) return known.name;
+      // Among new names only the same name is the same team: two new teams that merely look alike stay two.
+      const again = added.find((t) => compareTeamNames(name, t.name) === 'same');
+      if (again) return again.name;
+      added.push({ id: name, name });
+      return name;
+    },
+    fresh: () => added.map((t) => t.name),
+  };
+}
+
+/** A whole season's games, with teams that are not here yet. Every line comes back as a game or as a problem. */
+export function parseSeason(text: string, here: { id: string; name: string }[]): SeasonRead {
+  const teams = teamReader(here);
+  const games: SeasonGame[] = [];
+  const problems: SeasonRead['problems'] = [];
+  for (const { line, text: original } of gameLines(text)) {
+    const g = readGame(original);
+    if (!g || g.home.length < 2 || g.away.length < 2) {
+      problems.push({ line, text: original, reason: NOT_READ });
+      continue;
+    }
+    const [home, away] = [teams.read(g.home), teams.read(g.away)];
+    if (home === away) problems.push({ line, text: original, reason: 'A team cannot play itself.' });
+    else games.push({ line, typed: { home: g.home, away: g.away }, home, away, homeScore: g.hs, awayScore: g.as, date: g.date, time: g.time });
+  }
+  return { games, fresh: teams.fresh(), problems };
+}
+
+/**
+ * Players by team: "Matero: Joseph Banda, Mary Phiri", a team's name with its players on the lines under it, or
+ * "Matero, Joseph Banda" on each line. `teams` are the names the games were read as.
+ */
+export function parseSquads(text: string, teams: string[]): { squads: { team: string; names: string[] }[]; problems: { line: number; text: string; reason: string }[] } {
+  const known = teams.map((name) => ({ id: name, name }));
+  const by = new Map<string, string[]>();
+  const problems: { line: number; text: string; reason: string }[] = [];
+  let under: string | null = null;
+  const add = (team: string, names: string[]) => {
+    const list = by.get(team) ?? [];
+    for (const n of names) if (n.length >= 2 && !list.some((x) => x.toLowerCase() === n.toLowerCase())) list.push(n.slice(0, 80));
+    by.set(team, list);
+  };
+  const tidy = (n: string) => n.replace(/^\s*(?:\d+\s*[.)\-:]|[-*•])\s*/, '').replace(/\s+/g, ' ').trim();
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const original = raw.trim();
+    if (!original || /^(team|club)\s*[,;\t]\s*(player|name)s?$/i.test(original)) return;
+    const colon = /^([^:]+):(.*)$/.exec(original);
+    if (colon) {
+      const team = findTeam(tidy(colon[1]!), known);
+      under = team?.name ?? null;
+      if (!team) problems.push({ line: i + 1, text: original, reason: `${colon[1]!.trim()} is not one of the teams.` });
+      else add(team.name, colon[2]!.split(/[,;\t]/).map(tidy).filter(Boolean));
+      return;
+    }
+    const cells = original.split(/[,;\t]/).map(tidy).filter(Boolean);
+    const first = known.find((t) => compareTeamNames(cells[0] ?? '', t.name) === 'same');
+    if (first && cells.length > 1) add(first.name, cells.slice(1));
+    else if (first) {
+      under = first.name;
+      add(first.name, []);
+    } else if (under) add(under, cells);
+    else problems.push({ line: i + 1, text: original, reason: 'Put the team’s name above its players.' });
+  });
+  return { squads: [...by.entries()].filter(([, names]) => names.length).map(([team, names]) => ({ team, names })), problems };
 }
 
 // --- Fixtures still to be made -----------------------------------------------------------------------------------------
@@ -281,10 +367,27 @@ export const nextSeasonSchema = z.object({
 });
 
 export const addLeagueTeamSchema = z.object({ competitionId: uuid, name: z.string().trim().min(2, 'Add the team name').max(80), teamId: uuid.optional(), makeFixtures: z.boolean().default(true) });
-export const leaveLeagueSchema = z.object({ competitionId: uuid, teamId: uuid, mode: z.enum(['void', 'walkover']), walkoverScore: z.number().int().min(0).max(99).default(3) });
+export const leaveLeagueSchema = z.object({ competitionId: uuid, teamId: uuid, mode: z.enum(['void', 'walkover']), walkoverScore: z.number().int().min(0).max(500).default(3) });
 
 const gameRow = z.object({ homeTeamId: uuid, awayTeamId: uuid, homeScore: z.number().int().min(0).max(999).nullable().optional(), awayScore: z.number().int().min(0).max(999).nullable().optional(), startsAt: z.iso.datetime({ offset: true }).nullable().optional(), round: z.number().int().min(1).max(200).nullable().optional() });
 export const addGamesSchema = z.object({ competitionId: uuid, games: z.array(gameRow).min(1).max(500) });
+
+const teamName = z.string().trim().min(2).max(80);
+export const bringSeasonSchema = z.object({
+  competitionId: uuid,
+  /** Teams to add: a new record, or one already on Chabuka. */
+  teams: z.array(z.object({ name: teamName, teamId: uuid.optional() })).max(64).default([]),
+  games: z.array(gameRow.omit({ homeTeamId: true, awayTeamId: true }).extend({ home: teamName, away: teamName })).max(2000).default([]),
+  squads: z.array(z.object({ team: teamName, names: z.array(teamName).min(1).max(60) })).max(64).default([]),
+  /** From CueScore: the organiser says they run it there too. */
+  cuescore: z.object({ id: z.number().int().positive(), mine: z.literal(true, { error: 'Say that you run this league on CueScore' }) }).optional(),
+});
+export const cuescoreLinkSchema = z.object({ link: z.string().trim().min(1, 'Paste the link').max(400) });
+/** The number at the end of a CueScore tournament link (or the number on its own). */
+export function cuescoreId(link: string): number | null {
+  const at = /^(?:https?:\/\/)?(?:www\.|api\.)?cuescore\.com\/(?:tournament|event)\/(?:[^?#]*\/)?(\d{4,12})\/?(?:[?#].*)?$/i.exec(link.trim()) ?? /^(\d{4,12})$/.exec(link.trim());
+  return at ? Number(at[1]) : null;
+}
 
 export const openingTableSchema = z.object({
   competitionId: uuid,

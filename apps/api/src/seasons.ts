@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { createCompetitionV2Schema, currencyFor, leagueTable } from '@chabuka/shared';
+import { createCompetitionV2Schema, currencyFor, leagueTable, pointsRuleOf } from '@chabuka/shared';
 import type { ScoredFixture } from '@chabuka/shared';
 import { ActionError, notifyUsers } from './actions.js';
 import { adjustmentsOf, createCompetitionV2, leagueRole } from './competitions.js';
@@ -551,7 +551,7 @@ export async function checkSquadChange(svc: SupabaseClient, teamId: string, addI
  */
 export async function progressQualifiers(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = z.object({ competitionId: z.string().uuid(), teamIds: z.array(z.string().uuid()).max(16).optional() }).parse(raw);
-  const { data } = await svc.from('competitions').select('id,name,organiser_id,season_id,league_id,format,progression,points_win,points_draw,points_loss,tiebreak_order').eq('id', input.competitionId).maybeSingle();
+  const { data } = await svc.from('competitions').select('id,name,organiser_id,season_id,league_id,format,progression,points_win,points_draw,points_loss,points_extra,tiebreak_order').eq('id', input.competitionId).maybeSingle();
   const c = data as { id: string; name: string; organiser_id: string; season_id: string | null; league_id?: string | null; format: string; progression: z.infer<typeof progressionSchema> | null; points_win?: number | null; points_draw?: number | null; points_loss?: number | null; tiebreak_order?: string[] | null } | null;
   if (!c) throw new ActionError(404, 'Competition not found.');
   if (c.organiser_id !== userId && (await leagueRole(svc, c.league_id, userId)) !== 'organiser') {
@@ -580,7 +580,7 @@ export async function progressQualifiers(svc: SupabaseClient, userId: string, ra
       if (!league.length || league.some((f) => f.status !== 'finished' && f.status !== 'cancelled')) throw new ActionError(409, 'Finish every match first.');
       const { data: ents } = await svc.from('competition_entries').select('team_id,status').eq('competition_id', c.id);
       const ids = ((ents ?? []) as { team_id: string; status: string }[]).filter((e) => e.status === 'approved').map((e) => e.team_id);
-      teams = leagueTable(ids, league, { win: c.points_win ?? 3, draw: c.points_draw ?? 1, loss: c.points_loss ?? 0 }, c.tiebreak_order ?? null, await adjustmentsOf(svc, c.id)).slice(0, n).map((r) => r.teamId);
+      teams = leagueTable(ids, league, pointsRuleOf(c), c.tiebreak_order ?? null, await adjustmentsOf(svc, c.id)).slice(0, n).map((r) => r.teamId);
     }
   }
   const target = c.progression.toCompetitionId;

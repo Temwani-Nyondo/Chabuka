@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { MessageCircle } from 'lucide-react';
-import { gameLinesFromRows, LEAGUE_ROLE_LABELS, namesFromRows, parseGames, parseTeamList, instantIn } from '@chabuka/shared';
+import { gameLinesFromRows, scoreUnit, standingsProfile, LEAGUE_ROLE_LABELS, namesFromRows, parseGames, parseTeamList, instantIn } from '@chabuka/shared';
 import type { LeagueRole } from '@chabuka/shared';
 import * as api from '../../lib/leagues';
 import type { LeagueDesk, LeagueView } from '../../lib/leagues';
 import { Field, fieldCls, ImageField } from '../CompetitionForms';
+import BringSeason from './BringSeason';
 import FileUpload, { appendLines } from '../FileUpload';
 import { Badge, Button, Card, ErrorNote, ListRow, Section, Segmented, Sheet, RowsSkeleton } from '../ui';
 import { myZone } from '../../lib/place';
+import MatchSetup from '../tie/MatchSetup';
+import PointsForm from '../tie/PointsForm';
+import { answerMove } from '../../lib/ties';
 import { fetchFees, payFee, type FeeStatus } from '../../lib/fees';
 import { isNativeApp } from '../../native/platform';
 
@@ -16,7 +20,7 @@ import { isNativeApp } from '../../native/platform';
 // making and adding games on Fixtures, teams and their claim links on Teams.
 
 type Act = (work: () => Promise<unknown>, done: string) => Promise<boolean>;
-type Panel = 'add-team' | 'paste' | 'totals' | 'points' | 'leave' | 'next' | 'close' | 'squads' | 'edit' | null;
+type Panel = 'bring' | 'add-team' | 'paste' | 'totals' | 'points' | 'leave' | 'next' | 'close' | 'squads' | 'edit' | 'match' | 'table-points' | null;
 
 export type OrganisePart = 'home' | 'fixtures' | 'teams';
 
@@ -108,8 +112,20 @@ export default function Organise({ part, view, token, divisionId, onChanged }: {
               {[...desk.needs.toConfirm.map((g) => ({ g, why: 'Score to confirm' })), ...desk.needs.late.map((g) => ({ g, why: 'No result yet' }))].map(({ g, why }) => (
                 <ListRow key={g.id} to={`/competitions/${g.competitionId}?tab=fixtures`} title={`${g.home} v ${g.away}`} sub={api.gameTime(g.startsAt, desk.timeZone)} trailing={<Badge tone="hl">{why}</Badge>} />
               ))}
+              {desk.needs.moving.map((g) => (
+                <div key={g.id} className="flex flex-col gap-2 border-t border-line px-3.5 py-3 first:border-t-0">
+                  <span className="text-[14px]">
+                    <strong>{g.move!.side === 'home' ? g.home : g.away}</strong> asked {g.move!.side === 'home' ? g.away : g.home} to play on <strong>{api.gameTime(g.move!.startsAt, desk.timeZone)}</strong>
+                    <span className="block text-[13px] text-muted">Now: {api.gameTime(g.startsAt, desk.timeZone)}</span>
+                  </span>
+                  <span className="flex gap-2">
+                    <Button size="sm" variant="primary" disabled={busy} onClick={() => void act(() => answerMove(token, g.id, true), 'Moved. Both teams have been told.')}>Move it</Button>
+                    <Button size="sm" disabled={busy} onClick={() => void act(() => answerMove(token, g.id, false), 'It stays where it is.')}>Say no</Button>
+                  </span>
+                </div>
+              ))}
               {desk.needs.undated ? <ListRow to={`/competitions/${divisionId}?tab=fixtures`} title={`${desk.needs.undated} games have no date`} /> : null}
-              {!desk.needs.claims.length && !desk.needs.toConfirm.length && !desk.needs.late.length && !desk.needs.undated ? <ListRow title="Nothing waiting" /> : null}
+              {!desk.needs.claims.length && !desk.needs.toConfirm.length && !desk.needs.late.length && !desk.needs.moving.length && !desk.needs.undated ? <ListRow title="Nothing waiting" /> : null}
             </>
           ) : null}
         </Card>
@@ -138,6 +154,7 @@ export default function Organise({ part, view, token, divisionId, onChanged }: {
               </Button>
             ) : null}
             <Button onClick={() => setPanel('paste')}>Paste or upload results</Button>
+            <Button onClick={() => setPanel('bring')}>Bring a season over</Button>
             <Button onClick={() => setPanel('totals')}>Enter the current table</Button>
             <Link to={`/competitions/${divisionId}?tab=fixtures`} className="btn">Dates and scores</Link>
           </div>
@@ -213,6 +230,8 @@ export default function Organise({ part, view, token, divisionId, onChanged }: {
               </Button>
             ))}
             <Button onClick={() => setPanel('edit')}>Edit league details</Button>
+            {division && season?.status === 'open' ? <Button onClick={() => setPanel('match')}>How a match works</Button> : null}
+            {division && season?.status === 'open' ? <Button onClick={() => setPanel('table-points')}>Points for the table</Button> : null}
             {season?.status === 'open' ? <Button onClick={() => setPanel('close')}>Close this season</Button> : null}
             {season ? <Button onClick={() => setPanel('next')}>Start the next season</Button> : null}
           </div>
@@ -241,17 +260,39 @@ export default function Organise({ part, view, token, divisionId, onChanged }: {
       <Sheet open={panel === 'paste'} onClose={() => setPanel(null)} title="Fixtures or results" wide>
         <PasteGames zone={desk.timeZone ?? myZone()} teams={teams.map((t) => ({ id: t.teamId, name: t.name }))} busy={busy} onSave={(games) => void run('add-games', { competitionId: divisionId, games }, `${games.length} games saved.`)} />
       </Sheet>
+      <Sheet open={panel === 'bring'} onClose={() => setPanel(null)} title="Bring a season over" wide>
+        {panel === 'bring' ? (
+          <BringSeason
+            token={token}
+            competitionId={divisionId}
+            sportId={view.league.sportId}
+            sport={view.league.sport}
+            zone={desk.timeZone ?? myZone()}
+            here={teams.filter((t) => !t.left).map((t) => ({ id: t.teamId, name: t.name }))}
+            onSaved={() => {
+              load();
+              onChanged();
+            }}
+          />
+        ) : null}
+      </Sheet>
       <Sheet open={panel === 'totals'} onClose={() => setPanel(null)} title="The table as it stands" wide>
         <Totals teams={teams.filter((t) => !t.left)} busy={busy} onSave={(rows) => void run('opening-table', { competitionId: divisionId, rows }, 'Table saved. Results from now on add to it.')} />
       </Sheet>
       <Sheet open={panel === 'leave'} onClose={() => setPanel(null)} title="A team is leaving">
-        <TeamLeaves teams={teams.filter((t) => !t.left)} busy={busy} onLeave={(teamId, mode) => void run('leave', { competitionId: divisionId, teamId, mode }, 'Done. The other teams have been told.')} />
+        <TeamLeaves walkover={division?.walkover ?? 3} teams={teams.filter((t) => !t.left)} busy={busy} onLeave={(teamId, mode) => void run('leave', { competitionId: divisionId, teamId, mode, walkoverScore: division?.walkover ?? 3 }, 'Done. The other teams have been told.')} />
       </Sheet>
       <Sheet open={panel === 'points'} onClose={() => setPanel(null)} title="Add or take points">
         <Points teams={teams.filter((t) => !t.left)} busy={busy} onSave={(teamId, points, reason) => void run('adjust-points', { competitionId: divisionId, teamId, points, reason }, 'Saved. The reason shows under the table.')} />
       </Sheet>
       <Sheet open={panel === 'edit'} onClose={() => setPanel(null)} title="League details">
         {panel === 'edit' ? <Details league={view.league} busy={busy} error={error} onSave={(body) => void run('update', { leagueId, ...body }, 'Saved.')} /> : null}
+      </Sheet>
+      <Sheet open={panel === 'match'} onClose={() => setPanel(null)} title="How a match works" wide>
+        {division ? <MatchSetup key={`${division.id}:${panel}`} token={token} competitionId={division.id} games={division.ties} rules={division.tieRules} divisions={desk.divisions.length} onSaved={() => void act(async () => undefined, 'Saved. Every match in this season works that way.')} /> : null}
+      </Sheet>
+      <Sheet open={panel === 'table-points'} onClose={() => setPanel(null)} title="Points for the table">
+        {division && panel === 'table-points' ? <PointsForm saved={division.points} unit={scoreUnit({ ties: division.ties, tie_rules: division.tieRules }, standingsProfile(view.league.sport).unit)} divisions={desk.divisions.length} busy={busy} error={error} onSave={(body) => void run('points', { competitionId: divisionId, ...body }, 'Saved. The table has been worked out again.')} /> : null}
       </Sheet>
       <Sheet open={panel === 'squads'} onClose={() => setPanel(null)} title="Squad rules">
         <SquadRules zone={desk.timeZone ?? myZone()} busy={busy} error={error} onSave={(body) => void run('squad-rules', { competitionId: divisionId, ...body }, 'Squad rules saved.')} />
@@ -359,12 +400,12 @@ function TeamSelect({ teams, value, onChange }: { teams: { teamId: string; name:
   );
 }
 
-function TeamLeaves({ teams, busy, onLeave }: { teams: { teamId: string; name: string }[]; busy: boolean; onLeave: (teamId: string, mode: 'void' | 'walkover') => void }) {
+function TeamLeaves({ teams, walkover, busy, onLeave }: { walkover: number; teams: { teamId: string; name: string }[]; busy: boolean; onLeave: (teamId: string, mode: 'void' | 'walkover') => void }) {
   const [teamId, setTeamId] = useState('');
   return (
     <div className="flex flex-col gap-3">
       <TeamSelect teams={teams} value={teamId} onChange={setTeamId} />
-      <Button disabled={busy || !teamId} onClick={() => onLeave(teamId, 'walkover')}>Keep results, give opponents the rest as 3-0 wins</Button>
+      <Button disabled={busy || !teamId} onClick={() => onLeave(teamId, 'walkover')}>Keep results, give opponents the rest as {walkover}-0 wins</Button>
       <Button disabled={busy || !teamId} onClick={() => onLeave(teamId, 'void')}>Cancel all their results and games</Button>
     </div>
   );

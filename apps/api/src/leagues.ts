@@ -16,6 +16,11 @@ import {
   nextDivisions,
   nextSeasonSchema,
   openingTableSchema,
+  pointsRuleOf,
+  setExtraPointsSchema,
+  scoreUnit,
+  standingsProfile,
+  tieRulesOf,
   squadRulesSchema,
   updateLeagueSchema,
   LEAGUE_ROLES,
@@ -114,14 +119,13 @@ async function insertAll(svc: SupabaseClient, table: string, rows: Record<string
   }
 }
 
-const pointsOf = (c: Competition) => ({ win: c.points_win, draw: c.points_draw, loss: c.points_loss });
 const isIn = (e: { status: string }) => e.status === 'approved';
 const compName = (league: string, label: string, division: string | null | undefined) => [`${league} ${label}`, division].filter(Boolean).join(', ').slice(0, 120);
 
 /** A division's table, corrections included. */
 export async function divisionTable(svc: SupabaseClient, c: Competition, loaded?: { fixtures?: Fixture[]; adjustments?: TableAdjustment[] }): Promise<TableRow[]> {
   const [entries, fixtures, adjustments] = await Promise.all([entriesOf(svc, c.id), loaded?.fixtures ?? fixturesOf(svc, c.id), loaded?.adjustments ?? adjustmentsOf(svc, c.id)]);
-  return leagueTable(entries.filter(isIn).map((e) => e.team_id), fixtures.filter((f) => f.stage !== 'knockout'), pointsOf(c), c.tiebreak_order ?? null, adjustments);
+  return leagueTable(entries.filter(isIn).map((e) => e.team_id), fixtures.filter((f) => f.stage !== 'knockout'), pointsRuleOf(c), c.tiebreak_order ?? null, adjustments);
 }
 
 // --- Setting one up ---------------------------------------------------------------------------------------------------
@@ -598,6 +602,20 @@ export async function awardResult(svc: SupabaseClient, userId: string, raw: unkn
   return { state: 'final' as const };
 }
 
+/** What a win, draw and loss are worth, and anything on top. The tables are worked out afresh from every result. */
+export async function setPoints(svc: SupabaseClient, userId: string, raw: unknown) {
+  const { competitionId, everyDivision, win, draw, loss, ...extra } = setExtraPointsSchema.parse(raw);
+  const c = await loadCompetitionV2(svc, competitionId);
+  await requireOrganiser(svc, c, userId);
+  if (c.status === 'finished') throw new ActionError(409, 'This season is closed, so its points stay as they were.');
+  if (c.status === 'cancelled') throw new ActionError(409, 'This competition was cancelled.');
+  const ids = everyDivision && c.league_season_id ? (await divisionsOf(svc, c.league_season_id)).map((d) => d.id) : [c.id];
+  const some = extra.perScore || extra.cleanWin || extra.closeLoss || extra.forfeitPenalty;
+  const { error } = await svc.from('competitions').update({ points_win: win, points_draw: draw, points_loss: loss, points_extra: some ? extra : null }).in('id', ids);
+  if (error) throw new ActionError(500, 'Could not save. Try again.');
+  return { state: 'saved' as const, divisions: ids.length };
+}
+
 /** Squad size, lock date, transfer windows and how many teams one player may be in. Applies to one division's season. */
 export async function setSquadRules(svc: SupabaseClient, userId: string, raw: unknown) {
   const input = squadRulesSchema.parse(raw);
@@ -656,7 +674,7 @@ export async function startNextSeason(svc: SupabaseClient, userId: string, raw: 
       rank: d.rank,
       teams: d.teamIds.map((teamId) => ({ name: '', teamId })),
       settings: old
-        ? { format: old.format, points_win: old.points_win, points_draw: old.points_draw, points_loss: old.points_loss, tiebreak_order: old.tiebreak_order ?? null, category: old.category, org_id: league.org_id, host_name: old.host_name ?? null, host_logo_url: old.host_logo_url ?? null, host_website: old.host_website ?? null, rules: Object.keys(rules).length ? rules : null }
+        ? { format: old.format, points_win: old.points_win, points_draw: old.points_draw, points_loss: old.points_loss, points_extra: old.points_extra ?? null, ties: old.ties ?? null, tie_rules: old.tie_rules ?? null, tiebreak_order: old.tiebreak_order ?? null, category: old.category, org_id: league.org_id, host_name: old.host_name ?? null, host_logo_url: old.host_logo_url ?? null, host_website: old.host_website ?? null, rules: Object.keys(rules).length ? rules : null }
         : { format: 'double_round_robin' },
     };
   });
@@ -772,6 +790,7 @@ const fixtureView = (f: Fixture) => ({
   startsAt: f.starts_at ?? null,
   venue: f.venue_name ?? null,
   resultKind: f.result_kind ?? 'played',
+  move: f.move_request ? { side: f.move_request.side, startsAt: f.move_request.startsAt } : null,
   note: f.result_note ?? null,
 });
 
@@ -810,6 +829,9 @@ export async function leagueView(svc: SupabaseClient, userId: string | null, lea
         rank: c.division_rank ?? 1,
         status: c.status as string,
         table: await divisionTable(svc, c, { fixtures, adjustments }),
+        points: pointsRuleOf(c),
+        unit: scoreUnit(c, standingsProfile((sport as { name?: string } | null)?.name).unit),
+        showPlayers: !!c.ties && tieRulesOf(c.tie_rules).showPlayers,
         // A deduction is public with its reason; carried-over totals need no explaining.
         corrections: (adjustments as (TableAdjustment & { id?: string; kind?: string; reason?: string | null })[]).filter((a) => a.kind === 'points').map((a) => ({ id: a.id ?? '', teamId: a.team_id, points: a.points ?? 0, reason: a.reason ?? '' })),
         fixtures: fixtures.filter((f) => f.status !== 'cancelled').map(fixtureView).sort((a, b) => (a.round ?? 0) - (b.round ?? 0) || (a.startsAt ?? '9').localeCompare(b.startsAt ?? '9')),
@@ -862,15 +884,17 @@ export async function leagueDesk(svc: SupabaseClient, userId: string, leagueId: 
   const toConfirm: ReturnType<typeof fixtureView>[] = [];
   const late: ReturnType<typeof fixtureView>[] = [];
   const next: ReturnType<typeof fixtureView>[] = [];
+  const moving: ReturnType<typeof fixtureView>[] = [];
   let undated = 0;
-  const divisions: { id: string; name: string | null; rank: number; status: string; games: number; played: number; totalsEntered: boolean; rules: unknown; legs: 1 | 2 }[] = [];
+  const divisions: { id: string; name: string | null; rank: number; status: string; games: number; played: number; totalsEntered: boolean; rules: unknown; legs: 1 | 2; ties: unknown; tieRules: unknown; points: ReturnType<typeof pointsRuleOf>; walkover: number }[] = [];
   const teams: { teamId: string; name: string; competitionId: string; claimed: boolean; left: boolean; claimUrl: string | null; claimedAt: string | null }[] = [];
   const claims: { id: string; teamId: string; teamName: string; person: string; message: string | null; at: string }[] = [];
   for (const c of comps) {
     const [entries, fixtures, adjustments] = await Promise.all([entriesOf(svc, c.id), fixturesOf(svc, c.id), adjustmentsOf(svc, c.id)]);
-    divisions.push({ id: c.id, name: c.division_name ?? null, rank: c.division_rank ?? 1, status: c.status, games: fixtures.filter((f) => f.status !== 'cancelled').length, played: fixtures.filter((f) => f.status === 'finished').length, totalsEntered: adjustments.some((a) => (a.played ?? 0) > 0), rules: c.rules ?? null, legs: legsOf(c) });
+    divisions.push({ id: c.id, name: c.division_name ?? null, rank: c.division_rank ?? 1, status: c.status, games: fixtures.filter((f) => f.status !== 'cancelled').length, played: fixtures.filter((f) => f.status === 'finished').length, totalsEntered: adjustments.some((a) => (a.played ?? 0) > 0), rules: c.rules ?? null, legs: legsOf(c), ties: c.ties ?? null, tieRules: tieRulesOf(c.tie_rules), points: pointsRuleOf(c), walkover: tieRulesOf(c.tie_rules).target ?? 3 });
     for (const f of fixtures) {
       if (f.status === 'finished' || f.status === 'cancelled') continue;
+      if (f.move_request) moving.push(fixtureView(f));
       const when = f.starts_at ? new Date(f.starts_at).getTime() : null;
       if (f.status === 'disputed' || f.reported_side) toConfirm.push(fixtureView(f));
       else if (when === null) undated += 1;
@@ -900,7 +924,7 @@ export async function leagueDesk(svc: SupabaseClient, userId: string, leagueId: 
       for (const p of people) claims.push({ id: p.id, teamId: p.team_id, teamName: row.get(p.team_id)?.name ?? 'Team', person: who.get(p.user_id) ?? 'Someone', message: p.message, at: p.created_at });
     }
   }
-  const names = await teamsById(svc, [...toConfirm, ...late, ...next].flatMap((f) => [f.homeTeamId, f.awayTeamId]).filter((x): x is string => !!x));
+  const names = await teamsById(svc, [...toConfirm, ...late, ...moving, ...next].flatMap((f) => [f.homeTeamId, f.awayTeamId]).filter((x): x is string => !!x));
   const label = (f: ReturnType<typeof fixtureView>) => ({ ...f, home: names.get(f.homeTeamId ?? '')?.name ?? 'TBC', away: names.get(f.awayTeamId ?? '')?.name ?? 'TBC' });
   const byTime = (a: { startsAt: string | null }, b: { startsAt: string | null }) => (a.startsAt ?? '').localeCompare(b.startsAt ?? '');
   const { data: admins } = await svc.from('league_admins').select('user_id,role').eq('league_id', leagueId);
@@ -912,7 +936,7 @@ export async function leagueDesk(svc: SupabaseClient, userId: string, leagueId: 
     timeZone: zoneOr((await loadLeague(svc, leagueId)).time_zone),
     seasonId: season?.id ?? null,
     divisions,
-    needs: { toConfirm: toConfirm.map(label), late: late.sort(byTime).map(label), undated, claims },
+    needs: { toConfirm: toConfirm.map(label), late: late.sort(byTime).map(label), moving: moving.sort(byTime).map(label), undated, claims },
     next: next.sort(byTime).slice(0, 12).map(label),
     teams: teams.sort((a, b) => a.name.localeCompare(b.name)),
     people: staff.map((a) => ({ userId: a.user_id, role: a.role, name: nameById.get(a.user_id) ?? 'Someone', you: a.user_id === userId })),

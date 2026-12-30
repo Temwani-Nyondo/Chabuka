@@ -35,7 +35,10 @@ const SeasonsPage = lazy(() => import('./pages/SeasonPages').then((m) => ({ defa
 const SeasonPage = lazy(() => import('./pages/SeasonPages').then((m) => ({ default: m.SeasonPage })));
 const PoolHomePage = lazy(() => import('./pages/PoolPages').then((m) => ({ default: m.PoolHomePage })));
 const PoolCreatePage = lazy(() => import('./pages/PoolPages').then((m) => ({ default: m.PoolCreatePage })));
-const PoolEventPage = lazy(() => import('./pages/PoolPages').then((m) => ({ default: m.PoolEventPage })));
+const PoolEventPage = lazy(() => import('./pages/PoolEventPage').then((m) => ({ default: m.PoolEventPage })));
+const ScoreStripPage = lazy(() => import('./pages/ScoreStripPage'));
+const PoolRankingPage = lazy(() => import('./pages/PoolRankingPage'));
+const PoolSharedPage = lazy(() => import('./pages/PoolEventPage').then((m) => ({ default: m.PoolSharedPage })));
 const OrgPage = lazy(() => import('./pages/OrgPage'));
 const StaffJoinPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.StaffJoinPage })));
 const RosterClaimPage = lazy(() => import('./pages/OrgLinkPages').then((m) => ({ default: m.RosterClaimPage })));
@@ -118,6 +121,8 @@ export default function App() {
       <Route path="/s/:code" element={<ScoreboardViewPage />} />
       <Route path="/match/:kind/:id" element={<MatchCentrePage />} />
       <Route path="/score" element={<QuickScorePage />} />
+      <Route path="/s/:code/strip" element={<ScoreStripPage />} />
+      <Route path="/tv/:id/strip" element={<ScoreStripPage />} />
       <Route path="/tv" element={<TvGuidePage />} />
       <Route path="/tv/wall" element={<TvWallPage />} />
       <Route path="/tv/rotate" element={<TvPage />} />
@@ -143,6 +148,10 @@ export default function App() {
       {/* A venue's page is for anyone it is shared with; signed in, it sits inside the app below. */}
       {!loading && !user ? <Route path="/venues/:venueId" element={<VenueProfilePage />} /> : null}
       {/* The invite opens signed out too, with sign-up on the page. A league's page is public the same way. */}
+      {/* A shared pool tournament: open to anyone. */}
+      <Route path="/p/:id" element={<PoolSharedPage />} />
+      {!loading && !user ? <Route path="/pool/ranking/:id" element={<PoolRankingPage />} /> : null}
+      {!loading && !user ? <Route path="/pool/:id" element={<PoolEventPage />} /> : null}
       <Route path="/leagues/join/:code" element={<LeagueJoinPage />} />
       {!loading && !user ? <Route path="/leagues/:id" element={<LeaguePage />} /> : null}
       <Route element={<ProtectedRoute />}>
@@ -196,6 +205,7 @@ export default function App() {
             <Route path="seasons/:id" element={<SeasonPage />} />
             <Route path="pool" element={<PoolHomePage />} />
             <Route path="pool/new" element={<PoolCreatePage />} />
+            <Route path="pool/ranking/:id" element={<PoolRankingPage />} />
             <Route path="pool/:id" element={<PoolEventPage />} />
             <Route path="orgs/:id" element={<OrgPage />} />
             <Route path="orgs/:id/setup" element={<OrgSetupPage />} />

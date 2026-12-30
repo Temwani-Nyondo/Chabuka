@@ -63,6 +63,7 @@ import {
   fixtureIdSchema,
   createSeriesSchema,
   leagueTable,
+  pointsRuleOf,
   registerTeamSchema,
   removeSponsorSchema,
   reportResultSchema,
@@ -1433,7 +1434,7 @@ export async function postResult(
   if (before.status !== 'live') throw new ActionError(409, 'This tournament is not live.');
   await reportResult(svc, userId, { fixtureId: fixture.id, homeScore: input.homeScore, awayScore: input.awayScore });
   const [competition, fixtures, entries] = await Promise.all([loadCompetition(svc, before.id), loadFixtures(svc, before.id), loadEntries(svc, before.id)]);
-  const standings = leagueTable(entries, fixtures.filter((f) => f.stage !== 'knockout'), { win: competition.points_win, draw: competition.points_draw, loss: competition.points_loss }, null, competition.league_id ? await adjustmentsOf(svc, competition.id) : []);
+  const standings = leagueTable(entries, fixtures.filter((f) => f.stage !== 'knockout'), pointsRuleOf(competition), null, competition.league_id ? await adjustmentsOf(svc, competition.id) : []);
   return { state: competition.status, actions: competition.status === 'live' ? ['post_result'] : [], competition, fixtures, standings };
 }
 

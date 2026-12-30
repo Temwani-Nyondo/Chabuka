@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { currencyFor, distanceKm } from '@chabuka/shared';
+import { currencyFor, distanceKm, poolWentBy } from '@chabuka/shared';
 
 // The public sport feed WaitApp's Discover reads (Activities tab: one card per sport, then that sport's page). Like the
 // landing page read (landing.ts): service client, trimmed here, and never a person's name or id. Only things anyone may
@@ -245,6 +245,7 @@ export async function readSportFeed(
     }
     if (c.kind === 'pool') {
       const ps = c.pool_settings ?? {};
+      if (poolWentBy('registration', ps.startsAt, now.getTime())) continue;
       const fee = Number(ps.entryFee ?? 0);
       items.push({
         id: c.id,

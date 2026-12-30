@@ -1,5 +1,5 @@
 import { displayClock, gamePointLabel, rulesFor } from '@chabuka/shared';
-import type { FramesState, PeriodsConfig, PeriodsState, RacketConfig, RacketState, ScoreboardState, TimelineItem } from '@chabuka/shared';
+import type { FramesConfig, FramesState, PeriodsConfig, PeriodsState, RacketConfig, RacketState, ScoreboardState, TimelineItem } from '@chabuka/shared';
 import type { BoardRoster, PublicBoard } from '../../lib/scoreboard';
 
 export function playerLabel(p: BoardRoster | undefined): string {
@@ -141,10 +141,14 @@ function TimeoutDots({ board, state, side }: { board: PublicBoard; state: Scoreb
 
 /** Cue sports: the race, then a strip of frames with a ball on the breaker's side. */
 function FramesDetail({ board, state, children }: { board: PublicBoard; state: FramesState; children: React.ReactNode }) {
+  const start = (board.config as FramesConfig).start;
   return (
     <div className="sb-face">
       {children}
-      <p className="sb-periods">Race to {state.raceTo}</p>
+      <p className="sb-periods">
+        Race to {state.raceTo}
+        {start?.home ? ` · ${board.homeName} started on ${start.home}` : start?.away ? ` · ${board.awayName} started on ${start.away}` : ''}
+      </p>
       {state.frames.length > 0 ? (
         <ol className="sb-frames" aria-label="Frames">
           {state.frames.map((f) => (

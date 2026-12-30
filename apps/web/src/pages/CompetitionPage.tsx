@@ -20,7 +20,7 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
-import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SPONSOR_TIER_LABELS, roundName, isDrawFormat, standingsProfile, tiebreakLabel, tiebreakLine, tiebreakOrder, TIEBREAK_KEYS } from '@chabuka/shared';
+import { CATEGORY_LABELS, competitionStatusLabel, formatLabel, SPONSOR_TIERS, SPONSOR_TIER_LABELS, roundName, isDrawFormat, madeOfGames, pointsLine, pointsRuleOf, scoreUnit, standingsProfile, tiebreakLabel, tiebreakLine, tiebreakOrder, TIEBREAK_KEYS, tieRulesOf } from '@chabuka/shared';
 import type { Fixture, StandingsColumn, StandingsProfile, TiebreakKey } from '@chabuka/shared';
 import { useAuth } from '../auth/AuthContext';
 import { usePlaces } from '../lib/places';
@@ -38,7 +38,11 @@ import ResultSheet from '../components/ResultSheet';
 import DrawView from '../components/draw/DrawView';
 import DrawSetup from '../components/draw/DrawSetup';
 import DayBoard from '../components/day/DayBoard';
-import TieTemplate from '../components/TieTemplate';
+import MatchSetup from '../components/tie/MatchSetup';
+import { Num } from '../components/tie/parts';
+import PointsForm from '../components/tie/PointsForm';
+import PlayerTable from '../components/tie/PlayerTable';
+import { leagueAction } from '../lib/leagues';
 import { fetchCourtNames, fetchPerformers } from '../lib/courts';
 import type { Performer } from '../lib/courts';
 import type { DrawPreview } from '../lib/pool';
@@ -87,6 +91,8 @@ export default function CompetitionPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [walkoverFor, setWalkoverFor] = useState<Fixture | null>(null);
+  const [walkoverBy, setWalkoverBy] = useState<number | null>(null);
   const [resultFor, setResultFor] = useState<Fixture | null>(null);
   const [scheduleFor, setScheduleFor] = useState<Fixture | null>(null);
   const [squadFor, setSquadFor] = useState<{ id: string; name: string } | null>(null);
@@ -186,6 +192,7 @@ export default function CompetitionPage() {
   const closesAt = c.registration_closes_at ? new Date(c.registration_closes_at) : null;
   const open = c.status === 'registration' && (!closesAt || closesAt.getTime() > Date.now());
   const full = approved.length + pending.length >= c.max_entries;
+  const walkoverScore = tieRulesOf(c.tie_rules).target ?? 3;
   const teamName = (tid: string | null | undefined) => (tid ? (view.teams.get(tid)?.name ?? 'Team') : 'To be decided');
 
   const share = async () => {
@@ -309,6 +316,7 @@ export default function CompetitionPage() {
                 <LeagueTable rows={t.rows} view={view} advance={c.format === 'groups_knockout' ? (c.advance_per_group ?? 2) : 0} />
               </Section>
             ))}
+            {c.ties && tieRulesOf(c.tie_rules).showPlayers ? <PlayerTable token={token ?? null} competitionId={c.id} unit={standingsProfile(view.sport?.name).unit} /> : null}
             {view.knockout ? (
               <Section title={view.tables.length ? 'Knockout' : 'The draw'}>
                 <DrawView
@@ -334,6 +342,7 @@ export default function CompetitionPage() {
             onReport={openResult}
             onConfirm={(f) => void act((t) => runAction('confirm_result', { fixtureId: f.id }, t), 'Result confirmed.')}
             onSchedule={(f) => setScheduleFor(f)}
+            onWalkover={(f) => setWalkoverFor(f)}
             busy={busy}
           />
         ) : null}
@@ -345,7 +354,7 @@ export default function CompetitionPage() {
             <div className="grid gap-2 sm:grid-cols-2">
               {approved.map((e) => {
                 const team = view.teams.get(e.team_id);
-                const squads = !!token && c.kind === 'league' && (view.isOrganiser || view.myTeams.some((m) => m.team.id === e.team_id));
+                const squads = !!token && (c.kind === 'league' || madeOfGames(c)) && (view.isOrganiser || view.myTeams.some((m) => m.team.id === e.team_id));
                 return (
                   <div key={e.team_id} className="flex flex-col gap-1.5">
                   <Link to={`/teams/${e.team_id}`} className="flex items-center gap-3 rounded-2xl border border-line bg-surface p-3 text-ink no-underline hover:border-line-strong">
@@ -368,6 +377,29 @@ export default function CompetitionPage() {
         {token ? <SquadSheet token={token} competitionId={c.id} team={squadFor} onClose={() => setSquadFor(null)} /> : null}
         {tab === 'manage' && view.isOrganiser ? <Manage view={view} busy={busy} act={act} onSettle={openResult} onSchedule={(f) => setScheduleFor(f)} reload={reload} /> : null}
       </div>
+
+      <Sheet open={walkoverFor !== null} onClose={() => setWalkoverFor(null)} title="One team didn’t turn up">
+        {walkoverFor ? (
+          <div className="flex flex-col gap-3">
+            <Num label="The other team wins by" min={1} max={500} value={walkoverBy ?? walkoverScore} onChange={setWalkoverBy} />
+            <p className="m-0 text-[14px] text-muted">It goes in as {walkoverBy ?? walkoverScore}-0. No player’s record changes.</p>
+            {(['home', 'away'] as const).map((side) => {
+              const out = side === 'home' ? walkoverFor.home_team_id : walkoverFor.away_team_id;
+              return (
+                <Button
+                  key={side}
+                  disabled={busy}
+                  onClick={() =>
+                    void act((t) => leagueAction(t, 'award-result', { fixtureId: walkoverFor.id, kind: 'walkover', homeScore: side === 'home' ? 0 : walkoverBy ?? walkoverScore, awayScore: side === 'home' ? (walkoverBy ?? walkoverScore) : 0 }), 'Walkover recorded.').then((ok) => ok && setWalkoverFor(null))
+                  }
+                >
+                  {teamName(out)} didn’t turn up
+                </Button>
+              );
+            })}
+          </div>
+        ) : null}
+      </Sheet>
 
       <Sheet
         open={resultFor !== null}
@@ -478,7 +510,7 @@ function Overview({ view, open, closesAt }: { view: CompetitionView; open: boole
     ['Teams', `Up to ${c.max_entries}`],
     ...(c.team_size_min || c.team_size_max ? ([['Squad size', `${c.team_size_min ?? 1}–${c.team_size_max ?? 'any'} players`]] as [string, ReactNode][]) : []),
     ...(c.entry_fee_note ? ([['Entry fee', c.entry_fee_note]] as [string, ReactNode][]) : []),
-    ...(!isDrawFormat(c.format) ? ([['Points', `Win ${c.points_win} · Draw ${c.points_draw} · Loss ${c.points_loss}`]] as [string, ReactNode][]) : []),
+    ...(!isDrawFormat(c.format) ? ([['Points', pointsLine(pointsRuleOf(c), scoreUnit(c, standingsProfile(view.sport?.name ?? null).unit))]] as [string, ReactNode][]) : []),
     ...(closesAt && c.status === 'registration' ? ([['Entries close', `${dayFmt.format(closesAt)} ${timeFmt.format(closesAt)}`]] as [string, ReactNode][]) : []),
     ['Entries', c.requires_approval ? 'Approved by the organiser' : 'Accepted automatically'],
   ];
@@ -711,6 +743,7 @@ function FixtureList({
   onReport,
   onConfirm,
   onSchedule,
+  onWalkover,
   busy,
 }: {
   view: CompetitionView;
@@ -719,6 +752,7 @@ function FixtureList({
   onReport: (f: Fixture) => void;
   onConfirm: (f: Fixture) => void;
   onSchedule: (f: Fixture) => void;
+  onWalkover: (f: Fixture) => void;
   busy: boolean;
 }) {
   const groups = useMemo(() => {
@@ -742,7 +776,7 @@ function FixtureList({
         <Section key={label} title={label}>
           <Card className="overflow-hidden">
             {g.list.map((f) => (
-              <FixtureRow key={f.id} f={f} view={view} courtName={f.court_id ? courtNames.get(f.court_id) ?? null : null} teamName={teamName} onReport={onReport} onConfirm={onConfirm} onSchedule={onSchedule} busy={busy} />
+              <FixtureRow key={f.id} f={f} view={view} courtName={f.court_id ? courtNames.get(f.court_id) ?? null : null} teamName={teamName} onReport={onReport} onConfirm={onConfirm} onSchedule={onSchedule} onWalkover={onWalkover} busy={busy} />
             ))}
           </Card>
         </Section>
@@ -759,6 +793,7 @@ function FixtureRow({
   onReport,
   onConfirm,
   onSchedule,
+  onWalkover,
   busy,
 }: {
   f: Fixture;
@@ -768,6 +803,7 @@ function FixtureRow({
   onReport: (f: Fixture) => void;
   onConfirm: (f: Fixture) => void;
   onSchedule: (f: Fixture) => void;
+  onWalkover: (f: Fixture) => void;
   busy: boolean;
 }) {
   const scored = f.status === 'finished' && f.home_score != null && f.away_score != null;
@@ -779,6 +815,8 @@ function FixtureRow({
   const canConfirm = awaiting && mySide && f.reported_side !== mySide;
   const iReported = awaiting && mySide && f.reported_side === mySide;
   const canCorrect = both && scored && view.isOrganiser;
+  // A match made of games is scored on its own page, game by game.
+  const games = madeOfGames(view.competition);
   const canReport = both && !scored && f.status !== 'cancelled' && (mySide || view.isOrganiser) && !iReported;
   const side = (tid: string | null, score: number | null | undefined, alignRight?: boolean) => {
     const team = tid ? view.teams.get(tid) : null;
@@ -813,6 +851,8 @@ function FixtureRow({
           <Badge tone="muted">{f.result_kind === 'walkover' ? 'Walkover' : f.result_kind === 'awarded' ? 'Awarded' : 'Abandoned'}</Badge>
         ) : scored && f.result_note ? (
           <Badge tone="hl">{f.result_note}</Badge>
+        ) : f.move_request && !scored ? (
+          <Badge tone="hl">New date asked for</Badge>
         ) : awaiting ? (
           <Badge tone="hl">
             Reported {f.reported_home}–{f.reported_away}, awaiting confirmation
@@ -835,6 +875,10 @@ function FixtureRow({
                 That’s wrong
               </Button>
             </>
+          ) : games && both && (f.status !== 'cancelled') && (canReport || iReported || canCorrect) && !(view.isOrganiser && f.status === 'disputed') && !(scored && f.result_kind && f.result_kind !== 'played') ? (
+            <ButtonLink to={`/match/fixture/${f.id}`} size="sm" variant={scored ? 'ghost' : 'primary'}>
+              {scored ? 'Correct a game' : 'Line-ups and scores'}
+            </ButtonLink>
           ) : canReport ? (
             <Button size="sm" variant={view.isOrganiser || f.status === 'disputed' ? 'primary' : 'secondary'} disabled={busy} onClick={() => onReport(f)}>
               {view.isOrganiser ? (f.status === 'disputed' ? 'Settle result' : 'Enter result') : 'Report result'}
@@ -846,7 +890,12 @@ function FixtureRow({
               Correct result
             </Button>
           ) : null}
-          {mySide && both ? (
+          {games && view.isOrganiser && both && !scored && f.status !== 'cancelled' ? (
+            <Button size="sm" variant="ghost" onClick={() => onWalkover(f)}>
+              Walkover
+            </Button>
+          ) : null}
+          {mySide && both && !games ? (
             <ButtonLink to={`/lineup/fixture/${f.id}?side=${mySide}`} size="sm" icon={<ShirtIcon size={14} />}>
               Lineup
             </ButtonLink>
@@ -1074,8 +1123,18 @@ function Manage({
       </Section>
 
       {token && (c.kind === 'tournament' || c.kind === 'league') ? (
-        <Section title="Games in a match">
-          <TieTemplate token={token} competitionId={c.id} saved={(c as { ties?: unknown }).ties ?? null} onSaved={reload} />
+        <Section title="How a match works">
+          <Card className="p-4">
+            <MatchSetup key={c.id} token={token} competitionId={c.id} games={c.ties ?? null} rules={c.tie_rules ?? null} onSaved={() => void reload()} />
+          </Card>
+        </Section>
+      ) : null}
+
+      {token && view.tables.length > 0 && c.status !== 'finished' && c.status !== 'cancelled' ? (
+        <Section title="Points for the table">
+          <Card className="p-4">
+            <PointsForm key={c.id} saved={pointsRuleOf(c)} unit={scoreUnit(c, standingsProfile(view.sport?.name).unit)} busy={busy} error={null} onSave={(body) => void act((t) => leagueAction(t, 'points', { competitionId: c.id, ...body }), 'Saved. The table has been worked out again.')} />
+          </Card>
         </Section>
       ) : null}
 
