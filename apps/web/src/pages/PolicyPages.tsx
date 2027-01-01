@@ -64,7 +64,7 @@ export function PrivacyPage() {
     <Shell title="Privacy">
       <Part>
         <p>
-          Chabuka is run by WaitApp Online Orders, a business registered in Zambia, Plot 1177, New Avondale, Lusaka. This page says what Chabuka keeps, why, who can
+          Chabuka is run by WaitApp Online Orders, a business registered in Lusaka, Zambia. This page says what Chabuka keeps, why, who can
           see it, where it goes and how to have it removed. Questions about your data: <Mail subject="My Chabuka data" />.
         </p>
       </Part>
